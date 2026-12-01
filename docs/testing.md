@@ -119,6 +119,15 @@ real services and apps:
   replaced `~/.claude/.credentials.json` first, the woken request carries the new login. With
   `claude-switch auto on`, run before the session started or while it was open, a session that met the weekly
   limit of its account carried on by itself on the next account.
+- Claude Code 2.1.333, in a container without network against a stand-in gateway and a stand-in API: a
+  running session that a switch moves from a gateway to an `ANTHROPIC_API_KEY` it never approved answers
+  `Not logged in · Please run /login`, and `ANTHROPIC_API_KEY not used here · turn on "Use custom API key" in
+  /config`, and a new session asks whether to use the key. With the last 20 characters of the key in
+  `customApiKeyResponses.approved` of `~/.claude.json`, written by claude-switch while the session runs, its
+  next request goes out with the key, and the alias `opus` moves from the gateway's `vertex_ai/claude-opus-5-5`
+  to `claude-opus-5-5`. The session didn't write over the approval.
+- Claude Code 2.1.333: `claude auth status` says `api_key` for an `ANTHROPIC_API_KEY` approved, declined or never
+  asked about, so the suites read the approval in `~/.claude.json` itself.
 - Claude Code 2.1.329 keeps its last reading of the usage of the account it's on in
   `cachedUsageUtilization` of `~/.claude.json`, and lists its running sessions in `~/.claude/sessions`.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+q` bound to `command:remote-control` in the `Chat` context

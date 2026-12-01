@@ -292,6 +292,28 @@ for _ in 1 2 3; do now >> "$STORE/.woken/s6"; done
 hook '{"session_id": "s6", "error": "rate_limit", "last_assistant_message": "x"}'
 check "3 wakes in 10 minutes: no fourth" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ]'
 
+# Not logged in: the session found no credential, so the API key never went out, as with a key Claude Code hasn't
+# approved or whose approval a session wrote over. It is approved again and the session woken, never refused.
+"$SCRIPT" api > /dev/null 2>&1
+rm -f "$STORE/.hold"
+jq '.customApiKeyResponses = {approved: [], rejected: ["K-secret"]}' "$HOME/.claude.json" > "$T/c" && mv "$T/c" "$HOME/.claude.json"
+old_switch
+hook '{"session_id": "s10", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}'
+check "not logged in on an API key: woken" \
+    '[ "$RC" -eq 2 ] && grep -q "^claude-switch let Claude Code use the key api\. The request that failed can go out again now" "$T/err"'
+check "not logged in on an API key: not refused, the machine stays on it" '! refused key_api && [ "$(env_token)" = K-secret ]'
+check "not logged in on an API key: approved again" \
+    'jq -e ".customApiKeyResponses | (.approved | index([\"K-secret\"]) != null) and (.rejected | index([\"K-secret\"]) == null)" "$HOME/.claude.json"'
+# On a claude.ai account, Not logged in is about its sign-in: refused as before.
+"$SCRIPT" a@example.com > /dev/null 2>&1
+rm -f "$STORE/.hold"
+old_switch
+hook '{"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}'
+check "not logged in on a claude.ai account: refused" 'refused "$A"'
+rm -f "$STORE/.usage"/*.refused.json
+"$SCRIPT" a@example.com > /dev/null 2>&1
+rm -f "$STORE/.hold"
+
 # The order the kinds of account rank in.
 "$SCRIPT" auto order > "$T/out" 2>&1
 check "auto order: Ultra, then keys, then the other plans at first" \

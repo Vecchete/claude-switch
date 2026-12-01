@@ -330,6 +330,43 @@ check "--api-key: the token goes in ANTHROPIC_API_KEY" '[ "$(jq -r .env.ANTHROPI
 check "an API key after a bearer token: the token is emptied" 'emptied ANTHROPIC_AUTH_TOKEN'
 check "an API key after a bearer token: marked" 'marked k1'
 check "an API key after a bearer token: claude takes the API key" '[ "$(auth_method)" = api_key ]'
+# An interactive Claude Code uses an ANTHROPIC_API_KEY only once it approved the key, by its last 20 characters in
+# ~/.claude.json, which claude auth status doesn't show: a switch to the key approves it.
+approved() { jq -e --arg key "$1" '.customApiKeyResponses.approved | index([$key]) != null' "$HOME/.claude.json"; }
+rejected() { jq -e --arg key "$1" '.customApiKeyResponses.rejected // [] | index([$key]) != null' "$HOME/.claude.json"; }
+check "a switch to an API key approves it for Claude Code" 'approved K1-secret'
+check "the approval keeps the rest of .claude.json" \
+    '[ "$(jq -r ".oauthAccount.emailAddress, .hasCompletedOnboarding" "$HOME/.claude.json" | tr "\n" " ")" = "a@example.com true " ]'
+check "a bearer token is never approved" '! approved G1-secret'
+# claude auth status above leaves its locks behind, which a holder older than 15 seconds frees.
+rm -rf "$HOME/.claude.json.lock" "$HOME/.claude.lock" "$HOME/.claude/.oauth_refresh.lock"
+printf 'K4-secret-0123456789abcdefghijklmnop\n' | "$SCRIPT" key add k4 --api-key --switch > "$T/out" 2>&1
+check "only the last 20 characters of a key are approved" 'approved 6789abcdefghijklmnop && ! grep -q K4-secret "$HOME/.claude.json"'
+check "the approval leaves no file aside nor a lock of claude" \
+    '[ ! -e "$HOME/.claude.json.switch" ] && [ ! -e "$HOME/.claude.json.lock" ] && [ ! -e "$HOME/.claude.lock" ] \
+    && [ ! -e "$HOME/.claude/.oauth_refresh.lock" ] && [ "$(stat -c %a "$HOME/.claude.json")" = 600 ]'
+check "approving prints no token" no_secret
+jq '.customApiKeyResponses = {approved: ["other-key-answer"], rejected: ["K3-secret"]}' "$HOME/.claude.json" > "$T/c" \
+    && mv "$T/c" "$HOME/.claude.json"
+"$SCRIPT" k3 > "$T/out" 2>&1
+check "a key refused in /config, switched to: approved" 'approved K3-secret && ! rejected K3-secret'
+check "the other answers stay" 'approved other-key-answer'
+jq '.customApiKeyResponses = {approved: [], rejected: []}' "$HOME/.claude.json" > "$T/c" && mv "$T/c" "$HOME/.claude.json"
+"$SCRIPT" k3 > "$T/out" 2>&1
+check "already on a key never approved: approved" 'grep -q "Already on k3" "$T/out" && approved K3-secret'
+BEFORE=$(md5sum < "$HOME/.claude.json")
+"$SCRIPT" k3 > "$T/out" 2>&1
+check "a key approved already: .claude.json not rewritten" '[ "$(md5sum < "$HOME/.claude.json")" = "$BEFORE" ]'
+printf 'K3-renewed-secret\n' | "$SCRIPT" key renew k3 > "$T/out" 2>&1
+check "renewing the active API key approves the new one" 'approved K3-renewed-secret && no_secret'
+cp "$HOME/.claude.json" "$T/claude.json.good"
+printf '{' > "$HOME/.claude.json"
+BEFORE=$(md5sum < "$SETTINGS")
+"$SCRIPT" k1 > "$T/out" 2>&1; rc=$?
+check "an unreadable .claude.json stops a switch to an API key" \
+    '[ "$rc" -ne 0 ] && grep -q "claude.json can.t be read as JSON, nothing changed" "$T/out" && [ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+check "and leaves no file aside nor a lock of claude" '[ ! -e "$HOME/.claude.json.switch" ] && [ ! -e "$HOME/.claude.json.lock" ]'
+cp "$T/claude.json.good" "$HOME/.claude.json"
 
 # A key add waits for its token with the store unlocked.
 fresh unlocked

@@ -103,6 +103,29 @@ turn, through the aliases `sonnet`, `opus` and `haiku`. Two things don't follow:
 
 These were seen with Claude Code 2.1.326 against a stand-in gateway.
 
+## An Anthropic API key is approved
+
+In an interactive session, Claude Code uses an `ANTHROPIC_API_KEY` only once the key is approved: the
+question it asks at the start of a session, and the **Use custom API key** toggle of `/config`, keep the
+last 20 characters of the key in `customApiKeyResponses` of `~/.claude.json`. A running session that a
+switch brings a key to was never asked about it, so it goes on without a credential:
+
+```text
+Not logged in · Please run /login
+ANTHROPIC_API_KEY not used here · turn on "Use custom API key" in /config
+```
+
+So a switch to a key in `ANTHROPIC_API_KEY` approves it first, as the toggle does: its last 20 characters go
+in `approved`, and out of `rejected` when you had declined it, since switching to the key is choosing it.
+`claude-switch NAME` on the active key approves it too, for a key put in `settings.json` some other way.
+`key import` changes nothing there: the key is in use already, as you left it. Running sessions read the
+approval at their next request. A bearer token, `ANTHROPIC_AUTH_TOKEN`, needs no approval, and
+`claude -p` uses a key without one.
+
+`~/.claude.json` is written as Claude Code writes it, under its own locks, aside and renamed. One that
+can't be read as JSON stops the switch before anything changes. `claude auth status` doesn't show the
+approval: it says `api_key` for a key approved, declined or never asked about.
+
 ## How the active key is found
 
 `list` and the prompt mark the key whose entries are those of `settings.json`. A key is known by its

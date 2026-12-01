@@ -76,6 +76,13 @@ Two things move the machine:
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
   moves the machine to the best account with room, and wakes the session.
 
+One failure doesn't come from the active account, so the hook refuses nothing of it and only wakes the session:
+
+- **Not logged in, on a key.** The session found no credential, so the key never went out. Claude Code does that
+  with an `ANTHROPIC_API_KEY` it hasn't [approved](gateway-keys.md#an-anthropic-api-key-is-approved), so the
+  key is approved again, as a switch does. On a claude.ai account, Not logged in is about its sign-in, which is
+  refused as before.
+
 A refused account waits until the limit that stopped the session resets. That's the reset time of the limit its
 usage shows at 100%, the latest when several are, a model's weekly limit included. When nothing says when:
 
