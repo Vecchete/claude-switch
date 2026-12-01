@@ -539,6 +539,33 @@ try:
     result = hook({"session_id": "s6", "error": "rate_limit", "last_assistant_message": "x"})
     check("3 wakes in 10 minutes: no fourth", result.returncode == 0 and result.stderr == "")
 
+    # Not logged in: the session found no credential, so the API key never went out, as with a key Claude Code hasn't
+    # approved or whose approval a session wrote over. It is approved again and the session woken, never refused.
+    run("api")
+    (store / ".hold").unlink(missing_ok=True)
+    data = read(config)
+    data["customApiKeyResponses"] = {"approved": [], "rejected": ["K-secret"]}
+    write(config, data)
+    old_switch()
+    result = hook({"session_id": "s10", "error": "authentication_failed",
+                   "last_assistant_message": "Not logged in · Please run /login"})
+    check("not logged in on an API key: woken", result.returncode == 2 and result.stderr.startswith(
+        "claude-switch let Claude Code use the key api. The request that failed can go out again now"))
+    check("not logged in on an API key: not refused, the machine stays on it",
+          not refused("key_api") and env_token() == "K-secret")
+    answers = read(config)["customApiKeyResponses"]
+    check("not logged in on an API key: approved again", "K-secret" in answers["approved"] and "K-secret" not in answers["rejected"])
+    # On a claude.ai account, Not logged in is about its sign-in: refused as before.
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+    old_switch()
+    hook({"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"})
+    check("not logged in on a claude.ai account: refused", refused(A))
+    for path in (store / ".usage").glob("*.refused.json"):
+        path.unlink(missing_ok=True)
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+
     # The order the kinds of account rank in.
     check("auto order: Ultra, then keys, then the other plans at first",
           "in this order: Ultra subscriptions, then API and gateway keys, then Max and the other plans." in out(

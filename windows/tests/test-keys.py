@@ -476,6 +476,55 @@ try:
     check("an API key after a bearer token: the token is emptied", emptied("ANTHROPIC_AUTH_TOKEN"))
     check("an API key after a bearer token: marked", marked("k1"))
 
+    # An interactive Claude Code uses an ANTHROPIC_API_KEY only once it approved the key, by its last 20 characters in
+    # ~/.claude.json: a switch to the key approves it.
+    def answers():
+        found = read(P.config).get("customApiKeyResponses", {})
+        return found.get("approved", []), found.get("rejected", [])
+
+    def set_answers(approved, rejected):
+        config = read(P.config)
+        config["customApiKeyResponses"] = {"approved": approved, "rejected": rejected}
+        write(P.config, config)
+
+    def nothing_aside():
+        return not any(pathlib.Path(path).exists() for path in (f"{P.config}.switch", f"{P.config}.lock",
+                                                                 P.home / ".claude.lock",
+                                                                 P.home / ".claude" / ".oauth_refresh.lock"))
+
+    check("a switch to an API key approves it for Claude Code", "K1-secret" in answers()[0])
+    check("the approval keeps the rest of .claude.json",
+          read(P.config)["oauthAccount"]["emailAddress"] == "a@example.com" and read(P.config)["hasCompletedOnboarding"])
+    check("a bearer token is never approved", "G1-secret" not in answers()[0])
+    result = run("key", "add", "k4", "--api-key", "--switch", token="K4-secret-0123456789abcdefghijklmnop\n")
+    check("only the last 20 characters of a key are approved",
+          "6789abcdefghijklmnop" in answers()[0] and "K4-secret" not in P.config.read_text(encoding="utf-8"))
+    check("the approval leaves no file aside nor a lock of claude", nothing_aside())
+    check("approving prints no token", "-secret" not in out(result))
+    set_answers(["other-key-answer"], ["K3-secret"])
+    run("k3")
+    check("a key refused in /config, switched to: approved",
+          "K3-secret" in answers()[0] and "K3-secret" not in answers()[1])
+    check("the other answers stay", "other-key-answer" in answers()[0])
+    set_answers([], [])
+    result = run("k3")
+    check("already on a key never approved: approved", "Already on k3" in out(result) and "K3-secret" in answers()[0])
+    before = P.config.read_bytes()
+    run("k3")
+    check("a key approved already: .claude.json not rewritten", P.config.read_bytes() == before)
+    result = run("key", "renew", "k3", token="K3-renewed-secret\n")
+    check("renewing the active API key approves the new one",
+          "K3-renewed-secret" in answers()[0] and "-secret" not in out(result))
+    good = P.config.read_bytes()
+    P.config.write_text("{", encoding="utf-8")
+    before = P.settings.read_bytes()
+    result = run("k1")
+    check("an unreadable .claude.json stops a switch to an API key",
+          result.returncode != 0 and "claude.json can't be read as JSON, nothing changed" in out(result)
+          and P.settings.read_bytes() == before)
+    check("and leaves no file aside nor a lock of claude", nothing_aside())
+    P.config.write_bytes(good)
+
     # A key add waits for its token with the store unlocked. A list started before the add got there waits for it a
     # moment, so only a list that never ends says the store stayed locked: it would wait 5 minutes for it.
     fresh("unlocked")

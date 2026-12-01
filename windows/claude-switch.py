@@ -209,8 +209,9 @@ server (claude remote-control) is stopped when you answer yes, so what keeps it 
 again on the new account.
 
 A switch to a gateway key puts its entries in the env of ~/.claude/settings.json, a switch to a
-claude.ai account empties them again, which running sessions follow too. claude.ai in Chrome and
-Claude Desktop stay on their account.
+claude.ai account empties them again, which running sessions follow too. A switch to an Anthropic
+API key also approves it for Claude Code, as Use custom API key in /config does. claude.ai in
+Chrome and Claude Desktop stay on their account.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
@@ -712,6 +713,46 @@ def write_settings(settings):
     WRITING.clear()
 
 
+def approve_api_key(file):
+    """Claude Code takes an ANTHROPIC_API_KEY in an interactive session only once the key is approved: the question it
+    asks at the start of a session, and Use custom API key in /config, keep the last 20 characters of the key in
+    customApiKeyResponses of ~/.claude.json. A session a switch brings a key to was never asked about it: it goes on
+    without a credential, "Not logged in". A switch to the key is the choice of it, so the key is approved, and taken
+    out of the keys refused there, as the toggle does. Written under the locks of claude, aside and renamed."""
+    token = key_set(dig(load(file), "env")).get("ANTHROPIC_API_KEY")
+    if not isinstance(token, str) or not token:
+        return
+    key = token[-20:]
+
+    def listed(value):
+        return value if isinstance(value, list) else []
+
+    def answers_of(config):
+        answers = config.get("customApiKeyResponses") if isinstance(config, dict) else None
+        return answers if isinstance(answers, dict) else {}
+
+    answers = answers_of(load_or_none(CONFIG))
+    if key in listed(answers.get("approved")) and key not in listed(answers.get("rejected")):
+        return
+    lock_live()
+    if not CONFIG.exists():
+        write_private(CONFIG, "{}\n")
+    config = load_or_none(CONFIG)
+    if not isinstance(config, dict):
+        die("~/.claude.json can't be read as JSON, nothing changed.")
+    answers = answers_of(config)
+    config["customApiKeyResponses"] = {
+        **answers,
+        "approved": [item for item in listed(answers.get("approved")) if item != key] + [key],
+        "rejected": [item for item in listed(answers.get("rejected")) if item != key]}
+    aside = pathlib.Path(f"{CONFIG}.switch")
+    WRITING[:] = [aside]
+    write_private(aside, dumps(config))
+    replace(aside, CONFIG)
+    WRITING.clear()
+    release_locks()
+
+
 def set_key_env(file=None):
     """Puts the entries of the key account FILE in the env of settings.json in place of the gateway entries there, or
     only empties those without FILE: an entry taken out stays as "", which claude takes as unset, so running sessions
@@ -730,6 +771,9 @@ def set_key_env(file=None):
         settings["env"] = env
     else:
         settings.pop("env", None)
+    if file is not None:
+        # Approved before it is in settings.json, so no running session meets the key unapproved.
+        approve_api_key(file)
     write_settings(settings)
     if model and model != key_set(account).get("ANTHROPIC_MODEL"):
         warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")
@@ -738,6 +782,8 @@ def set_key_env(file=None):
 def switch_to_key(file, account):
     require_kept_key()
     if live_key()[1] == file:
+        # A key put in settings.json some other way may never have been approved.
+        approve_api_key(file)
         print(f"Already on {account.label}.")
         return
     set_key_env(file)
@@ -2282,6 +2328,12 @@ def cmd_hook(arguments):
     if switched > failed_at(transcript):
         # The machine moved after the request failed, by another session's hook or by hand.
         message = f"claude-switch has moved this machine to {read_account(active).label} since the request failed."
+    elif reason == "authentication_failed" and is_key(active) and "not logged in" in text.lower():
+        # Not logged in: the session found no credential, so the key never went out. An API key Claude Code hasn't
+        # approved does that, and a session can write ~/.claude.json over the approval. It is approved again, not
+        # refused.
+        approve_api_key(active)
+        message = f"claude-switch let Claude Code use the key {read_account(active).label}."
     else:
         if usage_helper("refuse", active, reason, text)[0] != 0:
             return 0
