@@ -147,16 +147,40 @@ never loses them. Two keys with exactly the same entries could not be told apart
 
 ## A token no account keeps
 
-A switch replaces the token in `settings.json`. When no account keeps that token, a switch would lose it,
-so every switch refuses, and `list` marks no account:
+A switch replaces the token in `settings.json`, so a token no account keeps would be lost. Another tool may
+write one there, as dev-ai's managed mode does with its LLM proxy key, and so may you, by hand or by
+deleting the file of the active key. Every command of claude-switch, the hook and the timers too, keeps such
+a token first, as `key import` would, under the host of its gateway, and says so once:
 
 ```text
-claude-switch: ~/.claude/settings.json holds a gateway key no account keeps, nothing changed. Keep it with: claude-switch key import NAME. To forget it, remove it after that with: claude-switch key remove NAME
+claude-switch: ~/.claude/settings.json held a gateway key no account kept: it is kept as llm-proxy.example.com. Rename it with: claude-switch rename llm-proxy.example.com NEW_NAME
 ```
 
-That happens when you write a key in `settings.json` by hand, when another tool writes one there, or when
-you delete the file of the active key. Headers without a token never stop a switch, since a proxy in
-front of claude.ai may need headers of its own.
+A name already taken gets a number, `llm-proxy.example.com 2`, and a token without a gateway URL is named
+after its kind, `gateway key` or `API key`. `claude-switch key import NAME` keeps it under a name of your
+own instead. A token that comes while the prompt waits is kept at its next listing, or by the switch you
+pick there.
+
+From then on it's an account like the others: a switch leaves it saved, automatic switching ranks it, and
+when its budget runs out the hook refuses it and moves the machine on, as it does for any key. Kept by no
+account, it would leave the hook and the watch without an active account, and the machine on a spent key. A
+token you don't need anymore goes with `claude-switch key remove NAME`, which also empties it in
+`settings.json`.
+
+Headers without a token are no key of their own: they stop no switch, since a proxy in front of claude.ai
+may need headers too.
+
+### A token several accounts keep
+
+Two accounts may keep the same token, at two gateways or with other model names. When `settings.json`
+holds such a token with entries changed by hand that match neither, a switch can't tell which account they
+belong to, so it refuses rather than lose them, and `list` marks no account:
+
+```text
+claude-switch: ~/.claude/settings.json holds a gateway key several accounts keep, which a switch can't tell apart, nothing changed. Delete the one you don't use: claude-switch delete NAME
+```
+
+Once one of them is gone, the next command saves the entries changed by hand to the other.
 
 ## How settings.json is written
 

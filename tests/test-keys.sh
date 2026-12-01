@@ -44,17 +44,8 @@ marked() { "$SCRIPT" list 2>/dev/null | grep -qE "^\* $1 "; }
 auth_method() { (cd / && "$REAL_CLAUDE" auth status </dev/null 2>/dev/null | jq -r .authMethod); }
 CREDS=$(md5sum < "$HOME/.claude/.credentials.json")
 
-# A token in settings.json that no account keeps would be lost: a switch refuses.
-BEFORE=$(md5sum < "$SETTINGS")
-"$SCRIPT" a@example.com > "$T/out" 2>&1
-check "an unkept key stops a switch" '! "$SCRIPT" a@example.com'
-check "it says how to keep it" 'grep -q "key import" "$T/out"'
-check "and how to forget it" 'grep -q "key remove" "$T/out"'
-check "settings unchanged by the refusal" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
-"$SCRIPT" list > "$T/out" 2>&1
-check "list reminds of the unkept key" 'grep -q "no account keeps" "$T/out"'
-check "list marks no account for an unkept key" '! grep -q "^\*" "$T/out"'
-
+# key import keeps the token settings.json holds under the name it's given, before any other command keeps it under
+# the name of its gateway.
 "$SCRIPT" key import gw1 > "$T/out" 2>&1
 check "import keeps it" '[ -f "$HOME/.claude-accounts/key_gw1.json" ]'
 check "import says so" 'grep -q "Kept the gateway key gw1" "$T/out"'
@@ -168,14 +159,77 @@ check "key to another login: the key is emptied" 'emptied ANTHROPIC_AUTH_TOKEN A
 check "key to another login: marked" 'marked b@example.com'
 check "key to another login: claude takes the login" '[ "$(auth_method)" = claude.ai ]'
 
-# A key switch never writes over a token no account keeps.
+# A token no account keeps, as another tool writes one there: it's kept first, under the host of its gateway, so a
+# switch neither loses it nor stops, nor automatic switching after it.
 fresh unkept
 set_env '.env.ANTHROPIC_AUTH_TOKEN = "G9-secret"'
+UNKEPT=$HOME/.claude-accounts/key_gw1.example.json
+"$SCRIPT" gw2 > "$T/out" 2>&1; rc=$?
+check "unkept: kept under the host of its gateway" '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$UNKEPT")" = G9-secret ]'
+check "unkept: with its URL and model names" \
+    '[ "$(jq -r ".env.ANTHROPIC_BASE_URL, .env.ANTHROPIC_DEFAULT_SONNET_MODEL" "$UNKEPT" | tr "\n" " ")" = "https://gw1.example vertex/sonnet " ]'
+check "unkept: not the other entries of env" '[ "$(jq -r ".env.ENABLE_TOOL_SEARCH // \"none\"" "$UNKEPT")" = none ]'
+check "unkept: the key file is private" '[ "$(stat -c %a "$UNKEPT")" = 600 ]'
+check "unkept: the switch goes on" '[ "$rc" -eq 0 ] && [ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G2-secret ]'
+check "unkept: says so, and how to rename it" \
+    'grep -q "held a gateway key no account kept: it is kept as gw1.example. Rename it with: claude-switch rename gw1.example NEW_NAME" "$T/out"'
+check "unkept: prints no token" no_secret
+"$SCRIPT" gw1.example > "$T/out" 2>&1
+check "unkept: back to it" '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G9-secret ] && marked gw1.example'
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G8-secret"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "unkept: a name taken gets a number" \
+    '[ "$(jq -r .name "$HOME/.claude-accounts/key_gw1.example_2.json")" = "gw1.example 2" ] && marked "gw1.example 2"'
+check "unkept: list keeps it before it lists" 'grep -q "it is kept as gw1.example 2" "$T/out"'
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G7-secret"'
+"$SCRIPT" key import named > "$T/out" 2>&1
+check "unkept: key import names it itself" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_named.json")" = G7-secret ] && [ ! -e "$HOME/.claude-accounts/key_gw1.example_3.json" ]'
+# A rename leaves the file of an account where it is.
+"$SCRIPT" rename gw1.example first >/dev/null 2>&1
+"$SCRIPT" rename "gw1.example 2" second >/dev/null 2>&1
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G6-secret"'
+"$SCRIPT" list > /dev/null 2>&1
+check "unkept: a file a renamed account holds gets a number" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$UNKEPT")" = G9-secret ] && [ "$(jq -r .name "$UNKEPT")" = first ] \
+    && [ "$(jq -r .name "$HOME/.claude-accounts/key_gw1.example_3.json")" = "gw1.example 3" ]'
+"$SCRIPT" rename b@example.com gw3.example >/dev/null 2>&1
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G5-secret" | .env.ANTHROPIC_BASE_URL = "http://user@gw3.example:4000/anthropic"'
+"$SCRIPT" list > /dev/null 2>&1
+check "unkept: the host alone names it, with a number when an account has that name" \
+    '[ "$(jq -r .name "$HOME/.claude-accounts/key_gw3.example_2.json")" = "gw3.example 2" ] && marked "gw3.example 2"'
+# No number makes a name of these: one that hung on them would hang every command, the hook too.
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G4-secret" | .env.ANTHROPIC_BASE_URL = "https://-gw4.example"'
+timeout 60 "$SCRIPT" list > /dev/null 2>&1
+check "unkept: a host that starts with - gives way to its kind" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gateway_key.json")" = G4-secret ]'
+set_env '.env.ANTHROPIC_AUTH_TOKEN = "G3-secret" | .env.ANTHROPIC_BASE_URL = "https://gw\tx.example"'
+timeout 60 "$SCRIPT" list > /dev/null 2>&1
+check "unkept: a host with a control character gives way to its kind" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gateway_key_2.json")" = G3-secret ]'
+set_env '.env |= (del(.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_BASE_URL) | .ANTHROPIC_API_KEY = "K9-secret")'
+"$SCRIPT" list > /dev/null 2>&1
+check "unkept: an API key without a gateway is kept as API key" \
+    '[ "$(jq -r .env.ANTHROPIC_API_KEY "$HOME/.claude-accounts/key_API_key.json")" = K9-secret ]'
+
+# A token several accounts keep, with what tells them apart changed by hand: a switch would lose that change and
+# can't say which account it belongs to, so it refuses.
+fresh several
+printf 'G1-secret\n' | "$SCRIPT" key add twin --like gw1 --env ANTHROPIC_DEFAULT_SONNET_MODEL=vertex/other >/dev/null 2>&1
+set_env '.env.ANTHROPIC_DEFAULT_SONNET_MODEL = "vertex/third"'
 BEFORE=$(md5sum < "$SETTINGS")
-"$SCRIPT" gw2 > "$T/out" 2>&1
-check "unkept: a switch to a key refuses" '! "$SCRIPT" gw2'
-check "unkept: settings unchanged" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
-check "unkept: says how to keep it" 'grep -q "key import" "$T/out"'
+"$SCRIPT" gw2 > "$T/out" 2>&1; rc=$?
+check "several: a switch to a key refuses" \
+    '[ "$rc" -ne 0 ] && grep -q "holds a gateway key several accounts keep, which a switch can.t tell apart, nothing changed" "$T/out"'
+check "several: settings unchanged" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+check "several: no key kept for it" '[ "$(ls "$HOME/.claude-accounts"/key_*.json | wc -l)" = 3 ]'
+"$SCRIPT" b@example.com > "$T/out" 2>&1; rc=$?
+check "several: a switch to a login refuses too" '[ "$rc" -ne 0 ] && [ "$(live_access)" = A-access ]'
+"$SCRIPT" list > "$T/out" 2>&1
+check "several: list says so" 'grep -q "several accounts keep, which can.t be told apart" "$T/out"'
+check "several: list marks no account" '! grep -q "^\*" "$T/out"'
+printf 'q\n' | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
+check "several: the prompt says so" 'grep -aq "several accounts keep" "$T/out"'
 
 # Two keys with the same token at two gateways are two accounts.
 fresh same-token
@@ -253,11 +307,11 @@ check "remove a claude.ai account: refused" '[ -f "$HOME/.claude-accounts/b@exam
 fresh removed-by-hand
 rm "$HOME/.claude-accounts/key_gw1.json"
 "$SCRIPT" b@example.com > "$T/out" 2>&1
-check "the active key's file removed by hand: switches refuse" '[ "$(live_access)" = A-access ] && grep -q "key remove" "$T/out"'
-"$SCRIPT" key import gone >/dev/null 2>&1
-"$SCRIPT" key remove gone >/dev/null 2>&1
-"$SCRIPT" b@example.com > "$T/out" 2>&1
-check "the way out it gives works" '[ "$(live_access)" = B-access ]'
+check "the active key's file removed by hand: kept again, and the switch goes on" \
+    '[ "$(live_access)" = B-access ] && [ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gw1.example.json")" = G1-secret ] \
+    && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL'
+"$SCRIPT" key remove gw1.example > "$T/out" 2>&1
+check "and key remove forgets it" '[ ! -e "$HOME/.claude-accounts/key_gw1.example.json" ] && marked b@example.com'
 
 # settings.json as it can be found.
 fresh empty
@@ -444,7 +498,8 @@ check "the prompt marks the active key" 'grep -a "gw2" "$T/out" | grep -q active
 check "the prompt doesn't mark the login" '! grep -a "a@example.com" "$T/out" | grep -q active'
 set_env '.env.ANTHROPIC_AUTH_TOKEN = "G9-secret"'
 printf 'q\n' | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "the prompt reminds of an unkept key" 'grep -aq "no account keeps" "$T/out"'
+check "the prompt keeps an unkept key first, and marks it" \
+    'grep -aq "it is kept as gw2.example" "$T/out" && grep -a "gw2.example" "$T/out" | grep -q active'
 check "the prompt prints no token" no_secret
 
 # The prompt asks the kind of a new account: s signs a subscription in, k keeps a key. Each answer is typed once
@@ -544,6 +599,44 @@ check "delete without a name: the usage" '[ "$rc" -ne 0 ] && grep -q "Usage: cla
 "$SCRIPT" key remove a@example.com > "$T/out" 2>&1; rc=$?
 check "key remove of a claude.ai account: says how to forget it" \
     '[ "$rc" -ne 0 ] && grep -q "a@example.com is a claude.ai account. To forget it: claude-switch delete a@example.com" "$T/out"'
+
+# A key another tool writes while the prompt waits at its first question: the next listing keeps it, after an answer
+# the prompt doesn't know, and so does a switch from the list it showed before. Types each ANSWER once the question
+# shows, the first one after the key is written, with gw2 standing for its row. ANSWER...
+while_prompt_waits() {
+    local seen=0 pid answer _
+    rm -f "$T/in" "$T/out"
+    mkfifo "$T/in"
+    script -qfc "$SCRIPT" /dev/null < "$T/in" > "$T/out" 2>&1 &
+    pid=$!
+    exec 7> "$T/in"
+    if shows "$ASK" 0; then
+        set_env '.env.ANTHROPIC_AUTH_TOKEN = "G9-secret"'
+        while [ $# -gt 0 ] && shows "$ASK" "$seen"; do
+            seen=$(stat -c %s "$T/out")
+            answer=$1
+            [ "$answer" != gw2 ] || answer=$(grep -a ') gw2 ' "$T/out" | sed -E 's/^ *([0-9]+)\).*/\1/')
+            printf '%s\n' "$answer" >&7
+            shift
+        done
+    fi
+    exec 7>&-
+    for _ in $(seq 100); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+}
+fresh prompt-waits
+while_prompt_waits x q
+check "a key written while the prompt waits: the next listing keeps it" \
+    'grep -aq "it is kept as gw1.example" "$T/out" && grep -a ") gw1.example " "$T/out" | grep -q active'
+fresh prompt-waits-switch
+while_prompt_waits gw2
+check "a key written while the prompt waits: a switch from its list keeps it first" \
+    '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G2-secret ] \
+    && [ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gw1.example.json")" = G9-secret ]'
 
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

@@ -332,6 +332,18 @@ check "not logged in on a claude.ai account: refused" 'refused "$A"'
 rm -f "$STORE/key_spent.json" "$STORE/.usage/key_spent.json" "$STORE/.usage"/*.refused.json
 "$SCRIPT" a@example.com > /dev/null 2>&1
 rm -f "$STORE/.hold"
+# A proxy key another tool wrote in settings.json, kept by no account, spent: kept first, then refused like any key,
+# so it doesn't hold the machine.
+jq --arg base "http://127.0.0.1:$PORT/proxy" '.env += {ANTHROPIC_AUTH_TOKEN: "P-secret-wxyz", ANTHROPIC_BASE_URL: $base}' \
+    "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
+old_switch
+hook '{"session_id": "s14", "error": "unknown", "last_assistant_message": "API Error: 422 Budget has been exceeded! Key=team (sk-...wxyz) Current cost: 500.0, Max budget: 500.0"}'
+check "an unkept proxy key: kept as an account" '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$STORE/key_127.0.0.1.json")" = P-secret-wxyz ]'
+check "an unkept proxy key: refused, the machine moves on, the session woken" \
+    '[ "$RC" -eq 2 ] && refused key_127.0.0.1 && [ "$(env_token)" != P-secret-wxyz ]'
+rm -f "$STORE/key_127.0.0.1.json" "$STORE/.usage/key_127.0.0.1.json" "$STORE/.usage"/*.refused.json
+"$SCRIPT" a@example.com > /dev/null 2>&1
+rm -f "$STORE/.hold"
 
 # The order the kinds of account rank in.
 "$SCRIPT" auto order > "$T/out" 2>&1

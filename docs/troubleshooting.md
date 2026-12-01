@@ -6,17 +6,19 @@ that come without a message.
 
 ## A switch refuses
 
-### `~/.claude/settings.json holds a gateway key no account keeps, nothing changed.`
+### `~/.claude/settings.json holds a gateway key several accounts keep, which a switch can't tell apart, nothing changed.`
 
-`settings.json` holds a gateway token that no saved account has, so a switch would lose it. Keep it, then
-switch:
+Two saved accounts keep the gateway token `settings.json` holds, and its other entries, changed by hand,
+match neither, so a switch can't say which account they belong to and would lose them. Delete the account
+you don't use, and the next command saves those entries to the other one:
 
 ```bash
-claude-switch key import NAME
+claude-switch delete NAME
 ```
 
-When you don't need that token anymore, keep it first anyway, then forget it: `claude-switch key remove
-NAME` also empties it in `settings.json`. See [gateway-keys.md](gateway-keys.md#a-token-no-account-keeps).
+A token no account keeps stops nothing: claude-switch keeps it first as an account named after its gateway,
+and says so. Rename that account, or forget the token with `claude-switch key remove NAME`, which also
+empties it in `settings.json`. See [gateway-keys.md](gateway-keys.md#a-token-no-account-keeps).
 
 ### `NAME was signed out, nothing changed.` or `The login of NAME ended on DATE, nothing changed.`
 

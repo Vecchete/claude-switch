@@ -179,7 +179,8 @@ follows it as well: an open Desktop is restarted when you answer yes in a termin
 A switch to a gateway key puts its entries in the env of ~/.claude/settings.json, a switch to a
 claude.ai account empties them again, which running sessions follow too. A switch to an Anthropic
 API key also approves it for Claude Code, as Use custom API key in /config does. claude.ai in
-Chrome and Claude Desktop stay on their account.
+Chrome and Claude Desktop stay on their account. A gateway key settings.json holds that no account
+keeps is kept as an account named after its gateway, which key import NAME names instead.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
@@ -415,6 +416,40 @@ save_live_key() {
     fi
 }
 
+# A gateway token in settings.json that no account keeps would be lost by a switch, which would refuse, and the
+# hook and the watch, finding no active account, would leave the machine on it however spent: another tool, as
+# dev-ai's managed mode with its LLM proxy key, writes one there. So it's kept as key import keeps it, under the
+# host of its gateway, else its kind, with a number when that name is taken. A host no name can be, one that starts
+# with - or holds a control character, which no number would mend, gives way to the kind too. A token several
+# accounts keep is not this case.
+keep_unkept_key() {
+    local file base name number=1
+    key_in_settings || return 0
+    for file in "$STORE"/*.json; do
+        is_key "$file" || continue
+        jq -e --slurpfile settings "$SETTINGS" "(.env // {} | $KEY_SET | $KEY_CREDENTIAL)
+            == ((\$settings[0] // {}) | .env // {} | $KEY_SET | $KEY_CREDENTIAL)" "$file" >/dev/null 2>&1 && return 0
+    done
+    base=$(jq -r -s "(.[0] // {}) | .env // {} | $KEY_SET | ((.ANTHROPIC_BASE_URL | strings) // \"\"
+        | sub(\"^[A-Za-z][A-Za-z0-9+.-]*://\"; \"\") | sub(\"[/?#].*\$\"; \"\") | sub(\"^.*@\"; \"\")
+        | sub(\":[0-9]*\$\"; \"\")) as \$host
+        | if \$host != \"\" and (\$host | startswith(\"-\") | not)
+            and (\$host | explode | all(. > 32 and (. < 127 or . > 159))) then \$host
+        elif .ANTHROPIC_AUTH_TOKEN then \"gateway key\" else \"API key\" end" "$SETTINGS")
+    name=$base
+    file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
+    while [ -n "$(name_problem "$name")" ] || [ -e "$file" ]; do
+        number=$((number + 1))
+        name="$base $number"
+        file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
+    done
+    jq -s --arg name "$name" "{kind: \"key\", name: \$name, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
+        "$SETTINGS" > "$file.tmp"
+    mv "$file.tmp" "$file"
+    warn "~/.claude/settings.json held a gateway key no account kept: it is kept as $name. Rename it with:" \
+        "claude-switch rename $(printf %q "$name") NEW_NAME"
+}
+
 # The account the next session starts on: a gateway key before the claude.ai login, as claude chooses,
 # and none when that key is kept by no account.
 active_file() {
@@ -427,13 +462,15 @@ active_file() {
     esac
 }
 
-# A switch replaces the token in settings.json, so one no account keeps stops it.
+# A switch replaces the gateway entries of settings.json, so a token no account keeps is kept first, also when it
+# came while the prompt waited, see keep_unkept_key. When several accounts keep the token there and none has all of
+# its entries, entries changed there by hand belong to none, so the switch stops rather than lose them.
 require_kept_key() {
     local status=0
+    keep_unkept_key
     live_key >/dev/null || status=$?
-    [ "$status" -ne 2 ] || die "~/.claude/settings.json holds a gateway key no account keeps, nothing changed." \
-        "Keep it with: claude-switch key import NAME. To forget it, remove it after that with:" \
-        "claude-switch key remove NAME"
+    [ "$status" -ne 2 ] || die "~/.claude/settings.json holds a gateway key several accounts keep, which a switch" \
+        "can't tell apart, nothing changed. Delete the one you don't use: claude-switch delete NAME"
 }
 
 # settings.json itself, behind the symbolic link a dotfiles manager may keep in its place.
@@ -1322,8 +1359,8 @@ signin_reminder() {
 remind_unkept_key() {
     local status=0
     live_key >/dev/null || status=$?
-    [ "$status" -ne 2 ] || warn "~/.claude/settings.json holds a gateway key no account keeps, it goes before" \
-        "the claude.ai login. Keep it with: claude-switch key import NAME"
+    [ "$status" -ne 2 ] || warn "~/.claude/settings.json holds a gateway key several accounts keep, which can't" \
+        "be told apart. Delete the one you don't use: claude-switch delete NAME"
 }
 
 # Only a new sign-in moves the date a sign-in ends, so that date is reminded of ahead of time.
@@ -1896,6 +1933,7 @@ cmd_prompt() {
         lock_store
         save_live
         save_live_key
+        keep_unkept_key
         unlock_store
         live=$(active_file || true)
         files=("$STORE"/*.json)
@@ -1983,6 +2021,8 @@ recover_refreshes
 repair_live
 save_live
 save_live_key
+# key import keeps the key settings.json holds under the name it's given.
+[ "${1:-} ${2:-}" = "key import" ] || keep_unkept_key
 
 case ${1:-} in
     "")
