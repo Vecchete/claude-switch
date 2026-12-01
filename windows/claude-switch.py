@@ -91,6 +91,8 @@ WATCH_TASK = "claude-switch-watch"
 HOOK_MATCHER = "rate_limit|billing_error|authentication_failed|unknown"
 # The words a gateway answers with when a key spent its budget, which Claude Code reports as unknown.
 BUDGET_WORDS = re.compile(r"budget|credit balance|insufficient_quota|spend limit")
+# The key a gateway's error names, by its last 4 characters, as LiteLLM writes it: sk-...wxyz.
+NAMED_KEY = re.compile(r"sk-\.\.\.([A-Za-z0-9_-]{4})(?![A-Za-z0-9_-])")
 
 # What belongs to the account in .credentials.json: what claude's own logout deletes with the login (2.1.314).
 # mcpOAuth and the rest never move.
@@ -2289,6 +2291,19 @@ def failed_at(transcript):
     return moment if moment is not None and moment > STARTED - 60000 else STARTED - 1500
 
 
+def named_key(text):
+    """The last 4 characters of the key a gateway's error names, as LiteLLM writes it: sk-...wxyz. None when it names
+    none."""
+    match = NAMED_KEY.search(text)
+    return match.group(1) if match else None
+
+
+def token_ends_with(file, tail):
+    """True when the token of the key account FILE ends with TAIL. A claude.ai account has none."""
+    token = key_token(key_set(dig(load_or_none(file), "env")))
+    return isinstance(token, str) and token != "" and token.endswith(tail)
+
+
 def cmd_hook(arguments):
     """Claude Code runs this when a turn ends on an API error, in the background, with the error on stdin. When the
     active account met a limit, the machine moves to the best account with room, and exit 2 wakes the session with a
@@ -2325,9 +2340,18 @@ def cmd_hook(arguments):
     except (OSError, ValueError):
         switched = 0
     transcript = data.get("transcript_path") if isinstance(data.get("transcript_path"), str) else ""
+    named = named_key(text)
     if switched > failed_at(transcript):
         # The machine moved after the request failed, by another session's hook or by hand.
         message = f"claude-switch has moved this machine to {read_account(active).label} since the request failed."
+    elif named is not None and not token_ends_with(active, named):
+        # The gateway names the key it refused, and that isn't the active one: the request went out before the session
+        # took in a switch. The key it names is refused, never the active account.
+        for file in accounts():
+            if file != active and is_key(file) and token_ends_with(file, named):
+                usage_helper("refuse", file, reason, text)
+        message = ("The request went out with a key this machine had left: claude-switch has it on "
+                   f"{read_account(active).label}.")
     elif reason == "authentication_failed" and is_key(active) and "not logged in" in text.lower():
         # Not logged in: the session found no credential, so the key never went out. An API key Claude Code hasn't
         # approved does that, and a session can write ~/.claude.json over the approval. It is approved again, not

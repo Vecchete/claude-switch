@@ -555,13 +555,32 @@ try:
           not refused("key_api") and env_token() == "K-secret")
     answers = read(config)["customApiKeyResponses"]
     check("not logged in on an API key: approved again", "K-secret" in answers["approved"] and "K-secret" not in answers["rejected"])
+    # A gateway names the key it refused. One other than the active key failed before the session took in a switch: that
+    # key is refused, the active account isn't.
+    write(store / "key_spent.json", {"kind": "key", "name": "spent", "env": {
+        "ANTHROPIC_AUTH_TOKEN": "S-secret-m2Kp", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{PORT}/spent"}})
+    spent = {"session_id": "s11", "error": "unknown", "last_assistant_message":
+             "API Error: 422 Budget has been exceeded! Key=team (sk-...m2Kp) Current cost: 500.0, Max budget: 500.0"}
+    old_switch()
+    result = hook(spent)
+    check("a budget another key spent: woken", result.returncode == 2 and result.stderr.startswith(
+        "The request went out with a key this machine had left: claude-switch has it on api."))
+    check("a budget another key spent: the active key isn't refused", not refused("key_api") and env_token() == "K-secret")
+    check("a budget another key spent: that key is refused", refused("key_spent"))
+    usage_file("key_spent", refused=True).unlink()
+    run("spent")
+    (store / ".hold").unlink(missing_ok=True)
+    old_switch()
+    result = hook(dict(spent, session_id="s12"))
+    check("a budget the active key spent: refused, the machine moves on",
+          result.returncode == 2 and refused("key_spent") and env_token() != "S-secret-m2Kp")
     # On a claude.ai account, Not logged in is about its sign-in: refused as before.
     run("a@example.com")
     (store / ".hold").unlink(missing_ok=True)
     old_switch()
     hook({"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"})
     check("not logged in on a claude.ai account: refused", refused(A))
-    for path in (store / ".usage").glob("*.refused.json"):
+    for path in [store / "key_spent.json", usage_file("key_spent"), *(store / ".usage").glob("*.refused.json")]:
         path.unlink(missing_ok=True)
     run("a@example.com")
     (store / ".hold").unlink(missing_ok=True)

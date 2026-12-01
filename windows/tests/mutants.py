@@ -390,6 +390,11 @@ MUTANTS = [
      "    elif False:\n"),
     ("auto-hook-not-logged-in-spares-a-login", "switch", "auto",
      ' and is_key(active) and "not logged in" in text.lower():', ' and "not logged in" in text.lower():'),
+    # A gateway's error that names another key than the active one: that key spent its budget, not the active account.
+    ("auto-hook-other-key-blamed", "switch", "auto",
+     "    elif named is not None and not token_ends_with(active, named):\n", "    elif False:\n"),
+    ("auto-hook-named-key-not-refused", "switch", "auto",
+     '                usage_helper("refuse", file, reason, text)\n', "                pass\n"),
     ("auto-hook-refuses-the-next-account", "switch", "auto", "    if switched > failed_at(transcript):\n",
      "    if switched > failed_at(transcript) + 10 ** 15:\n"),
     ("auto-hook-trusts-an-old-error", "switch", "auto",
