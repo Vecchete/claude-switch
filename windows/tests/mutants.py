@@ -260,6 +260,9 @@ MUTANTS = [
     ("key-add-holds-lock", "switch", "keys", '    unlock_store()\n    token = ""\n', '    token = ""\n'),
     ("key-renew-not-live", "switch", "keys", "    if active:\n        set_key_env(file)\n", "    if active:\n"),
     ("key-remove-leaves-entries", "switch", "keys", "    if active:\n        set_key_env()\n", ""),
+    # claude --resume and --continue bring back the model of the conversation (2.1.333).
+    ("key-resume-model-unsaid", "switch", "keys", "    if gone:\n        warn(f\"A conversation resumed",
+     "    if False:\n        warn(f\"A conversation resumed"),
     ("key-model-kept-unsaid", "switch", "keys",
      '        warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")\n',
      "        pass\n"),

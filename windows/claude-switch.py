@@ -767,6 +767,11 @@ def set_key_env(file=None):
     model = key_set(current).get("ANTHROPIC_MODEL")
     account = alt(dig(load(file), "env"), {}) if file is not None else {}
     account = account if isinstance(account, dict) else {}
+    # The model names of the gateway left that the account switched to doesn't share, as a conversation sends them:
+    # without the [1m] that only asks for the longer context.
+    new = key_set(account)
+    gone = sorted({re.sub(r"\[1m\]$", "", value) for name, value in key_set(current).items()
+                   if name.endswith("MODEL") and isinstance(value, str) and new.get(name) != value})
     env = {key: "" if key in KEY_ENV else value for key, value in current.items()}
     env.update(account)
     if env:
@@ -779,6 +784,10 @@ def set_key_env(file=None):
     write_settings(settings)
     if model and model != key_set(account).get("ANTHROPIC_MODEL"):
         warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")
+    # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
+    if gone:
+        warn(f"A conversation resumed with claude --resume or --continue keeps the model it used, {', '.join(gone)}: "
+             "/model in it picks another.")
 
 
 def switch_to_key(file, account):

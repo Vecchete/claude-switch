@@ -315,11 +315,16 @@ try:
 
     # A running session keeps the ANTHROPIC_MODEL it started on.
     fresh("model")
-    set_env(lambda data: data["env"].update(ANTHROPIC_MODEL="vertex/main"))
+    set_env(lambda data: data["env"].update(ANTHROPIC_MODEL="vertex/main", ANTHROPIC_DEFAULT_OPUS_MODEL="vertex/opus[1m]"))
     result = run("a@example.com")
     check("a key's ANTHROPIC_MODEL: a switch says running sessions keep it",
           "started on the model vertex/main keeps it" in out(result))
-    check("to a key with ANTHROPIC_MODEL: nothing said", "keeps it" not in out(run("gw1")))
+    # claude --resume and --continue bring back the model of the conversation, without the [1m].
+    check("a gateway's model names: a switch says resumed conversations keep theirs",
+          "A conversation resumed with claude --resume or --continue keeps the model it used, vertex/main, vertex/opus, "
+          "vertex/sonnet: /model in it picks another." in out(result))
+    result = run("gw1")
+    check("to a key with ANTHROPIC_MODEL: nothing said", "keeps it" not in out(result) and "claude --resume" not in out(result))
     check("from it to a key without: said", "started on the model vertex/main keeps it" in out(run("gw2")))
 
     # A gateway key has no sign-in.
