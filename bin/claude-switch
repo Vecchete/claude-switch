@@ -1682,12 +1682,25 @@ failed_at() {
     printf '%s\n' "${when:-$((STARTED - 1500))}"
 }
 
+# The last 4 characters of the key a gateway's error names, as LiteLLM writes it: sk-...wxyz. Fails when it
+# names none. TEXT
+named_key() {
+    local pattern='sk-\.\.\.([A-Za-z0-9_-]{4})([^A-Za-z0-9_-]|$)'
+    [[ $1 =~ $pattern ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+# True when the token of the key account FILE ends with TAIL. A claude.ai account has none. FILE TAIL
+token_ends_with() {
+    jq -e --arg tail "$2" ".env // {} | $KEY_SET | $KEY_TOKEN | length > 0 and endswith(\$tail)" "$1" >/dev/null 2>&1
+}
+
 # Claude Code runs this when a turn ends on an API error, in the background, with the error on stdin. When
 # the active account met a limit, the machine moves to the best account with room, and exit 2 wakes the
 # session with a sentence on stderr for Claude, which sends its request again. claude-switch says the rest
 # in ~/.claude-accounts/.auto.log, since Claude reads the hook's stderr.
 cmd_hook() {
-    local input error text reason session active switched message budget_words
+    local input error text reason session active switched message budget_words named file
     budget_words='budget|credit balance|insufficient_quota|spend limit'
     input=$(head -c 1048576 || true)
     auto_on || return 0
@@ -1710,6 +1723,15 @@ cmd_hook() {
         # The machine moved after the request failed, by another session's hook or by hand.
         read_account "$active"
         message="claude-switch has moved this machine to $LABEL since the request failed."
+    elif named=$(named_key "$text") && ! token_ends_with "$active" "$named"; then
+        # The gateway names the key it refused, and that isn't the active one: the request went out before the
+        # session took in a switch. The key it names is refused, never the active account.
+        for file in "$STORE"/*.json; do
+            [ "$file" != "$active" ] && is_key "$file" && token_ends_with "$file" "$named" || continue
+            "$USAGE_HELPER" refuse "$file" "$reason" "$text" >/dev/null || true
+        done
+        read_account "$active"
+        message="The request went out with a key this machine had left: claude-switch has it on $LABEL."
     elif [ "$reason" = authentication_failed ] && is_key "$active" && [[ ${text,,} == *"not logged in"* ]]; then
         # Not logged in: the session found no credential, so the key never went out. An API key Claude Code
         # hasn't approved does that, and a session can write ~/.claude.json over the approval. It is approved

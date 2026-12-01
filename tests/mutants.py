@@ -368,6 +368,11 @@ MUTANTS = [
      "    elif false; then\n"),
     ("auto-hook-not-logged-in-spares-a-login", "switch", "auto",
      ' && is_key "$active" && [[ ${text,,} == *"not logged in"* ]]', ' && [[ ${text,,} == *"not logged in"* ]]'),
+    # A gateway's error that names another key than the active one: that key spent its budget, not the active account.
+    ("auto-hook-other-key-blamed", "switch", "auto",
+     '    elif named=$(named_key "$text") && ! token_ends_with "$active" "$named"; then\n', "    elif false; then\n"),
+    ("auto-hook-named-key-not-refused", "switch", "auto",
+     '            "$USAGE_HELPER" refuse "$file" "$reason" "$text" >/dev/null || true\n', "            :\n"),
     ("auto-hook-refuses-the-next-account", "switch", "auto",
      '    if [ "${switched:-0}" -gt "$(failed_at', '    if [ "${switched:-0}" -gt "999$(failed_at'),
     ("auto-hook-trusts-an-old-error", "switch", "auto",

@@ -76,8 +76,11 @@ Two things move the machine:
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
   moves the machine to the best account with room, and wakes the session.
 
-One failure doesn't come from the active account, so the hook refuses nothing of it and only wakes the session:
+Two failures don't come from the active account, so the hook refuses nothing of it and only wakes the session:
 
+- **A key a gateway names that isn't the active one.** LiteLLM names the key it refused by its last 4 characters,
+  `Key=team (sk-...m2Kp)`. Another key than the active one means the request went out before the session took in
+  a switch: that key is refused, when it's kept here, and the session goes out again on the active account.
 - **Not logged in, on a key.** The session found no credential, so the key never went out. Claude Code does that
   with an `ANTHROPIC_API_KEY` it hasn't [approved](gateway-keys.md#an-anthropic-api-key-is-approved), so the
   key is approved again, as a switch does. On a claude.ai account, Not logged in is about its sign-in, which is

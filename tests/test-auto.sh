@@ -304,13 +304,32 @@ check "not logged in on an API key: woken" \
 check "not logged in on an API key: not refused, the machine stays on it" '! refused key_api && [ "$(env_token)" = K-secret ]'
 check "not logged in on an API key: approved again" \
     'jq -e ".customApiKeyResponses | (.approved | index([\"K-secret\"]) != null) and (.rejected | index([\"K-secret\"]) == null)" "$HOME/.claude.json"'
+# A gateway names the key it refused. One other than the active key failed before the session took in a switch: that
+# key is refused, the active account isn't.
+jq -n --arg base "http://127.0.0.1:$PORT/spent" '{kind: "key", name: "spent", env: {ANTHROPIC_AUTH_TOKEN: "S-secret-m2Kp",
+        ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_spent.json"
+chmod 600 "$STORE/key_spent.json"
+SPENT='{"session_id": "s11", "error": "unknown", "last_assistant_message": "API Error: 422 Budget has been exceeded! Key=team (sk-...m2Kp) Current cost: 500.0, Max budget: 500.0"}'
+old_switch
+hook "$SPENT"
+check "a budget another key spent: woken" \
+    '[ "$RC" -eq 2 ] && grep -q "^The request went out with a key this machine had left: claude-switch has it on api\." "$T/err"'
+check "a budget another key spent: the active key isn't refused" '! refused key_api && [ "$(env_token)" = K-secret ]'
+check "a budget another key spent: that key is refused" 'refused key_spent'
+rm -f "$STORE/.usage/key_spent.refused.json"
+"$SCRIPT" spent > /dev/null 2>&1
+rm -f "$STORE/.hold"
+old_switch
+hook "$(jq -c '.session_id = "s12"' <<< "$SPENT")"
+check "a budget the active key spent: refused, the machine moves on" \
+    '[ "$RC" -eq 2 ] && refused key_spent && [ "$(env_token)" != S-secret-m2Kp ]'
 # On a claude.ai account, Not logged in is about its sign-in: refused as before.
 "$SCRIPT" a@example.com > /dev/null 2>&1
 rm -f "$STORE/.hold"
 old_switch
 hook '{"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}'
 check "not logged in on a claude.ai account: refused" 'refused "$A"'
-rm -f "$STORE/.usage"/*.refused.json
+rm -f "$STORE/key_spent.json" "$STORE/.usage/key_spent.json" "$STORE/.usage"/*.refused.json
 "$SCRIPT" a@example.com > /dev/null 2>&1
 rm -f "$STORE/.hold"
 
