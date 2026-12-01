@@ -584,6 +584,24 @@ try:
         path.unlink(missing_ok=True)
     run("a@example.com")
     (store / ".hold").unlink(missing_ok=True)
+    # A proxy key another tool wrote in settings.json, kept by no account, spent: kept first, then refused like any key,
+    # so it doesn't hold the machine.
+    data = read(settings)
+    data.setdefault("env", {}).update(ANTHROPIC_AUTH_TOKEN="P-secret-wxyz",
+                                      ANTHROPIC_BASE_URL=f"http://127.0.0.1:{PORT}/proxy")
+    write(settings, data)
+    old_switch()
+    result = hook({"session_id": "s14", "error": "unknown", "last_assistant_message":
+                   "API Error: 422 Budget has been exceeded! Key=team (sk-...wxyz) Current cost: 500.0, Max budget: 500.0"})
+    kept = store / "key_127.0.0.1.json"
+    check("an unkept proxy key: kept as an account",
+          kept.is_file() and read(kept)["env"].get("ANTHROPIC_AUTH_TOKEN") == "P-secret-wxyz")
+    check("an unkept proxy key: refused, the machine moves on, the session woken",
+          result.returncode == 2 and refused("key_127.0.0.1") and env_token() != "P-secret-wxyz")
+    for path in [kept, usage_file("key_127.0.0.1"), *(store / ".usage").glob("*.refused.json")]:
+        path.unlink(missing_ok=True)
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
 
     # The order the kinds of account rank in.
     check("auto order: Ultra, then keys, then the other plans at first",

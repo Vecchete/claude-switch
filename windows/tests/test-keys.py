@@ -160,17 +160,8 @@ try:
         P.settings.chmod(0o660)
     credentials_before = P.credentials.read_bytes()
 
-    # A token in settings.json that no account keeps would be lost: a switch refuses.
-    before = P.settings.read_bytes()
-    result = run("a@example.com")
-    check("an unkept key stops a switch", result.returncode == 1)
-    check("it says how to keep it", "key import" in out(result))
-    check("and how to forget it", "key remove" in out(result))
-    check("settings unchanged by the refusal", P.settings.read_bytes() == before)
-    result = run("list")
-    check("list reminds of the unkept key", "no account keeps" in out(result))
-    check("list marks no account for an unkept key", not any(line.startswith("*") for line in result.stdout.splitlines()))
-
+    # key import keeps the token settings.json holds under the name it's given, before any other command keeps it under
+    # the name of its gateway.
     result = run("key", "import", "gw1")
     check("import keeps it", key("gw1").is_file())
     check("import says so", "Kept the gateway key gw1" in out(result))
@@ -278,14 +269,96 @@ try:
     check("key to another login: the key is emptied", emptied("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"))
     check("key to another login: marked", marked("b@example.com"))
 
-    # A key switch never writes over a token no account keeps.
+    # A token no account keeps, as another tool writes one there: it's kept first, under the host of its gateway, so a
+    # switch neither loses it nor stops, nor automatic switching after it.
     fresh("unkept")
     set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G9-secret"))
+    result = run("gw2")
+    unkept = key("gw1.example")
+    kept_env = read(unkept)["env"] if unkept.is_file() else {}
+    check("unkept: kept under the host of its gateway", kept_env.get("ANTHROPIC_AUTH_TOKEN") == "G9-secret")
+    check("unkept: with its URL and model names", kept_env.get("ANTHROPIC_BASE_URL") == "https://gw1.example"
+          and kept_env.get("ANTHROPIC_DEFAULT_SONNET_MODEL") == "vertex/sonnet")
+    check("unkept: not the other entries of env", "ENABLE_TOOL_SEARCH" not in kept_env)
+    check("unkept: the key file is private", WINDOWS or mode(unkept) == 0o600)
+    check("unkept: the switch goes on", result.returncode == 0 and env_of("ANTHROPIC_AUTH_TOKEN") == "G2-secret")
+    check("unkept: says so, and how to rename it", "held a gateway key no account kept: it is kept as gw1.example. Rename "
+          "it with: claude-switch rename gw1.example NEW_NAME" in out(result))
+    check("unkept: prints no token", "-secret" not in out(result))
+    run("gw1.example")
+    check("unkept: back to it", env_of("ANTHROPIC_AUTH_TOKEN") == "G9-secret" and marked("gw1.example"))
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G8-secret"))
+    result = run("list")
+    second = P.store / "key_gw1.example_2.json"
+    check("unkept: a name taken gets a number",
+          second.is_file() and read(second)["name"] == "gw1.example 2" and marked("gw1.example 2"))
+    check("unkept: list keeps it before it lists", "it is kept as gw1.example 2" in out(result))
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G7-secret"))
+    run("key", "import", "named")
+    check("unkept: key import names it itself", key("named").is_file()
+          and read(key("named"))["env"].get("ANTHROPIC_AUTH_TOKEN") == "G7-secret"
+          and not (P.store / "key_gw1.example_3.json").exists())
+    # A rename leaves the file of an account where it is.
+    run("rename", "gw1.example", "first")
+    run("rename", "gw1.example 2", "second")
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G6-secret"))
+    run("list")
+    third = P.store / "key_gw1.example_3.json"
+    check("unkept: a file a renamed account holds gets a number",
+          read(unkept)["env"].get("ANTHROPIC_AUTH_TOKEN") == "G9-secret" and read(unkept)["name"] == "first"
+          and third.is_file() and read(third)["name"] == "gw1.example 3")
+    run("rename", "b@example.com", "gw3.example")
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G5-secret",
+                                            ANTHROPIC_BASE_URL="http://user@gw3.example:4000/anthropic"))
+    run("list")
+    host_named = P.store / "key_gw3.example_2.json"
+    check("unkept: the host alone names it, with a number when an account has that name",
+          host_named.is_file() and read(host_named)["name"] == "gw3.example 2" and marked("gw3.example 2"))
+
+    def listed_in_time():
+        """list, where a run that hangs fails the checks after it rather than ending the tests."""
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            run("list")
+
+    # No number makes a name of these: one that hung on them would hang every command, the hook too.
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G4-secret", ANTHROPIC_BASE_URL="https://-gw4.example"))
+    listed_in_time()
+    kind_named = P.store / "key_gateway_key.json"
+    check("unkept: a host that starts with - gives way to its kind",
+          kind_named.is_file() and read(kind_named)["env"].get("ANTHROPIC_AUTH_TOKEN") == "G4-secret")
+    set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G3-secret", ANTHROPIC_BASE_URL="https://gw\tx.example"))
+    listed_in_time()
+    kind_named = P.store / "key_gateway_key_2.json"
+    check("unkept: a host with a control character gives way to its kind",
+          kind_named.is_file() and read(kind_named)["env"].get("ANTHROPIC_AUTH_TOKEN") == "G3-secret")
+
+    def api_key_only(data):
+        for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
+            data["env"].pop(name, None)
+        data["env"]["ANTHROPIC_API_KEY"] = "K9-secret"
+
+    set_env(api_key_only)
+    run("list")
+    api = P.store / "key_API_key.json"
+    check("unkept: an API key without a gateway is kept as API key",
+          api.is_file() and read(api)["env"].get("ANTHROPIC_API_KEY") == "K9-secret")
+
+    # A token several accounts keep, with what tells them apart changed by hand: a switch would lose that change and
+    # can't say which account it belongs to, so it refuses.
+    fresh("several")
+    run("key", "add", "twin", "--like", "gw1", "--env", "ANTHROPIC_DEFAULT_SONNET_MODEL=vertex/other", token="G1-secret\n")
+    set_env(lambda data: data["env"].update(ANTHROPIC_DEFAULT_SONNET_MODEL="vertex/third"))
     before = P.settings.read_bytes()
     result = run("gw2")
-    check("unkept: a switch to a key refuses", result.returncode == 1)
-    check("unkept: settings unchanged", P.settings.read_bytes() == before)
-    check("unkept: says how to keep it", "key import" in out(result))
+    check("several: a switch to a key refuses", result.returncode == 1 and "holds a gateway key several accounts keep, "
+          "which a switch can't tell apart, nothing changed" in out(result))
+    check("several: settings unchanged", P.settings.read_bytes() == before)
+    check("several: no key kept for it", len(list(P.store.glob("key_*.json"))) == 3)
+    result = run("b@example.com")
+    check("several: a switch to a login refuses too", result.returncode == 1 and live_access() == "A-access")
+    result = run("list")
+    check("several: list says so", "several accounts keep, which can't be told apart" in out(result))
+    check("several: list marks no account", not any(line.startswith("*") for line in result.stdout.splitlines()))
 
     # Two keys with the same token at two gateways are two accounts.
     fresh("same-token")
@@ -380,13 +453,13 @@ try:
     check("delete with no name: the usage", "Usage: claude-switch delete NAME" in out(run("delete")))
     fresh("removed-by-hand")
     key("gw1").unlink()
-    result = run("b@example.com")
-    check("the active key's file removed by hand: switches refuse", live_access() == "A-access"
-          and "key remove" in out(result))
-    run("key", "import", "gone")
-    run("key", "remove", "gone")
     run("b@example.com")
-    check("the way out it gives works", live_access() == "B-access")
+    kept = key("gw1.example")
+    check("the active key's file removed by hand: kept again, and the switch goes on", live_access() == "B-access"
+          and kept.is_file() and read(kept)["env"].get("ANTHROPIC_AUTH_TOKEN") == "G1-secret"
+          and emptied("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"))
+    run("key", "remove", "gw1.example")
+    check("and key remove forgets it", not kept.exists() and marked("b@example.com"))
 
     # settings.json as it can be found.
     fresh("empty")
@@ -637,8 +710,50 @@ try:
     check("the prompt doesn't mark the login", not any("a@example.com" in line and "active" in line for line in shown))
     set_env(lambda data: data["env"].update(ANTHROPIC_AUTH_TOKEN="G9-secret"))
     text = prompted()
-    check("the prompt reminds of an unkept key", "no account keeps" in text)
+    check("the prompt keeps an unkept key first, and marks it", "it is kept as gw2.example" in text
+          and any("gw2.example" in line and "active" in line for line in text.splitlines()))
     check("the prompt prints no token", no_secret(text))
+
+    # A key another tool writes while the prompt waits at its first question: the next listing keeps it, after an
+    # answer the prompt doesn't know, and so does a switch from the list it showed before. gw2 stands for its row.
+    waiting = root / "waiting.py"
+    waiting.write_text(
+        "import builtins, importlib.util, json, sys\n"
+        "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "answers = iter(json.loads(sys.argv[2]))\n"
+        "def answer(question=''):\n"
+        "    if not answer.written:\n"
+        "        answer.written = True\n"
+        "        settings = json.loads(module.SETTINGS.read_text(encoding='utf-8'))\n"
+        "        settings['env']['ANTHROPIC_AUTH_TOKEN'] = 'G9-secret'\n"
+        "        module.SETTINGS.write_text(json.dumps(settings), encoding='utf-8')\n"
+        "    given = next(answers, 'q')\n"
+        "    if given == 'gw2':\n"
+        "        return str([file.name for file in module.accounts()].index('key_gw2.json') + 1)\n"
+        "    return given\n"
+        "answer.written = False\n"
+        "builtins.input = answer\n"
+        "try:\n"
+        "    module.cmd_prompt()\n"
+        "finally:\n"
+        "    module.cleanup()\n", encoding="utf-8")
+
+    def while_prompt_waits(*answers):
+        return out(subprocess.run([sys.executable, "-I", str(waiting), str(SCRIPT), json.dumps(answers)], env=P.env,
+                                  cwd=P.home, input="", capture_output=True, text=True, encoding="utf-8", timeout=180))
+
+    fresh("prompt-waits")
+    text = while_prompt_waits("x", "q")
+    check("a key written while the prompt waits: the next listing keeps it", "it is kept as gw1.example" in text
+          and any(") gw1.example " in line and "active" in line for line in text.splitlines()))
+    fresh("prompt-waits-switch")
+    while_prompt_waits("gw2")
+    kept = key("gw1.example")
+    check("a key written while the prompt waits: a switch from its list keeps it first",
+          env_of("ANTHROPIC_AUTH_TOKEN") == "G2-secret" and kept.is_file()
+          and read(kept)["env"].get("ANTHROPIC_AUTH_TOKEN") == "G9-secret")
 
     # a asks first whether the account is a subscription or a key. What the prompt runs for it is printed here, and a
     # key is kept for real, by a claude-switch of its own that reads the token from the standard input.

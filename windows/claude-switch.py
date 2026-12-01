@@ -213,7 +213,8 @@ again on the new account.
 A switch to a gateway key puts its entries in the env of ~/.claude/settings.json, a switch to a
 claude.ai account empties them again, which running sessions follow too. A switch to an Anthropic
 API key also approves it for Claude Code, as Use custom API key in /config does. claude.ai in
-Chrome and Claude Desktop stay on their account.
+Chrome and Claude Desktop stay on their account. A gateway key settings.json holds that no account
+keeps is kept as an account named after its gateway, which key import NAME names instead.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
@@ -621,6 +622,35 @@ def save_live_key():
         save(file, data)
 
 
+def keep_unkept_key():
+    """A gateway token in settings.json that no account keeps would be lost by a switch, which would refuse, and the hook
+    and the watch, finding no active account, would leave the machine on it however spent: another tool, as dev-ai's
+    managed mode with its LLM proxy key, writes one there. So it's kept as key import keeps it, under the host of its
+    gateway, else its kind, with a number when that name is taken. A host no name can be, one that starts with - or
+    holds a control character, which no number would mend, gives way to the kind too. A token several accounts keep is
+    not this case."""
+    if not key_in_settings():
+        return
+    live = key_set(settings_env())
+    credential = key_credential(live)
+    if any(is_key(file) and key_credential(key_set(dig(load_or_none(file), "env"))) == credential for file in accounts()):
+        return
+    url = live.get("ANTHROPIC_BASE_URL")
+    host = url if isinstance(url, str) else ""
+    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):
+        host = re.sub(pattern, "", host)
+    if host.startswith("-") or not all(ord(char) > 32 and not 127 <= ord(char) <= 159 for char in host):
+        host = ""
+    base = host or ("gateway key" if filled(live.get("ANTHROPIC_AUTH_TOKEN")) else "API key")
+    name, number = base, 1
+    while name_problem(name) is not None or key_file(name).exists():
+        number += 1
+        name = f"{base} {number}"
+    save(key_file(name), {"kind": "key", "name": name, "env": live})
+    warn(f"~/.claude/settings.json held a gateway key no account kept: it is kept as {name}. Rename it with: "
+         f"claude-switch rename {quote(name)} NEW_NAME")
+
+
 def active_file():
     """The account the next session starts on: a gateway key before the claude.ai login, as claude chooses, and None when
     that key is kept by no account."""
@@ -631,10 +661,13 @@ def active_file():
 
 
 def require_kept_key():
-    """A switch replaces the token in settings.json, so one no account keeps stops it."""
+    """A switch replaces the gateway entries of settings.json, so a token no account keeps is kept first, also when it
+    came while the prompt waited, see keep_unkept_key. When several accounts keep the token there and none has all of
+    its entries, entries changed there by hand belong to none, so the switch stops rather than lose them."""
+    keep_unkept_key()
     if live_key()[0] == 2:
-        die("~/.claude/settings.json holds a gateway key no account keeps, nothing changed. Keep it with: "
-            "claude-switch key import NAME. To forget it, remove it after that with: claude-switch key remove NAME")
+        die("~/.claude/settings.json holds a gateway key several accounts keep, which a switch can't tell apart, "
+            "nothing changed. Delete the one you don't use: claude-switch delete NAME")
 
 
 def settings_target():
@@ -1781,8 +1814,8 @@ def signin_reminder(file, ahead):
 
 def remind_unkept_key():
     if live_key()[0] == 2:
-        warn("~/.claude/settings.json holds a gateway key no account keeps, it goes before the claude.ai login. "
-             "Keep it with: claude-switch key import NAME")
+        warn("~/.claude/settings.json holds a gateway key several accounts keep, which can't be told apart. Delete the "
+             "one you don't use: claude-switch delete NAME")
 
 
 def remind_signins():
@@ -2530,6 +2563,7 @@ def cmd_prompt():
         lock_store()
         save_live()
         save_live_key()
+        keep_unkept_key()
         unlock_store()
         live = active_file()
         files = accounts()
@@ -2605,6 +2639,9 @@ def main(arguments):
     repair_live()
     save_live()
     save_live_key()
+    # key import keeps the key settings.json holds under the name it's given.
+    if arguments[:2] != ["key", "import"]:
+        keep_unkept_key()
     if first == "":
         if terminal():
             unlock_store()
