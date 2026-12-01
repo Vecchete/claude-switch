@@ -206,11 +206,14 @@ check "a moved URL: kept by its key" '[ "$(env_of ANTHROPIC_BASE_URL)" = https:/
 
 # A running session keeps the ANTHROPIC_MODEL it started on.
 fresh model
-set_env '.env.ANTHROPIC_MODEL = "vertex/main"'
+set_env '.env.ANTHROPIC_MODEL = "vertex/main" | .env.ANTHROPIC_DEFAULT_OPUS_MODEL = "vertex/opus[1m]"'
 "$SCRIPT" a@example.com > "$T/out" 2>&1
 check "a key's ANTHROPIC_MODEL: a switch says running sessions keep it" 'grep -q "started on the model vertex/main keeps it" "$T/out"'
+# claude --resume and --continue bring back the model of the conversation, without the [1m].
+check "a gateway's model names: a switch says resumed conversations keep theirs" \
+    'grep -qF "A conversation resumed with claude --resume or --continue keeps the model it used, vertex/main, vertex/opus, vertex/sonnet: /model in it picks another." "$T/out"'
 "$SCRIPT" gw1 > "$T/out" 2>&1
-check "to a key with ANTHROPIC_MODEL: nothing said" '! grep -q "keeps it" "$T/out"'
+check "to a key with ANTHROPIC_MODEL: nothing said" '! grep -q "keeps it" "$T/out" && ! grep -q "claude --resume" "$T/out"'
 "$SCRIPT" gw2 > "$T/out" 2>&1
 check "from it to a key without: said" 'grep -q "started on the model vertex/main keeps it" "$T/out"'
 

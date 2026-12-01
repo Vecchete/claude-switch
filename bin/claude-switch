@@ -504,12 +504,18 @@ approve_api_key() {
 # Puts the entries of the key account FILE in the env of settings.json in place of the gateway entries
 # there, or only empties those without FILE: an entry taken out stays as "", which claude takes as unset,
 # so running sessions leave it too. The token never goes on a command line. A session keeps the
-# ANTHROPIC_MODEL it started on, which is said. [FILE]
+# ANTHROPIC_MODEL it started on, and a conversation resumed later the model it used, which are said. [FILE]
 set_key_env() {
-    local target source=/dev/null model new_model
+    local target source=/dev/null model new_model gone
     target=$(settings_target)
     [ ! -s "$target" ] || source=$target
     model=$(jq -r -s "(.[0] // {}) | .env // {} | $KEY_SET | .ANTHROPIC_MODEL // empty" "$source" 2>/dev/null || true)
+    # The model names of the gateway left that the account switched to doesn't share, as a conversation sends
+    # them: without the [1m] that only asks for the longer context.
+    gone=$(jq -r -s --slurpfile account "${1:-/dev/null}" "((.[0] // {}) | .env // {} | $KEY_SET) as \$old
+        | ((\$account[0] // {}) | .env // {} | $KEY_SET) as \$new
+        | [\$old | to_entries[] | select((.key | endswith(\"MODEL\")) and \$new[.key] != .value) | .value | strings
+            | sub(\"\\\\[1m\\\\]\$\"; \"\")] | unique | join(\", \")" "$source" 2>/dev/null || true)
     if [ -n "${1:-}" ]; then
         # Approved before it is in settings.json, so no running session meets the key unapproved.
         require_writable_settings
@@ -521,6 +527,10 @@ set_key_env() {
     new_model=$(jq -r ".env // {} | $KEY_SET | .ANTHROPIC_MODEL // empty" "${1:-/dev/null}")
     if [ -n "$model" ] && [ "$model" != "$new_model" ]; then
         warn "A running session that started on the model $model keeps it: /model in it picks another."
+    fi
+    # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
+    if [ -n "$gone" ]; then
+        warn "A conversation resumed with claude --resume or --continue keeps the model it used, $gone: /model in it picks another."
     fi
 }
 

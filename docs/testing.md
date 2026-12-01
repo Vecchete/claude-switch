@@ -126,6 +126,9 @@ real services and apps:
   `customApiKeyResponses.approved` of `~/.claude.json`, written by claude-switch while the session runs, its
   next request goes out with the key, and the alias `opus` moves from the gateway's `vertex_ai/claude-opus-5-5`
   to `claude-opus-5-5`. The session didn't write over the approval.
+- Claude Code 2.1.333: `claude --resume` and `claude --continue` send the model of the conversation, here the
+  gateway's `vertex_ai/claude-opus-5-5` after a switch to the API, which answers 404. A variable taken out of
+  `settings.json` stays set in a running session, one set to `""` doesn't.
 - Claude Code 2.1.333: `claude auth status` says `api_key` for an `ANTHROPIC_API_KEY` approved, declined or never
   asked about, so the suites read the approval in `~/.claude.json` itself.
 - Claude Code 2.1.329 keeps its last reading of the usage of the account it's on in

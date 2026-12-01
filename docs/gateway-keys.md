@@ -95,13 +95,18 @@ the gateway too, and new sessions start on the login. `""` also cancels the same
 the shell.
 
 Running sessions follow the token and the URL at their next request. The model names follow at the next
-turn, through the aliases `sonnet`, `opus` and `haiku`. Two things don't follow:
+turn, through the aliases `sonnet`, `opus` and `haiku`. Three things don't follow:
 
 - A turn already under way keeps the model it started with.
 - A session that started with an `ANTHROPIC_MODEL` keeps that model. The switch says so, and `/model`
   in that session picks one of the new account.
+- A conversation resumed with `claude --resume` or `claude --continue` goes on with the model it used,
+  `vertex_ai/claude-opus-5-5` of a gateway for instance, which the account switched to may not serve: its
+  request fails with `There's an issue with the selected model`. A switch that leaves model names behind
+  names them, and `/model` in that conversation picks one of the new account.
 
-These were seen with Claude Code 2.1.326 against a stand-in gateway.
+These were seen with Claude Code 2.1.326 against a stand-in gateway, and again with 2.1.333 against a
+stand-in gateway and a stand-in API, from a gateway's model names to an Anthropic API key.
 
 ## An Anthropic API key is approved
 

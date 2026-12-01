@@ -155,6 +155,10 @@ MUTANTS = [
     ("key-renew-not-live", "switch", "keys",
      "        set_key_env \"$file\"\n        printf 'Renewed %s. Running", "        printf 'Renewed %s. Running"),
     ("key-remove-leaves-entries", "switch", "keys", '        set_key_env\n        rm -f "$file"\n', '        rm -f "$file"\n'),
+    # claude --resume and --continue bring back the model of the conversation (2.1.333).
+    ("key-resume-model-unsaid", "switch", "keys",
+     '        warn "A conversation resumed with claude --resume or --continue keeps the model it used, $gone: /model in it'
+     ' picks another."\n', "        :\n"),
     ("key-model-kept-unsaid", "switch", "keys",
      '        warn "A running session that started on the model $model keeps it: /model in it picks another."\n', ""),
     # An interactive Claude Code leaves an ANTHROPIC_API_KEY it hasn't approved unused: "Not logged in" (2.1.333).
