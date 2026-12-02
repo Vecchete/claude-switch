@@ -55,8 +55,9 @@ sign-in, and everything else stays shared.
 - Keys of LLM gateways such as LiteLLM, and Anthropic API keys, are accounts too.
 - `list` and the prompt show what each account has left: of its week for a subscription, of its budget for a
   gateway key. The credit of an Anthropic API key is not readable, and they say so.
-- Automatic switching, once you turn it on: the machine stays on the best account with room, and a session
-  that meets a limit moves to the next account and carries on by itself.
+- Automatic switching, once you turn it on: the machine stays on the first account with room in the order
+  you set, and a session that meets a limit moves to the next account and carries on by itself. It can
+  count the 5-hour limit of Max and Pro too.
 - An interactive prompt, `list`, `rename`, `delete`, and Tab completion in bash.
 - No token is ever printed or put on a command line. The logins stay in `~/.claude-accounts`, readable
   only by you.
@@ -181,6 +182,7 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch NAME` | Switches to the account `NAME`, a name or an email. |
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
+| `claude-switch order [NAME...]` | Puts the accounts `NAME...` first, in that order, the others after them, or prints the order. Automatic switching takes the first account with room in it. |
 | `claude-switch rename NAME NEW_NAME` | Renames an account. |
 | `claude-switch delete NAME` | Deletes an account: a gateway key as `key remove` does, a claude.ai account with its login saved here and its saved sessions of Chrome and Desktop. Not the account Claude Code is on. |
 | `claude-switch key import NAME` | Saves the gateway key in `~/.claude/settings.json` as the account `NAME`. |
@@ -189,7 +191,8 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch key remove NAME` | Forgets a gateway key. |
 | `claude-switch refresh [--force]` | Refreshes the logins of the accounts that are not active. The timer runs it for you. |
 | `claude-switch auto [on\|off]` | Turns automatic switching on or off, or says how it stands. |
-| `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. |
+| `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. It takes the place of an order of your own. |
+| `claude-switch auto 5-hour [on\|off]` | Counts the 5-hour limit of Max, Pro and the other plans too, or only the week, or says which. |
 | `claude-switch help` | Prints the help, as `-h` and `--help` do. |
 
 Tab completes the commands and the account names and emails in bash, once bash-completion is installed.
@@ -243,10 +246,15 @@ claude-switch auto on
 
 From then on, the machine stays on the best account that has room left:
 
-- Only the week counts. By default an Ultra subscription comes first, then a key, then Max and the other
-  plans, which have a 5-hour limit. `claude-switch auto order max` puts Max first on this machine, for
-  instance. Within a kind, the account in use stays until it runs out, so one is used up before the next
-  starts. Otherwise the allowance that resets first goes first.
+- The best is the first one with room in the order you set with `claude-switch order NAME...`. An
+  account you add comes last.
+- Until you set one, an Ultra subscription comes first, then a key, then Max and the other plans, which
+  have a 5-hour limit. `claude-switch auto order max` puts Max first on this machine, for instance, and
+  takes the place of an order of your own. Within a kind, the account in use stays until it runs out, so
+  one is used up before the next starts. Otherwise the allowance that resets first goes first.
+- Only the week counts, unless `claude-switch auto 5-hour on` counts the 5-hour limit of Max, Pro and
+  the other plans too: an account that used up its 5 hours has no room until they reset, so the machine
+  moves to the next one, and comes back then.
 - When a session meets a limit, a hook claude-switch adds to `~/.claude/settings.json` moves the machine to
   the next account and wakes the session, which sends its request again on the new account.
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better

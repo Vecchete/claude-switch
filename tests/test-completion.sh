@@ -45,7 +45,7 @@ account '$(touch PWNED)' x@example.com
 jq -n '{kind: "key", name: "gw", env: {ANTHROPIC_AUTH_TOKEN: "secret"}}' > "$STORE/key_gw.json"
 LAPTOP='my\ laptop' RUN='\$\(touch\ PWNED\)'
 ACCOUNTS=(lucas@example.com work lucas@example.org "$LAPTOP" other@example.net "$RUN" x@example.com gw)
-COMMANDS=(list login key rename delete refresh auto help)
+COMMANDS=(list login key rename delete order refresh auto help)
 BEFORE=$(cd "$STORE" && ls -A && md5sum ./*.json)
 
 offers "claude-switch " > "$T/got"
@@ -65,10 +65,18 @@ offers "claude-switch delete " > "$T/got"
 check "delete: every account" 'expect "${ACCOUNTS[@]}" | diff - "$T/got"'
 offers "claude-switch refresh " > "$T/got"
 check "refresh: --force" 'expect --force | diff - "$T/got"'
+offers "claude-switch order " > "$T/got"
+check "order: every account" 'expect "${ACCOUNTS[@]}" | diff - "$T/got"'
+offers "claude-switch order work " > "$T/got"
+check "order: every account after another" 'expect "${ACCOUNTS[@]}" | diff - "$T/got"'
 offers "claude-switch auto " > "$T/got"
-check "auto: on, off and order" 'expect on off order | diff - "$T/got"'
+check "auto: on, off, order and 5-hour" 'expect on off order 5-hour | diff - "$T/got"'
 offers "claude-switch auto on " > "$T/got"
 check "auto on: nothing more" '[ ! -s "$T/got" ]'
+offers "claude-switch auto 5-hour " > "$T/got"
+check "auto 5-hour: on and off" 'expect on off | diff - "$T/got"'
+offers "claude-switch auto 5-hour on " > "$T/got"
+check "auto 5-hour on: nothing more" '[ ! -s "$T/got" ]'
 offers "claude-switch auto order " > "$T/got"
 check "auto order: the kinds of account" 'expect key max ultra | diff - "$T/got"'
 offers "claude-switch auto order max u" > "$T/got"

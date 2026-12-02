@@ -366,5 +366,11 @@ mkdir -p "$T/nobody/.claude"
 printf 'd\nq\n' | HOME=$T/nobody script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
 check "prompt delete with no account" 'grep -aq "There is no account to delete." "$T/out"'
 
+# An order of your own without usage.py: the accounts it names first, the others after them in the order of their
+# files.
+"$SCRIPT" order c@example.com > "$T/out" 2>&1
+check "order without usage.py: kept, and list in that order" \
+    '[ "$(head -n 1 "$STORE/.order")" = "${C_FILE##*/}" ] && "$SCRIPT" list | sed -n 2p | grep -q "^\* c@example.com "'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

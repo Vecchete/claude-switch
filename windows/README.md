@@ -9,6 +9,10 @@ commit 4aa0fd5, [gateway keys](../docs/gateway-keys.md) and [automatic switching
 `windows/tests/run.sh` says on Linux whether it still behaves the same, and `windows\tests\run.ps1` checks
 on Windows what only Windows does.
 
+Not in the port yet: an order of your own with `claude-switch order`, and the 5-hour limit that
+`claude-switch auto 5-hour on` counts. The port ranks the accounts by kind and counts the week alone,
+so `windows/tests/run.sh` fails the checks of those in the auto and usage suites until it follows.
+
 A switch moves the same things as on Linux: the login of Claude Code, the claude.ai session in Chrome,
 the sign-in of Claude Desktop, and with the last two the Remote Control registration of each account. A
 gateway key goes in and out of the `env` of `%USERPROFILE%\.claude\settings.json`, as on Linux. After a

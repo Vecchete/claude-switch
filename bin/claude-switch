@@ -44,6 +44,11 @@ HOLD=$STORE/.hold
 # The order the kinds of account rank in, see claude-switch auto order, and the one with no such file.
 ORDER_FILE=$STORE/.auto-order
 DEFAULT_ORDER="ultra key max"
+# An order of your own, one account file name a line, see claude-switch order: automatic switching takes the first
+# account with room in it, before the kinds.
+ACCOUNT_ORDER=$STORE/.order
+# The 5-hour limit of a plan counts too while this file is there, see claude-switch auto 5-hour.
+FIVE_HOUR_FLAG=$STORE/.auto-5-hour
 # When the last switch happened, in milliseconds.
 SWITCHED=$STORE/.switched
 # The sessions a switch to another claude.ai account took Remote Control from, until claude-switch remote is done.
@@ -114,6 +119,8 @@ ROUTED_TO=""
 ROUTED_WHY=""
 # What each account has left, by file, for list and the prompt.
 declare -A LEFT_OF=()
+# The account files in the order automatic switching takes them, see ordered_accounts.
+ORDERED=()
 # Set while claude.ai in Chrome is on the account of a sign-in rather than on the live one.
 WEB_AWAY=""
 
@@ -153,6 +160,9 @@ Usage:
   claude-switch key renew NAME           Give the gateway key NAME a new token, asked the same way.
   claude-switch key remove NAME          Forget the gateway key NAME, and take it out of
                                          ~/.claude/settings.json when it is active.
+  claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
+                                         in the order they had, or print the order. Automatic switching takes
+                                         the first account with room in it.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
                                          claude.ai account with its login saved here and its saved
@@ -168,7 +178,11 @@ Usage:
   claude-switch auto order [KIND...]     Say which kind of account comes first, or print the order. A
                                          KIND is ultra, a subscription with no 5-hour limit, max, Max
                                          and the other plans, or key, an API or gateway key. Those left
-                                         out follow in the order ultra, key, max.
+                                         out follow in the order ultra, key, max. It takes the place of
+                                         an order set with claude-switch order.
+  claude-switch auto 5-hour [on|off]     Count the 5-hour limit of Max, Pro and the other plans too, or
+                                         only the week, or say which. On, an account that used up its 5
+                                         hours has no room until they reset.
   claude-switch help                     Print this help, as -h and --help do.
 
 A switch changes the account only, wherever you call it. New sessions start on it and running
@@ -185,15 +199,18 @@ keeps is kept as an account named after its gateway, which key import NAME names
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
 
-The best account with room is an Ultra subscription first, then a key, then another plan, unless
-claude-switch auto order says otherwise: only the weekly limit counts. Between accounts of the same
-kind, the one the machine is on stays until it runs out. An account that stops a session waits until
+The best account with room is the first one with room in the order you set with claude-switch order.
+Until you set one, it's an Ultra subscription first, then a key, then another plan, unless
+claude-switch auto order says otherwise, and between accounts of the same kind, the one the machine
+is on stays until it runs out. Only the weekly limit counts, unless claude-switch auto 5-hour on
+counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand stays while automatic switching is on, until that account
 runs out.
 
 Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
-account ranks with the others: added without --switch, the machine goes to it at once when it comes
-first, and added with --switch, the next check moves the machine on when another account comes first.
+account ranks with the others, after them in an order of your own: added without --switch, the
+machine goes to it at once when it comes first, and added with --switch, the next check moves the
+machine on when another account comes first.
 
 A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
 back in each once it waits idle: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
@@ -342,7 +359,7 @@ name_problem() {
             printf 'A name must not be empty, start with - or hold control characters.'
             return 0
             ;;
-        list|login|key|rename|delete|refresh|help|auto|watch|hook|remote)
+        list|login|key|rename|delete|order|refresh|help|auto|watch|hook|remote)
             printf '%s is a command of this script, choose another name.' "$1"
             return 0
             ;;
@@ -1186,6 +1203,8 @@ delete_account() {
     fi
     rm -f "$file" "$STORE/.usage/${name%.json}.json" "$STORE/.usage/${name%.json}.refused.json"
     [ ! -f "$HOLD" ] || [ "$(head -n 1 "$HOLD")" != "$name" ] || rm -f "$HOLD"
+    # Out of an order of your own too: the same account added again later comes last, as any new one.
+    unorder "$name"
     # A uuid names the files of the saved sessions, so it must be one.
     if [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
         for other in "$STORE"/*.json; do
@@ -1533,23 +1552,177 @@ set_auto_order() {
     printf '%s\n' "${order[*]}" > "$ORDER_FILE"
 }
 
-# Turns automatic switching on or off, says how it stands, or sets the order. [on|off|order [KIND...]]
+# --five-hour for usage.py while the 5-hour limit counts, nothing otherwise.
+window_flag() {
+    [ ! -f "$FIVE_HOUR_FLAG" ] || printf '%s\n' --five-hour
+}
+
+# True while an order of your own names an account kept here. A name with a / in it names none.
+own_order() {
+    local name
+    [ -f "$ACCOUNT_ORDER" ] || return 1
+    # A last line without its newline, as an editor may leave it, counts too.
+    while IFS= read -r name || [ -n "$name" ]; do
+        [[ $name == *.json && $name != */* ]] && [ -f "$STORE/$name" ] && return 0
+    done < "$ACCOUNT_ORDER"
+    return 1
+}
+
+# Fills ORDERED with the account files in the order automatic switching takes the first with room from, which list
+# and the prompt show: the accounts an order of your own names first, then as usage.py ranks them. Without usage.py,
+# the others follow in the order of their files.
+ordered_accounts() {
+    local active name file files=("$STORE"/*.json)
+    local -A named=()
+    ORDERED=()
+    if [ -x "$USAGE_HELPER" ] && [ "${#files[@]}" -gt 0 ]; then
+        active=$(active_file || true)
+        mapfile -t ORDERED < <("$USAGE_HELPER" order ${active:+--active "$active"} \
+            --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" "${files[@]}" 2>/dev/null || true)
+        [ "${#ORDERED[@]}" -ne "${#files[@]}" ] || return 0
+        ORDERED=()
+    fi
+    if [ -f "$ACCOUNT_ORDER" ]; then
+        while IFS= read -r name || [ -n "$name" ]; do
+            file=$STORE/$name
+            [[ $name == *.json && $name != */* ]] && [ -f "$file" ] && [ -z "${named[$file]-}" ] || continue
+            named[$file]=1
+            ORDERED+=("$file")
+        done < "$ACCOUNT_ORDER"
+    fi
+    for file in ${files[@]+"${files[@]}"}; do
+        [ -n "${named[$file]-}" ] || ORDERED+=("$file")
+    done
+}
+
+# Keeps the accounts FILE... as an order of your own, by the names of their files. FILE...
+save_order() {
+    local file
+    for file in "$@"; do
+        printf '%s\n' "${file##*/}"
+    done > "$ACCOUNT_ORDER.tmp"
+    mv "$ACCOUNT_ORDER.tmp" "$ACCOUNT_ORDER"
+}
+
+# Takes the account file NAME out of an order of your own, and the order with it once it names no other. NAME
+unorder() {
+    [ -f "$ACCOUNT_ORDER" ] || return 0
+    grep -vxF -- "$1" "$ACCOUNT_ORDER" > "$ACCOUNT_ORDER.tmp" || true
+    if [ -s "$ACCOUNT_ORDER.tmp" ]; then
+        mv "$ACCOUNT_ORDER.tmp" "$ACCOUNT_ORDER"
+    else
+        rm -f "$ACCOUNT_ORDER.tmp" "$ACCOUNT_ORDER"
+    fi
+}
+
+# The accounts of ORDERED as a person reads them: work, then personal, then team-gw.
+order_names() {
+    local file text=""
+    for file in ${ORDERED[@]+"${ORDERED[@]}"}; do
+        read_account "$file"
+        text+="${text:+, then }$LABEL"
+    done
+    printf '%s\n' "$text"
+}
+
+# Prints the order automatic switching takes the accounts in, or puts the accounts NAME... first, in that order, the
+# others after them in the order they had, and keeps that as an order of your own. [NAME...]
+cmd_order() {
+    local name file new=()
+    local -A chosen=()
+    ordered_accounts
+    if [ "${#ORDERED[@]}" -eq 0 ]; then
+        printf 'There is no account yet. Add one with: claude-switch login\n'
+        return 0
+    elif [ $# -eq 0 ]; then
+        if own_order; then
+            printf 'Automatic switching takes the first account with room in your order: %s.\n' "$(order_names)"
+        else
+            printf 'Automatic switching takes the first account with room in this order, by kind: %s.\n' "$(order_names)"
+        fi
+        return 0
+    fi
+    for name in "$@"; do
+        file=$(require_account "$(trim "$name")") || exit 1
+        [ -z "${chosen[$file]-}" ] || die "$name is twice in the order."
+        chosen[$file]=1
+        new+=("$file")
+    done
+    for file in "${ORDERED[@]}"; do
+        [ -n "${chosen[$file]-}" ] || new+=("$file")
+    done
+    save_order "${new[@]}"
+    ORDERED=("${new[@]}")
+    printf 'Automatic switching takes the first account with room in your order now: %s.\n' "$(order_names)"
+    if auto_on && ! route; then
+        printf 'No account has room now.\n'
+    fi
+}
+
+# Turns the 5-hour limit on or off for automatic switching, or says how it stands. [on|off]
+five_hour_setting() {
+    [ $# -le 1 ] || die "Usage: claude-switch auto 5-hour [on|off]"
+    case ${1:-} in
+        "")
+            if [ -f "$FIVE_HOUR_FLAG" ]; then
+                printf 'The 5-hour limit counts: an account that used up its 5 hours waits until they reset.\n'
+            else
+                printf 'Only the weekly limit counts. Count the 5-hour limit too with: claude-switch auto 5-hour on\n'
+            fi
+            return 0
+            ;;
+        on)
+            : > "$FIVE_HOUR_FLAG"
+            printf 'The 5-hour limit counts now: an account that used up its 5 hours waits until they reset.\n'
+            ;;
+        off)
+            rm -f "$FIVE_HOUR_FLAG"
+            printf 'Only the weekly limit counts now.\n'
+            ;;
+        *) die "Usage: claude-switch auto 5-hour [on|off]" ;;
+    esac
+    if ! auto_on; then
+        printf 'Automatic switching is off: claude-switch auto on turns it on.\n'
+    elif ! route; then
+        printf 'No account has room now.\n'
+    fi
+}
+
+# Turns automatic switching on or off, says how it stands, sets the order of the kinds, or the 5-hour limit.
+# [on|off|order [KIND...]|5-hour [on|off]]
 cmd_auto() {
-    [ "${1:-}" = order ] || [ $# -le 1 ] || die "Usage: claude-switch auto [on|off|order [KIND...]]"
+    case ${1:-} in
+        order|5-hour|5h) ;;
+        *) [ $# -le 1 ] || die "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
+    esac
     case ${1:-} in
         "") auto_status ;;
         order)
             shift
             [ $# -le 3 ] || die "Usage: claude-switch auto order [KIND...], a KIND is ultra, max or key."
-            if [ $# -eq 0 ]; then
+            if [ $# -eq 0 ] && own_order; then
+                ordered_accounts
+                printf 'Automatic switching takes the first account with room in your order: %s.\n' "$(order_names)"
+                return 0
+            elif [ $# -eq 0 ]; then
                 printf 'Automatic switching ranks the accounts in this order: %s.\n' "$(order_text)"
                 return 0
             fi
             set_auto_order "$@"
-            printf 'Automatic switching ranks the accounts in this order now: %s.\n' "$(order_text)"
+            if own_order; then
+                printf 'Automatic switching ranks the accounts by kind again, in this order now: %s.\n' "$(order_text)"
+            else
+                printf 'Automatic switching ranks the accounts in this order now: %s.\n' "$(order_text)"
+            fi
+            # The kinds take the place of an order of your own.
+            rm -f "$ACCOUNT_ORDER"
             if auto_on && ! route; then
                 printf 'No account has room now.\n'
             fi
+            ;;
+        5-hour|5h)
+            shift
+            five_hour_setting "$@"
             ;;
         on)
             [ -x "$USAGE_HELPER" ] || die "usage.py is not in ~/.local/share/claude-switch, run install.sh first."
@@ -1569,7 +1742,7 @@ cmd_auto() {
             systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true
             printf 'Automatic switching is off.\n'
             ;;
-        *) die "Usage: claude-switch auto [on|off|order [KIND...]]" ;;
+        *) die "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
     esac
 }
 
@@ -1580,17 +1753,27 @@ auto_status() {
         return 0
     fi
     printf 'Automatic switching is on: the machine goes to the best account with room, every 5 minutes while a session is open and as soon as a session meets a limit.\n'
-    printf 'It ranks the accounts in this order: %s.\n' "$(order_text)"
+    if own_order; then
+        ordered_accounts
+        printf 'It takes the first account with room in your order: %s.\n' "$(order_names)"
+    else
+        printf 'It ranks the accounts in this order: %s.\n' "$(order_text)"
+    fi
+    if [ -f "$FIVE_HOUR_FLAG" ]; then
+        printf 'The 5-hour limit counts too: an account that used up its 5 hours waits until they reset.\n'
+    else
+        printf 'Only the weekly limit counts: claude-switch auto 5-hour on counts the 5-hour limit too.\n'
+    fi
     hook_in_settings || warn "~/.claude/settings.json lost the hook that moves a session on: claude-switch auto on puts it back."
     held=$STORE/$(head -n 1 "$HOLD" 2>/dev/null || true)
     if [ -f "$HOLD" ] && [ -f "$held" ]; then
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
     fi
-    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --timeout 5 $(window_flag) "$STORE"/*.json 2>/dev/null || true
     active=$(active_file || true)
-    if best=$("$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" "$STORE"/*.json \
-        2>/dev/null); then
+    if best=$("$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
+        --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json 2>/dev/null); then
         read_account "$best"
         printf 'The best account with room now is %s.\n' "$LABEL"
         if [ "$best" != "$active" ] && waiting=$(remote_holds "$best" "$active"); then
@@ -1605,7 +1788,7 @@ auto_status() {
 # Once a day at most: every account is out.
 nothing_left() {
     local first
-    first=$("$USAGE_HELPER" first "$STORE"/*.json 2>/dev/null) || first=""
+    first=$("$USAGE_HELPER" first $(window_flag) "$STORE"/*.json 2>/dev/null) || first=""
     notify_once "nothing" "No Claude account has room" "${first:+The first to have room again: $first.}"
 }
 
@@ -1616,7 +1799,7 @@ nothing_left() {
 remote_holds() {
     local names
     [ -n "$2" ] && [ -x "$USAGE_HELPER" ] && ! is_key "$1" && [ "$1" != "$(live_file || true)" ] || return 1
-    ! "$USAGE_HELPER" why "$2" >/dev/null 2>&1 || return 1
+    ! "$USAGE_HELPER" why $(window_flag) "$2" >/dev/null 2>&1 || return 1
     names=$("$USAGE_HELPER" remote held 2>/dev/null) || return 1
     printf '%s\n' "${names//$'\n'/, }"
 }
@@ -1629,13 +1812,13 @@ route() {
     ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
-    "$USAGE_HELPER" read --max-age 240 --timeout 10 "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --max-age 240 --timeout 10 $(window_flag) "$STORE"/*.json 2>/dev/null || true
     if [ -f "$HOLD" ]; then
         hold=$STORE/$(head -n 1 "$HOLD")
         [ -f "$hold" ] || hold=""
     fi
     if ! best=$("$USAGE_HELPER" best ${hold:+--hold "$hold"} ${active:+--active "$active"} \
-        --order "$(auto_order | tr ' ' ,)" "$STORE"/*.json); then
+        --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json); then
         nothing_left
         return 1
     fi
@@ -1655,7 +1838,7 @@ route() {
     ROUTED_TO=$LABEL
     if [ -z "$active" ]; then
         why="no account was active"
-    elif why=$("$USAGE_HELPER" why "$active"); then
+    elif why=$("$USAGE_HELPER" why $(window_flag) "$active"); then
         read_account "$active"
         why="$LABEL $why"
     else
@@ -1820,18 +2003,19 @@ read_left() {
     local file text
     LEFT_OF=()
     [ -x "$USAGE_HELPER" ] || return 0
-    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --timeout 5 $(window_flag) "$STORE"/*.json 2>/dev/null || true
     while IFS=$'\t' read -r file text; do
         LEFT_OF[$file]=$text
-    done < <("$USAGE_HELPER" left "$STORE"/*.json 2>/dev/null || true)
+    done < <("$USAGE_HELPER" left $(window_flag) "$STORE"/*.json 2>/dev/null || true)
 }
 
 cmd_list() {
     local file live marker
     live=$(active_file || true)
     read_left
+    ordered_accounts
     printf '  %-28s %-36s %-6s %-11s %s\n' ACCOUNT EMAIL PLAN UNTIL LEFT
-    for file in "$STORE"/*.json; do
+    for file in ${ORDERED[@]+"${ORDERED[@]}"}; do
         read_account "$file"
         marker=" "
         [ "$file" != "$live" ] || marker="*"
@@ -1936,8 +2120,9 @@ cmd_prompt() {
         keep_unkept_key
         unlock_store
         live=$(active_file || true)
-        files=("$STORE"/*.json)
         read_left
+        ordered_accounts
+        files=(${ORDERED[@]+"${ORDERED[@]}"})
         row=0
         printf '\nClaude Code accounts\n\n'
         for file in "${files[@]}"; do
@@ -2057,6 +2242,10 @@ case ${1:-} in
         [ $# -eq 2 ] || die "Usage: claude-switch delete NAME"
         file=$(require_account "$2") || exit 1
         delete_account "$file"
+        ;;
+    order)
+        shift
+        cmd_order "$@"
         ;;
     auto)
         shift

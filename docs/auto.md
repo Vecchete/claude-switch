@@ -7,7 +7,9 @@ without a `continue` typed. When a better account has room again, the machine go
 ```bash
 claude-switch auto on            # turn it on
 claude-switch auto               # how it stands
+claude-switch order work home    # work first, then home, then the others
 claude-switch auto order max     # Max and the other plans first, on this machine
+claude-switch auto 5-hour on     # count the 5-hour limit too
 claude-switch auto off           # turn it off
 ```
 
@@ -15,8 +17,24 @@ It's off until you turn it on.
 
 ## The best account with room
 
-Only the week counts. The 5-hour window of a plan never decides the order and never shows in `list`. The
-accounts are of three kinds, ranked by default in this order:
+The best account is the first one with room in the order of the accounts, which `list` shows. You set
+that order yourself, or it follows the kinds of account.
+
+### An order of your own
+
+Set the order with `claude-switch order NAME...`, which puts those accounts first, in the order given, and
+the others after them in the order they had. From then on the order is yours: automatic switching takes the first account with
+room in it, whatever its kind, and the account in use doesn't stay before the ones above it. An account added
+later comes last, and one deleted leaves the order. `claude-switch order` alone prints the order.
+
+With automatic switching on, `claude-switch order NAME...` goes to the first account with room in the new
+order at once.
+
+`claude-switch auto order KIND...` ranks the accounts by kind again, in place of your order.
+
+### By kind
+
+Until you set an order of your own, the accounts are of three kinds, ranked by default in this order:
 
 | Kind | What it is |
 |---|---|
@@ -40,11 +58,21 @@ goes unused:
   key with no budget, then a gateway that didn't answer, then a key whose credit nobody can read, an Anthropic
   API key for instance.
 
+### Room
+
 An account has room while:
 
 - its week is under 100%, or a gateway key is under its budget,
+- with the 5-hour limit counted, its 5 hours are under 100% too,
 - it's still signed in, and its sign-in hasn't ended,
 - no session met one of its limits since that limit last reset, see below.
+
+Only the week counts by default: a plan whose 5 hours are used up keeps the machine, and a session that meets
+that limit moves it on, see [When it switches](#when-it-switches). `claude-switch auto 5-hour on` counts the
+5-hour limit of Max, Pro, Team and the other plans too: an account that used up its 5 hours has no room until
+they reset, so the watch moves the machine away from it within 5 minutes, even when it was spent on claude.ai
+or on another machine, never goes to it, and comes back once its 5 hours reset and it comes first. An Ultra
+account has no 5-hour limit, once verified. `claude-switch auto 5-hour off` counts the week alone again.
 
 No API gives out the credit an Anthropic API key has left, so such a key counts as having room until a request
 answers that its credit is too low.
@@ -165,6 +193,7 @@ background refresh. A reading that fails keeps what was known.
 | `$21.80 until 01/12` | What the gateway budget has left, and when it resets |
 | `no limit` | The gateway key has no budget |
 | `refused until 17:20` | A session met a limit of this account, which waits until then |
+| `5-hour limit until 17:20` | With the 5-hour limit counted, its 5 hours are used up until then, while its week still has room |
 | `signed out` | It needs a new sign-in, see [refresh.md](refresh.md) |
 | `not readable` | An Anthropic API key: no API gives out the credit it has left, the Billing page of the Claude Console shows it |
 | `-` | Nothing to read: a key in headers only, or no answer |
@@ -196,6 +225,8 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 |---|---|
 | `.auto` | There while automatic switching is on |
 | `.auto-order` | The order of `claude-switch auto order` |
+| `.order` | An order of your own, one account file a line |
+| `.auto-5-hour` | There while the 5-hour limit counts |
 | `.usage/<account>.json` | The last reading of an account |
 | `.usage/<account>.refused.json` | Until when the account waits after a session met its limit |
 | `.hold` | The account a switch you typed holds |

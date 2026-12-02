@@ -23,7 +23,7 @@ tests/run.sh switch keys     # some of them
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
 | `test-keys.sh` | `keys` | Gateway keys: import, add, renew, remove, the prompt's question for a new account, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
 | `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint and a stand-in gateway, Claude Code's own reading, the order of the accounts, refusals, open sessions |
-| `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off` and `order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
+| `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
 | `test-chrome-host.py` | `chrome-host` | The Chrome host, with a stand-in extension, a stand-in claude.ai and a cookie jar |
 | `test-switch-chrome.py` | `switch-chrome` | claude-switch driving the Chrome host, end to end |
 | `test-worker.mjs` | `worker` | The worker of the extension, with a stand-in `chrome` API |

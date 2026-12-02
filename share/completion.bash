@@ -70,18 +70,21 @@ _claude_switch() {
         case ${#WORDS[@]}:${WORDS[1]-} in
             2:-*) printf '%s\n' -h --help ;;
             2:*)
-                printf '%s\n' list login key rename delete refresh auto help
+                printf '%s\n' list login key rename delete order refresh auto help
                 _claude_switch_accounts
                 ;;
-            3:auto) printf '%s\n' on off order ;;
+            3:auto) printf '%s\n' on off order 5-hour ;;
             3:login) _claude_switch_accounts logins ;;
             3:rename) _claude_switch_accounts ;;
             3:delete) _claude_switch_accounts ;;
+            # order takes accounts, as many as it is given.
+            *:order) _claude_switch_accounts ;;
             3:key) printf '%s\n' import add renew remove ;;
             3:refresh) printf '%s\n' --force ;;
             # No case in this case: bash 5.1 breaks the whole function on one inside a process substitution.
             4:key) [ "${WORDS[2]}" != renew ] && [ "${WORDS[2]}" != remove ] || _claude_switch_accounts keys ;;
-            *:auto) [ "${WORDS[2]}" != order ] || printf '%s\n' ultra max key ;;
+            *:auto) [ "${WORDS[2]}" != order ] || printf '%s\n' ultra max key
+                [ "${#WORDS[@]}" -ne 4 ] || [ "${WORDS[2]}" != 5-hour ] || printf '%s\n' on off ;;
             *:key) [ "${WORDS[-2]}" != --like ] || _claude_switch_accounts keys ;;
         esac
     )

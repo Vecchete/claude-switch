@@ -548,5 +548,137 @@ done
 check "outside tmux: going to a key doesn't wait" '! marked a@example.com && grep -qE "^Switched to gw[0-9]*: " "$T/out"'
 end_plain_session
 
+# An order of your own and the 5-hour limit, on a machine of their own: m@example.com, a Max with a 5-hour window, is
+# on; ultra2 and the key gw5 are kept beside it.
+export HOME=$T/home2
+SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude/sessions" "$STORE" "$SHARE"
+chmod 700 "$STORE"
+cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
+chmod +x "$SHARE/usage.py" "$SHARE/desktop.py"
+printf '{}\n' > "$SETTINGS"
+jq -n '{claudeAiOauth: {accessToken: "M5-token", refreshToken: "M5-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$HOME/.claude/.credentials.json"
+jq -n '{oauthAccount: {emailAddress: "m@example.com", accountUuid: "acct-m", organizationUuid: "org-m-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}, hasCompletedOnboarding: true}' \
+    > "$HOME/.claude.json"
+jq -n '{name: "ultra2", login: {claudeAiOauth: {accessToken: "V-token", refreshToken: "V-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_20x"}},
+        oauthAccount: {emailAddress: "v@example.com", accountUuid: "acct-v", organizationUuid: "org-v-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_20x"}}' > "$STORE/v@example.com_org-v-00.json"
+jq -n --arg base "http://127.0.0.1:$PORT/gw5" '{kind: "key", name: "gw5", env: {ANTHROPIC_AUTH_TOKEN: "G5-secret",
+        ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_gw5.json"
+chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$STORE"/*.json
+M=m@example.com_org-m-00 V=v@example.com_org-v-00
+# A usage answer with the week at PERCENT until MS, and the 5-hour window at WINDOW percent until WINDOW_MS.
+# PERCENT MS WINDOW WINDOW_MS
+windowed() {
+    jq -n --argjson used "$1" --arg resets "$(iso "$2")" --argjson window "$3" --arg ends "$(iso "$4")" \
+        '{seven_day: {utilization: $used, resets_at: $resets}, five_hour: {utilization: $window, resets_at: $ends},
+        limits: [{kind: "weekly_all", percent: $used, resets_at: $resets},
+            {kind: "session", percent: $window, resets_at: $ends}]}'
+}
+# The time MS, as list writes it: 17:20 today, Fri 22:00 later in the week.
+at_time() {
+    if [ "$(date -d "@$(($1 / 1000))" +%F)" = "$(date +%F)" ]; then
+        date -d "@$(($1 / 1000))" +%H:%M
+    else
+        date -d "@$(($1 / 1000))" "+%a %H:%M"
+    fi
+}
+# The accounts of list, in the order it shows them, by the first word of each row.
+rows() { "$SCRIPT" list 2>/dev/null | tail -n +2 | grep -E '^[* ] ' | sed -E 's/^[* ] //' | awk '{print $1}' | tr '\n' ' '; }
+WINDOW_ENDS=$(($(now) + 2 * 3600000))
+answer /api/oauth/usage M5-token 200 "$(windowed 40 $(($(now) + 3 * DAY)) 30 "$WINDOW_ENDS")"
+answer /api/oauth/usage V-token 200 "$(week 20 $(($(now) + 2 * DAY)))"
+answer /key/info G5-secret 200 "$(budget 3.2 $(($(now) + 10 * DAY)))"
+"$SCRIPT" auto on > "$T/out" 2>&1
+check "order setup: by kind, to the Ultra" 'marked ultra2'
+"$SCRIPT" m@example.com > /dev/null 2>&1
+rm -f "$STORE/.hold"
+"$SCRIPT" order > "$T/out" 2>&1
+check "order: by kind until you set one" \
+    'grep -qx "Automatic switching takes the first account with room in this order, by kind: ultra2, then gw5, then m@example.com." "$T/out"'
+check "list: by kind until you set one" '[ "$(rows)" = "ultra2 gw5 m@example.com " ]'
+"$SCRIPT" order m@example.com > "$T/out" 2>&1; rc=$?
+check "order NAME: kept, the others after it in the order they had" \
+    '[ "$rc" -eq 0 ] && [ "$(cat "$STORE/.order")" = "$(printf "%s\n" "$M.json" "$V.json" key_gw5.json)" ] \
+    && [ "$(stat -c %a "$STORE/.order")" = 600 ]'
+check "order NAME: says it, and the machine stays on the first with room" \
+    'grep -qx "Automatic switching takes the first account with room in your order now: m@example.com, then ultra2, then gw5." "$T/out" \
+    && ! grep -q "^Switched" "$T/out" && marked m@example.com'
+check "list: in your order" '[ "$(rows)" = "m@example.com ultra2 gw5 " ]'
+"$SCRIPT" auto order > "$T/out" 2>&1
+check "auto order: says your order is the one" \
+    'grep -qx "Automatic switching takes the first account with room in your order: m@example.com, then ultra2, then gw5." "$T/out"'
+"$SCRIPT" auto > "$T/out" 2>&1
+check "auto: your order, the week only" 'grep -qx "It takes the first account with room in your order: m@example.com, then ultra2, then gw5." "$T/out" \
+    && grep -q "^Only the weekly limit counts" "$T/out"'
+open_session
+stale "$V"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: your order before the kinds" 'marked m@example.com && [ ! -s "$T/out" ]'
+"$SCRIPT" order gw5 ultra2 > "$T/out" 2>&1
+check "order NAME...: the first with room at once" \
+    '[ "$(env_token)" = G5-secret ] && grep -q "^Switched to gw5: gw5 is the best account with room.$" "$T/out"'
+"$SCRIPT" order m@example.com ultra2 > /dev/null 2>&1
+check "order NAME: back to it at once" 'marked m@example.com && [ -z "$(env_token)" ] && [ "$(rows)" = "m@example.com ultra2 gw5 " ]'
+
+# The 5 hours of m used up: they count only once turned on.
+answer /api/oauth/usage M5-token 200 "$(windowed 40 $(($(now) + 3 * DAY)) 100 "$WINDOW_ENDS")"
+stale "$M"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "5-hour limit off: the machine stays" 'marked m@example.com && [ ! -s "$T/out" ]'
+"$SCRIPT" auto 5-hour > "$T/out" 2>&1
+check "auto 5-hour: off at first" 'grep -qx "Only the weekly limit counts. Count the 5-hour limit too with: claude-switch auto 5-hour on" "$T/out"'
+"$SCRIPT" auto 5-hour on > "$T/out" 2>&1; rc=$?
+check "auto 5-hour on: the flag" '[ "$rc" -eq 0 ] && [ -f "$STORE/.auto-5-hour" ] && [ "$(stat -c %a "$STORE/.auto-5-hour")" = 600 ]'
+check "auto 5-hour on: to the next in your order at once, and why" \
+    'marked ultra2 && grep -qx "The 5-hour limit counts now: an account that used up its 5 hours waits until they reset." "$T/out" \
+    && grep -qx "Switched to ultra2: m@example.com reached its 5-hour limit, until $(at_time "$WINDOW_ENDS")." "$T/out"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "list: a 5-hour limit used up, and until when" \
+    'grep -E "^  m@example.com " "$T/out" | grep -q " 5-hour limit until $(at_time "$WINDOW_ENDS")$"'
+"$SCRIPT" auto > "$T/out" 2>&1
+check "auto: the 5-hour limit counts" 'grep -qx "The 5-hour limit counts too: an account that used up its 5 hours waits until they reset." "$T/out"'
+before=$(requests)
+jq '.at = (.at - 300000)' "$STORE/.usage/$M.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$M.json"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: stays off the account until its 5 hours reset, without reading it" \
+    'marked ultra2 && [ ! -s "$T/out" ] && ! tail -n +$((before + 1)) "$T/requests" | grep -q M5-token'
+answer /api/oauth/usage M5-token 200 "$(windowed 41 $(($(now) + 3 * DAY)) 0 $(($(now) + 5 * 3600000)))"
+jq --argjson past $(($(now) - 1000)) '.window.resets = $past | .at = $past - 1000' "$STORE/.usage/$M.json" > "$T/r" \
+    && mv "$T/r" "$STORE/.usage/$M.json"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: back to the first in your order once its 5 hours reset" \
+    'marked m@example.com && grep -q "^Switched to m@example.com: " "$T/out"'
+"$SCRIPT" auto 5-hour off > "$T/out" 2>&1
+check "auto 5-hour off: the flag goes" '[ ! -e "$STORE/.auto-5-hour" ] && grep -qx "Only the weekly limit counts now." "$T/out"'
+"$SCRIPT" auto 5-hour maybe > "$T/out" 2>&1; rc=$?
+check "auto 5-hour: another word is refused" '[ "$rc" -ne 0 ] && grep -q "Usage: claude-switch auto 5-hour \[on|off\]" "$T/out"'
+
+# An account added later comes last in your order. Delete takes an account out of it.
+answer /key/info G6-secret 200 "$(budget 1.0 $(($(now) + DAY)))"
+printf 'G6-secret\n' | "$SCRIPT" key add gw6 --base-url "http://127.0.0.1:$PORT/gw6" > "$T/out" 2>&1
+check "an account added: last in your order" '[ "$(rows)" = "m@example.com ultra2 gw5 gw6 " ] && marked m@example.com'
+"$SCRIPT" delete gw5 > /dev/null 2>&1
+check "delete: out of your order" '! grep -q key_gw5 "$STORE/.order" && [ "$(rows)" = "m@example.com ultra2 gw6 " ]'
+"$SCRIPT" order nobody > "$T/out" 2>&1; rc=$?
+check "order: an unknown name is refused, nothing changed" \
+    '[ "$rc" -ne 0 ] && grep -q "No account called nobody" "$T/out" && [ "$(rows)" = "m@example.com ultra2 gw6 " ]'
+"$SCRIPT" order ultra2 v@example.com > "$T/out" 2>&1; rc=$?
+check "order: an account twice is refused" '[ "$rc" -ne 0 ] && grep -q "v@example.com is twice in the order." "$T/out"'
+"$SCRIPT" rename gw6 order > "$T/out" 2>&1; rc=$?
+check "order is no name" '[ "$rc" -ne 0 ] && grep -q "order is a command of this script" "$T/out"'
+# The kinds again: auto order KIND takes the place of your order.
+"$SCRIPT" auto order ultra > "$T/out" 2>&1
+check "auto order KIND: your order goes, and the kinds rank again at once" \
+    '[ ! -e "$STORE/.order" ] && marked ultra2 \
+    && grep -qx "Automatic switching ranks the accounts by kind again, in this order now: Ultra subscriptions, then API and gateway keys, then Max and the other plans." "$T/out"'
+"$SCRIPT" order > "$T/out" 2>&1
+check "order: by kind again" 'grep -q "in this order, by kind: ultra2, then gw6, then m@example.com.$" "$T/out"'
+close_session
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]
