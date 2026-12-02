@@ -58,7 +58,8 @@ sign-in, and everything else stays shared.
 - Automatic switching, once you turn it on: the machine stays on the first account with room in the order
   you set, and a session that meets a limit moves to the next account and carries on by itself. It can
   count the 5-hour limit of Max and Pro too.
-- An interactive prompt, `list`, `rename`, `delete`, and Tab completion in bash.
+- A list of the accounts to drive with the arrow keys, where you switch, move an account up or down in that
+  order, and turn automatic switching on or off. Also `list`, `rename`, `delete`, and Tab completion in bash.
 - No token is ever printed or put on a command line. The logins stay in `~/.claude-accounts`, readable
   only by you.
 
@@ -160,7 +161,7 @@ sudo ./install.sh --root
    ```bash
    claude-switch personal          # by name
    claude-switch you@example.com   # or by email
-   claude-switch                   # or pick one in a numbered list
+   claude-switch                   # or pick one in the list it opens
    ```
 
 ```text
@@ -178,7 +179,7 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 
 | Command | What it does |
 |---|---|
-| `claude-switch` | Opens a numbered list of the accounts: type a number to switch, `a` to add an account, a subscription or a key, `r` to rename one, `d` to delete one, `q` to quit. |
+| `claude-switch` | Opens the list of the accounts, see [The list](#the-list): Enter switches to the one chosen, Shift+Up and Shift+Down move it in the order, `a` adds an account, a subscription or a key, `r` renames it, `d` deletes it, `q` quits. Two checkboxes turn automatic switching and its 5-hour limit on and off. |
 | `claude-switch NAME` | Switches to the account `NAME`, a name or an email. |
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
@@ -196,6 +197,38 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch help` | Prints the help, as `-h` and `--help` do. |
 
 Tab completes the commands and the account names and emails in bash, once bash-completion is installed.
+
+### The list
+
+`claude-switch` in a terminal opens the list of the accounts, in the order automatic switching takes them,
+with the arrow keys to drive it:
+
+```text
+Claude Code accounts
+
+   1) personal  you@example.com              ultra  until 05/12/2026  none until Tue 09:00
+ > 2) work      you@company.example          team   until 12/12/2026  49% until Fri 22:00  active
+   3) team-gw   https://llm.company.example  key                      $21.80 until 01/12
+
+   [x] Switch automatically to the first account with room
+       [ ] Switch at the 5-hour limit too
+
+   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it
+   a: add an account    r: rename it    d: delete it    q: quit
+```
+
+| Key | What it does |
+|---|---|
+| Up, Down, a number | Chooses an account or a checkbox. It opens on the active account. |
+| Enter | Switches to the account chosen, as `claude-switch NAME` does, and ends. On a checkbox, turns it on or off, as Space does. |
+| Shift+Up, Shift+Down | Moves the account chosen up or down in the order, kept at once. Alt or Ctrl with Up and Down, and `+` and `-`, do the same, for a terminal that doesn't send Shift with an arrow. |
+| `a` | Adds an account: `s` signs in a subscription, `k` keeps an API key or a gateway key. |
+| `r`, `d` | Renames the account chosen, or deletes it, no by default. |
+| `q`, Esc, Ctrl+D | Ends it. With automatic switching on, after a move, the machine goes to the first account with room in the new order then, not at each move. |
+
+The first checkbox is `claude-switch auto on` and `off`, the second `claude-switch auto 5-hour on` and
+`off`. In a terminal narrower than a row, the email or URL is cut first, then left out, then until when the
+sign-in lasts and the plan, so what is left and the active mark stay.
 
 > [!WARNING]
 > Don't run `/logout` in Claude Code on an account you want to keep. It revokes the login on the
@@ -246,15 +279,15 @@ claude-switch auto on
 
 From then on, the machine stays on the best account that has room left:
 
-- The best is the first one with room in the order you set with `claude-switch order NAME...`. An
-  account you add comes last.
+- The best is the first one with room in the order you set, by moving the accounts in
+  [the list](#the-list) or with `claude-switch order NAME...`. An account you add comes last.
 - Until you set one, an Ultra subscription comes first, then a key, then Max and the other plans, which
   have a 5-hour limit. `claude-switch auto order max` puts Max first on this machine, for instance, and
   takes the place of an order of your own. Within a kind, the account in use stays until it runs out, so
   one is used up before the next starts. Otherwise the allowance that resets first goes first.
-- Only the week counts, unless `claude-switch auto 5-hour on` counts the 5-hour limit of Max, Pro and
-  the other plans too: an account that used up its 5 hours has no room until they reset, so the machine
-  moves to the next one, and comes back then.
+- Only the week counts, unless `claude-switch auto 5-hour on`, or the second checkbox of the list, counts
+  the 5-hour limit of Max, Pro and the other plans too: an account that used up its 5 hours has no room
+  until they reset, so the machine moves to the next one, and comes back then.
 - When a session meets a limit, a hook claude-switch adds to `~/.claude/settings.json` moves the machine to
   the next account and wakes the session, which sends its request again on the new account.
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better

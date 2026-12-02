@@ -123,8 +123,11 @@ declare -A LEFT_OF=()
 ORDERED=()
 # Set while claude.ai in Chrome is on the account of a sign-in rather than on the live one.
 WEB_AWAY=""
+# Set once the prompt hid the cursor of the terminal, which an exit shows again.
+MENU_SHOWN=""
 
 cleanup() {
+    [ -z "$MENU_SHOWN" ] || printf '\e[?25h\e[?7h' || true
     [ -z "$STUB" ] || finish_stub "$STUB" || true
     release_locks
     [ -z "$SIGNIN" ] || rm -rf "$SIGNIN"
@@ -139,7 +142,8 @@ trap 'exit 143' TERM INT HUP
 usage() {
     cat <<'EOF'
 Usage:
-  claude-switch                          Prompt to switch, add or rename.
+  claude-switch                          Open the list of the accounts, to switch, add, rename, delete or put
+                                         them in order, and to turn automatic switching on or off.
   claude-switch NAME                     Switch the whole machine to NAME, a name or an email.
   claude-switch list                     Print the accounts and what each has left. * marks the active one.
   claude-switch login [ACCOUNT] [--switch] [OPTIONS]
@@ -199,11 +203,11 @@ keeps is kept as an account named after its gateway, which key import NAME names
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
 
-The best account with room is the first one with room in the order you set with claude-switch order.
-Until you set one, it's an Ultra subscription first, then a key, then another plan, unless
-claude-switch auto order says otherwise, and between accounts of the same kind, the one the machine
-is on stays until it runs out. Only the weekly limit counts, unless claude-switch auto 5-hour on
-counts the 5-hour limit too. An account that stops a session waits until
+The best account with room is the first one with room in the order you set, with claude-switch order
+or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
+then another plan, unless claude-switch auto order says otherwise, and between accounts of the same
+kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
+claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand stays while automatic switching is on, until that account
 runs out.
 
@@ -2027,44 +2031,22 @@ cmd_list() {
     remind_signins
 }
 
-# True when TEXT is the number of a row. TEXT ROWS
-is_row() {
-    [[ $1 =~ ^[1-9][0-9]{0,2}$ ]] && [ "$1" -le "$2" ]
-}
-
+# Asks the new name of the account FILE, Enter to keep the one it has. FILE
 prompt_rename() {
-    local row=1 new
-    if [ "${#files[@]}" -gt 1 ]; then
-        read -r -p 'Rename which one (number)? ' row || return 0
-        [ -n "$row" ] || return 0
-        if ! is_row "$row" "${#files[@]}"; then
-            printf 'There is no account %s.\n' "$row"
-            return 0
-        fi
-    fi
-    read -r -p 'New name (Enter to keep it): ' new || return 0
+    local new
+    read_account "$1"
+    read -r -p "New name for $LABEL (Enter to keep it): " new || return 0
     [ -n "$(trim "$new")" ] || return 0
-    (lock_store && rename_account "${files[row - 1]}" "$new") || true
+    (lock_store && rename_account "$1" "$new") || true
 }
 
-# Asks which account to delete, and whether to, no by default. A refusal ends the deletion, not the prompt.
+# Asks whether to delete the account FILE, no by default. A refusal ends the deletion, not the prompt. FILE
 prompt_delete() {
-    local row=1 answer
-    if [ "${#files[@]}" -eq 0 ]; then
-        printf 'There is no account to delete.\n'
-        return 0
-    elif [ "${#files[@]}" -gt 1 ]; then
-        read -r -p 'Delete which one (number)? ' row || return 0
-        [ -n "$row" ] || return 0
-        if ! is_row "$row" "${#files[@]}"; then
-            printf 'There is no account %s.\n' "$row"
-            return 0
-        fi
-    fi
-    read_account "${files[row - 1]}"
+    local answer
+    read_account "$1"
     read -r -p "Delete $LABEL? [y/N] " answer || return 0
     case $(trim "$answer") in
-        y|Y|yes|Yes|YES) (lock_store && delete_account "${files[row - 1]}") || true ;;
+        y|Y|yes|Yes|YES) (lock_store && delete_account "$1") || true ;;
     esac
 }
 
@@ -2111,57 +2093,329 @@ prompt_add() {
     bash "$0" "${command[@]}" || true
 }
 
-cmd_prompt() {
-    local files file live shown here choice row when
-    while :; do
-        lock_store
-        save_live
-        save_live_key
-        keep_unkept_key
-        unlock_store
-        live=$(active_file || true)
-        read_left
-        ordered_accounts
-        files=(${ORDERED[@]+"${ORDERED[@]}"})
-        row=0
-        printf '\nClaude Code accounts\n\n'
-        for file in "${files[@]}"; do
-            row=$((row + 1))
-            read_account "$file"
-            shown=$LABEL
-            [ "$LABEL" = "$EMAIL" ] || shown="$LABEL  $EMAIL"
-            when="until $ENDS"
-            [ "$ENDS" != "signed out" ] || when=$ENDS
-            [ "$PLAN" != key ] || when=""
-            here=""
-            [ "$file" != "$live" ] || here="active"
-            printf '  %2d) %-56s %-6s %-17s %-22s %s\n' "$row" "$shown" "$PLAN" "$when" "${LEFT_OF[$file]:--}" "$here"
-        done
-        note_unreadable
-        remind_unkept_key
-        [ -z "$live" ] || remind_overrides "$live"
-        remind_signins
-        printf '\n   a) Add an account\n   r) Rename an account\n   d) Delete an account\n   q) Quit\n\n'
-        if ! read -r -p 'Select an account to switch to: ' choice; then
-            printf '\n'
-            return 0
-        fi
-        case $choice in
-            q|Q) return 0 ;;
-            a|A) prompt_add ;;
-            r|R) prompt_rename ;;
-            d|D) prompt_delete ;;
-            *)
-                if is_row "$choice" "${#files[@]}"; then
-                    lock_store
-                    switch_to "${files[choice - 1]}"
-                    hold_account "${files[choice - 1]}"
+# The width and the height of the terminal, in WIDTH and HEIGHT: 80 by 24 when it doesn't say.
+terminal_size() {
+    local size
+    size=$(stty size 2>/dev/null || true)
+    HEIGHT=${size% *} WIDTH=${size#* }
+    if ! [[ $WIDTH =~ ^[0-9]+$ ]] || [ "$WIDTH" -lt 20 ]; then
+        WIDTH=80
+    fi
+    if ! [[ $HEIGHT =~ ^[0-9]+$ ]] || [ "$HEIGHT" -lt 5 ]; then
+        HEIGHT=24
+    fi
+}
+
+# A key in KEY: a character, or the whole escape sequence of a key such as an arrow, which the terminal sends in one go,
+# so a lone Esc is one that nothing follows. A key put back in PENDING comes first. Fails at the end of the input.
+read_key() {
+    local rest
+    if [ "${#PENDING[@]}" -gt 0 ]; then
+        KEY=${PENDING[0]}
+        PENDING=()
+    else
+        KEY=""
+        IFS= read -rsn1 KEY || return 1
+    fi
+    [ "$KEY" = $'\e' ] || return 0
+    while IFS= read -rsn1 -t 0.05 rest; do
+        KEY+=$rest
+        case $KEY in
+            # Under way: Alt sends Esc first, and a sequence ends with a letter or a ~.
+            $'\e\e'|$'\e['|$'\e\e['|$'\eO'|$'\e\eO') ;;
+            $'\e['*|$'\e\e['*)
+                if [[ ${KEY: -1} == [A-Za-z~] ]]; then
                     return 0
                 fi
-                printf 'Type a number from the list, a, r, d or q.\n'
+                ;;
+            *) return 0 ;;
+        esac
+    done
+    return 0
+}
+
+# Fills ROWS with the line of each account of FILES, without its number, in columns as wide as their longest value: the
+# name, the email or the URL of a key, the plan, until when its sign-in lasts, what it has left, and whether it's the
+# active one, chosen by hand while automatic switching is on.
+menu_rows() {
+    local file index column held="" text pad line count room total
+    local cells=() widths=(0 0 0 0 0 0)
+    ROWS=()
+    if auto_on && [ -f "$HOLD" ]; then
+        held=$STORE/$(head -n 1 "$HOLD")
+    fi
+    for file in ${files[@]+"${files[@]}"}; do
+        read_account "$file"
+        cells+=("$LABEL")
+        if [ "$LABEL" = "$EMAIL" ]; then
+            cells+=("")
+        else
+            cells+=("$EMAIL")
+        fi
+        cells+=("$PLAN")
+        if [ "$PLAN" = key ]; then
+            cells+=("")
+        elif [ "$ENDS" = "signed out" ]; then
+            cells+=("$ENDS")
+        else
+            cells+=("until $ENDS")
+        fi
+        cells+=("${LEFT_OF[$file]:--}")
+        if [ "$file" != "$live" ]; then
+            cells+=("")
+        elif [ "$file" = "$held" ]; then
+            cells+=("active, chosen by hand")
+        else
+            cells+=("active")
+        fi
+    done
+    for ((index = 0; index < ${#cells[@]}; index++)); do
+        column=$((index % 6))
+        [ "${#cells[index]}" -le "${widths[column]}" ] || widths[column]=${#cells[index]}
+    done
+    # A terminal narrower than the rows: the email or URL is cut, then left out, then until when the sign-in lasts, then
+    # the plan, so the name, what is left and the active mark stay. What still doesn't fit is cut when it's drawn.
+    terminal_size
+    # Each row starts with its mark and its number, " > 12) ", and the last column stays off the last one of the screen.
+    count=${#files[@]}
+    room=$((WIDTH - 6 - ${#count}))
+    while :; do
+        total=-2
+        for column in 0 1 2 3 4 5; do
+            [ "${widths[column]}" -eq 0 ] || total=$((total + widths[column] + 2))
+        done
+        [ "$total" -gt "$room" ] || break
+        if [ "${widths[1]}" -gt 0 ]; then
+            widths[1]=$((widths[1] - (total - room)))
+            [ "${widths[1]}" -ge 8 ] || widths[1]=0
+        elif [ "${widths[3]}" -gt 0 ]; then
+            widths[3]=0
+        elif [ "${widths[2]}" -gt 0 ]; then
+            widths[2]=0
+        else
+            break
+        fi
+    done
+    for ((index = 0; index < ${#cells[@]}; index += 6)); do
+        line=""
+        for column in 0 1 2 3 4 5; do
+            [ "${widths[column]}" -gt 0 ] || continue
+            text=${cells[index + column]}
+            [ "${#text}" -le "${widths[column]}" ] || text="${text:0:widths[column]-3}..."
+            # By characters, which a name past ASCII has fewer of than bytes.
+            printf -v pad '%*s' $((widths[column] - ${#text})) ""
+            line+="$text$pad  "
+        done
+        ROWS+=("${line%"${line##*[![:space:]]}"}")
+    done
+}
+
+# Reads the accounts again, as each listing of the prompt does, and prints the title and what to know about them. The
+# account chosen stays chosen, else the active one, else the first. CHOSEN is that account, or auto or 5-hour for a
+# checkbox.
+menu_refresh() {
+    local index
+    lock_store
+    save_live
+    save_live_key
+    keep_unkept_key
+    unlock_store
+    live=$(active_file || true)
+    read_left
+    ordered_accounts
+    files=(${ORDERED[@]+"${ORDERED[@]}"})
+    menu_rows
+    case $chosen in
+        auto) selected=${#files[@]} ;;
+        5-hour) selected=$((${#files[@]} + 1)) ;;
+        *)
+            selected=0
+            for ((index = 0; index < ${#files[@]}; index++)); do
+                [ "${files[index]}" != "$live" ] || selected=$index
+            done
+            for ((index = 0; index < ${#files[@]}; index++)); do
+                [ "${files[index]}" != "$chosen" ] || selected=$index
+            done
+            ;;
+    esac
+    # Above the block, which redraws in place: what follows it would be drawn over.
+    printf '\nClaude Code accounts\n'
+    note_unreadable
+    remind_unkept_key
+    [ -z "$live" ] || remind_overrides "$live"
+    remind_signins
+    printf '\n'
+    DRAWN=0
+}
+
+# Draws the block of the prompt: the accounts, the checkboxes and the keys, with the item SELECTED marked, over the block
+# drawn before when there is one. Each line is cut to the width of the terminal, so none wraps and the block keeps its
+# height. Without a terminal that takes escape sequences, a new block goes below the last one.
+menu_draw() {
+    local count=${#files[@]} index line mark lines=() mine auto="[ ]" five="[ ]"
+    terminal_size
+    auto_on && auto="[x]"
+    [ ! -f "$FIVE_HOUR_FLAG" ] || five="[x]"
+    for ((index = 0; index < count; index++)); do
+        mark=" "
+        [ "$index" -ne "$selected" ] || mark=">"
+        printf -v line ' %s %*d) %s' "$mark" "${#count}" $((index + 1)) "${ROWS[index]}"
+        lines+=("$line")
+    done
+    [ "$count" -gt 0 ] || lines+=("   No account yet: a adds one.")
+    mark=" "
+    [ "$selected" -ne "$count" ] || mark=">"
+    lines+=("" " $mark $auto Switch automatically to the first account with room")
+    mark=" "
+    [ "$selected" -ne $((count + 1)) ] || mark=">"
+    lines+=("     $mark $five Switch at the 5-hour limit too" "")
+    if [ "$selected" -lt "$count" ]; then
+        lines+=("   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it"
+            "   a: add an account    r: rename it    d: delete it    q: quit")
+    else
+        lines+=("   Enter or Space: turn it on or off    Up/Down: choose" "   a: add an account    q: quit")
+    fi
+    mine=$selected
+    [ "$count" -gt 0 ] || mine=$((selected + 1))
+    [ "$selected" -lt "$count" ] || mine=$((mine + 1))
+    if [ -z "$FANCY" ]; then
+        printf '%s\n' "${lines[@]}"
+        return 0
+    fi
+    # Over the block before, unless it went past the top of the screen.
+    if [ "$DRAWN" -gt 0 ] && [ "$DRAWN" -eq "${#lines[@]}" ] && [ "$DRAWN" -lt "$HEIGHT" ]; then
+        printf '\e[%dA' "$DRAWN"
+    fi
+    printf '\e[?25l\e[?7l'
+    for index in "${!lines[@]}"; do
+        line=${lines[index]}
+        [ "${#line}" -lt "$WIDTH" ] || line=${line:0:WIDTH-1}
+        if [ "$index" -eq "$mine" ]; then
+            printf '\r\e[K\e[7m%s\e[27m\n' "$line"
+        else
+            printf '\r\e[K%s\n' "$line"
+        fi
+    done
+    printf '\e[?7h'
+    DRAWN=${#lines[@]}
+}
+
+# Leaves the block as it's drawn, with the cursor below it, shown again, for what follows to print as lines.
+menu_leave() {
+    [ -z "$FANCY" ] || printf '\e[?25h'
+}
+
+# A number typed goes to that row. With 10 accounts or more, a second digit right after it makes a number of two, and
+# any other key is put back.
+menu_number() {
+    local number=$KEY next count=${#files[@]}
+    if [ "$count" -ge 10 ] && [ $((number * 10)) -le "$count" ] && IFS= read -rsn1 -t 1 next; then
+        if [[ $next == [0-9] ]] && [ $((number * 10 + next)) -le "$count" ]; then
+            number=$((number * 10 + next))
+        else
+            PENDING=("$next")
+        fi
+    fi
+    [ "$number" -gt "$count" ] || selected=$((number - 1))
+}
+
+# Moves the account chosen one place up, STEP -1, or down, 1, and keeps the order the list shows now as an order of
+# your own. Automatic switching goes by it when the prompt ends, not at each move. STEP
+menu_move() {
+    local other=$((selected + $1)) file row
+    [ "$selected" -lt "${#files[@]}" ] && [ "$other" -ge 0 ] && [ "$other" -lt "${#files[@]}" ] || return 0
+    file=${files[selected]} row=${ROWS[selected]}
+    files[selected]=${files[other]} ROWS[selected]=${ROWS[other]}
+    files[other]=$file ROWS[other]=$row
+    selected=$other
+    (lock_store && save_order "${files[@]}") || true
+    MOVED=yes
+}
+
+# The prompt: the accounts in the order automatic switching takes them, and a checkbox for it and one for the 5-hour
+# limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt, or turns
+# a checkbox on or off, as Space does. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in the order.
+# a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it.
+cmd_prompt() {
+    local files=() live="" selected=0 chosen="" count refresh=yes
+    PENDING=() DRAWN=0 MOVED="" FANCY=""
+    [ "${TERM:-dumb}" = dumb ] || FANCY=yes MENU_SHOWN=yes
+    while :; do
+        if [ -n "$refresh" ]; then
+            menu_refresh
+            refresh=""
+        fi
+        menu_draw
+        if ! read_key; then
+            menu_leave
+            printf '\n'
+            break
+        fi
+        count=${#files[@]}
+        case $KEY in
+            $'\e[A'|$'\eOA'|k) [ "$selected" -eq 0 ] || selected=$((selected - 1)) ;;
+            $'\e[B'|$'\eOB'|j) [ "$selected" -gt "$count" ] || selected=$((selected + 1)) ;;
+            $'\e[H'|$'\eOH'|$'\e[1~') selected=0 ;;
+            $'\e[F'|$'\eOF'|$'\e[4~') selected=$((count + 1)) ;;
+            [1-9]) menu_number ;;
+            $'\e[1;2A'|$'\e[1;3A'|$'\e[1;5A'|$'\e\e[A'|$'\e[a'|+) menu_move -1 ;;
+            $'\e[1;2B'|$'\e[1;3B'|$'\e[1;5B'|$'\e\e[B'|$'\e[b'|-) menu_move 1 ;;
+            ""|$'\r'|" ")
+                if [ "$selected" -lt "$count" ]; then
+                    # Space switches nothing: it's too easy to hit.
+                    [ "$KEY" != " " ] || continue
+                    menu_leave
+                    lock_store
+                    switch_to "${files[selected]}"
+                    hold_account "${files[selected]}"
+                    return 0
+                fi
+                menu_leave
+                if [ "$selected" -eq "$count" ]; then
+                    chosen=auto
+                    bash "$0" auto "$(if auto_on; then echo off; else echo on; fi)" || true
+                else
+                    chosen=5-hour
+                    bash "$0" auto 5-hour "$(if [ -f "$FIVE_HOUR_FLAG" ]; then echo off; else echo on; fi)" || true
+                fi
+                refresh=yes
+                ;;
+            a|A)
+                menu_leave
+                [ "$selected" -ge "$count" ] || chosen=${files[selected]}
+                prompt_add
+                refresh=yes
+                ;;
+            r|R)
+                [ "$selected" -lt "$count" ] || continue
+                menu_leave
+                chosen=${files[selected]}
+                prompt_rename "$chosen"
+                refresh=yes
+                ;;
+            d|D)
+                [ "$selected" -lt "$count" ] || [ "$count" -eq 0 ] || continue
+                menu_leave
+                if [ "$count" -eq 0 ]; then
+                    printf 'There is no account to delete.\n'
+                else
+                    prompt_delete "${files[selected]}"
+                fi
+                refresh=yes
+                ;;
+            q|Q|$'\e'|$'\x04')
+                menu_leave
+                break
                 ;;
         esac
     done
+    # Automatic switching goes by the order once it's set, not at each move, each of which could restart Desktop.
+    if [ -n "$MOVED" ] && auto_on; then
+        lock_store
+        ordered_accounts
+        printf 'Automatic switching takes the first account with room in your order now: %s.\n' "$(order_names)"
+        route_and_say
+    fi
 }
 
 case ${1:-} in

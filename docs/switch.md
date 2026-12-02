@@ -166,4 +166,5 @@ so the copy in the store stops working with it.
 
 A name can't be empty, start with `-`, hold control characters, be a command of claude-switch (`list`,
 `login`, `key`, `rename`, `delete`, `order`, `refresh`, `auto`, `watch`, `hook`, `remote`, `help`) or be
-only digits, since the prompt selects accounts by number. Two accounts can't share a name.
+only digits, since a number chooses an account in the list `claude-switch` opens. Two accounts can't share a
+name.

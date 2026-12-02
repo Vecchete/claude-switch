@@ -502,73 +502,7 @@ check "the prompt keeps an unkept key first, and marks it" \
     'grep -aq "it is kept as gw2.example" "$T/out" && grep -a "gw2.example" "$T/out" | grep -q active'
 check "the prompt prints no token" no_secret
 
-# The prompt asks the kind of a new account: s signs a subscription in, k keeps a key. Each answer is typed once
-# its question shows, as a person would: a question that hides the key may throw away what was typed ahead, as
-# Python's getpass does. The key shows as it's typed or pasted, so no_secret can't hold.
-fresh prompt-add
-ASK='Select an account to switch to: ' KIND='Which kind of account? ' NAME='Name of the key: '
-URL='Gateway URL (Enter for the Anthropic API): ' SWITCH="Switch to it once it's added? [y/N] "
-# TEXT shows in the prompt's output past its first SEEN bytes, within 10 s. TEXT SEEN
-shows() {
-    local _
-    for _ in $(seq 100); do
-        tail -c +$(($2 + 1)) "$T/out" 2>/dev/null | grep -aqF -- "$1" && return 0
-        sleep 0.1
-    done
-    return 1
-}
-# Types each ANSWER once its TEXT shows after the answer before it. The input ends after the last answer, or at a
-# TEXT that doesn't show, and a prompt that still runs 10 s later is stopped. [TEXT ANSWER]...
-add_in_prompt() {
-    local seen=0 pid _
-    rm -f "$T/in" "$T/out"
-    mkfifo "$T/in"
-    script -qfc "$SCRIPT" /dev/null < "$T/in" > "$T/out" 2>&1 &
-    pid=$!
-    exec 7> "$T/in"
-    while [ $# -ge 2 ] && shows "$1" "$seen"; do
-        seen=$(stat -c %s "$T/out")
-        printf '%s\n' "$2" >&7
-        shift 2
-    done
-    exec 7>&-
-    for _ in $(seq 100); do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill "$pid" 2>/dev/null
-    wait "$pid" 2>/dev/null
-}
-add_in_prompt "$ASK" a "$KIND" k "$NAME" k9 "$URL" "" "$SWITCH" "" "Gateway key for k9: " K9-secret "$ASK" q
-check "prompt add: the question" 'grep -aq "Which kind of account? " "$T/out" \
-    && grep -aq "s) A subscription, signed in with the browser" "$T/out" && grep -aq "k) An API key or a gateway key" "$T/out"'
-check "prompt add, k without a URL: an Anthropic API key" \
-    '[ "$(jq -r .env.ANTHROPIC_API_KEY "$HOME/.claude-accounts/key_k9.json")" = K9-secret ] \
-    && [ "$(jq -r ".env.ANTHROPIC_BASE_URL // \"none\"" "$HOME/.claude-accounts/key_k9.json")" = none ]'
-check "prompt add, k: kept, and back to the list" 'grep -aq "Kept the gateway key k9" "$T/out" && [ "$(grep -ac "Claude Code accounts" "$T/out")" = 2 ]'
-check "prompt add, k: the key shows as it is pasted" 'grep -a "Gateway key for k9: " "$T/out" | grep -aq "K9-secret"'
-check "prompt add, k and Enter: says how to switch to it" 'grep -aq "Switch to it with: claude-switch k9" "$T/out" && marked gw1'
-add_in_prompt "$ASK" a "$KIND" K "$NAME" k10 "$URL" https://gw10.example "$SWITCH" n "Gateway key for k10: " G10-secret "$ASK" q
-check "prompt add, k with a URL: a gateway key at that URL" \
-    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_k10.json")" = G10-secret ] \
-    && [ "$(jq -r .env.ANTHROPIC_BASE_URL "$HOME/.claude-accounts/key_k10.json")" = https://gw10.example ]'
-check "prompt add, k and n: not switched to" 'marked gw1'
-add_in_prompt "$ASK" a "$KIND" k "$NAME" k12 "$URL" https://gw12.example "$SWITCH" y "Gateway key for k12: " K12-secret "$ASK" q
-check "prompt add, k and y: the machine is on the new key" 'grep -aq "Switched to k12, a gateway key" "$T/out" && marked k12'
-add_in_prompt "$ASK" a "$KIND" k "$NAME" gw1 "$ASK" q
-check "prompt add, a name already used: refused before the URL" \
-    'grep -aq "Another account is already called gw1" "$T/out" && ! grep -aq "Gateway URL" "$T/out"'
-add_in_prompt "$ASK" a "$KIND" k "$NAME" k11 "$URL" ftp://gw11.example "$ASK" q
-check "prompt add, a URL without http: refused" \
-    'grep -aq "A gateway URL starts with https:// or http://." "$T/out" && [ ! -e "$HOME/.claude-accounts/key_k11.json" ]'
-add_in_prompt "$ASK" a "$KIND" "" "$ASK" q
-check "prompt add, Enter: back to the list, nothing said" \
-    '! grep -aq "Type s or k" "$T/out" && [ "$(grep -ac "Claude Code accounts" "$T/out")" = 2 ]'
-add_in_prompt "$ASK" a "$KIND" x "$ASK" q
-check "prompt add, another answer: says what to type" 'grep -aq "Type s or k." "$T/out"'
-rm -f "$T/calls"
-add_in_prompt "$ASK" a "$KIND" s "$SWITCH" "" "$ASK" q
-check "prompt add, s: a sign-in" 'grep -qx "auth login" "$T/calls"'
+# What a in the prompt asks for a new account is in test-prompt.sh: the Windows port asks it its own way.
 
 # On the command line, key add --switch switches to the new key. key import has nothing to switch to.
 printf 'S1-secret\n' | "$SCRIPT" key add sw1 --base-url https://sw1.example --switch > "$T/out" 2>&1
@@ -583,6 +517,7 @@ check "key import --switch: refused, it's the key in use already" \
 check "delete the login under a key: refused" \
     '[ "$rc" -ne 0 ] && grep -qx "claude-switch: a@example.com is the account Claude Code is on: switch to another one before you delete it." "$T/out" \
     && ls "$HOME"/.claude-accounts/a@example.com_*.json'
+printf 'G10-secret\n' | "$SCRIPT" key add k10 --base-url https://gw10.example > /dev/null 2>&1
 "$SCRIPT" delete k10 > "$T/out" 2>&1
 check "delete a key: gone" 'grep -qx "Deleted k10." "$T/out" && [ ! -e "$HOME/.claude-accounts/key_k10.json" ] && marked sw1'
 mkdir -p "$HOME/.claude-accounts/.usage"
@@ -600,43 +535,7 @@ check "delete without a name: the usage" '[ "$rc" -ne 0 ] && grep -q "Usage: cla
 check "key remove of a claude.ai account: says how to forget it" \
     '[ "$rc" -ne 0 ] && grep -q "a@example.com is a claude.ai account. To forget it: claude-switch delete a@example.com" "$T/out"'
 
-# A key another tool writes while the prompt waits at its first question: the next listing keeps it, after an answer
-# the prompt doesn't know, and so does a switch from the list it showed before. Types each ANSWER once the question
-# shows, the first one after the key is written, with gw2 standing for its row. ANSWER...
-while_prompt_waits() {
-    local seen=0 pid answer _
-    rm -f "$T/in" "$T/out"
-    mkfifo "$T/in"
-    script -qfc "$SCRIPT" /dev/null < "$T/in" > "$T/out" 2>&1 &
-    pid=$!
-    exec 7> "$T/in"
-    if shows "$ASK" 0; then
-        set_env '.env.ANTHROPIC_AUTH_TOKEN = "G9-secret"'
-        while [ $# -gt 0 ] && shows "$ASK" "$seen"; do
-            seen=$(stat -c %s "$T/out")
-            answer=$1
-            [ "$answer" != gw2 ] || answer=$(grep -a ') gw2 ' "$T/out" | sed -E 's/^ *([0-9]+)\).*/\1/')
-            printf '%s\n' "$answer" >&7
-            shift
-        done
-    fi
-    exec 7>&-
-    for _ in $(seq 100); do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill "$pid" 2>/dev/null
-    wait "$pid" 2>/dev/null
-}
-fresh prompt-waits
-while_prompt_waits x q
-check "a key written while the prompt waits: the next listing keeps it" \
-    'grep -aq "it is kept as gw1.example" "$T/out" && grep -a ") gw1.example " "$T/out" | grep -q active'
-fresh prompt-waits-switch
-while_prompt_waits gw2
-check "a key written while the prompt waits: a switch from its list keeps it first" \
-    '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G2-secret ] \
-    && [ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gw1.example.json")" = G9-secret ]'
+# A key another tool writes while the prompt waits is in test-prompt.sh too.
 
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

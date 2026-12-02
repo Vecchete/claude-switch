@@ -21,9 +21,10 @@ tests/run.sh switch keys     # some of them
 |---|---|---|
 | `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status` |
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
-| `test-keys.sh` | `keys` | Gateway keys: import, add, renew, remove, the prompt's question for a new account, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
+| `test-keys.sh` | `keys` | Gateway keys: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
 | `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint and a stand-in gateway, Claude Code's own reading, the order of the accounts, refusals, open sessions |
 | `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
+| `test-prompt.sh` | `prompt` | The list `claude-switch` opens in a terminal, driven by its keys through `script`: choosing, switching, moving the accounts and keeping their order, the checkboxes, `a`, `r` and `d`, Esc, Ctrl+D and Ctrl+C, how it draws over itself, in a narrow terminal and with `TERM=dumb` |
 | `test-chrome-host.py` | `chrome-host` | The Chrome host, with a stand-in extension, a stand-in claude.ai and a cookie jar |
 | `test-switch-chrome.py` | `switch-chrome` | claude-switch driving the Chrome host, end to end |
 | `test-worker.mjs` | `worker` | The worker of the extension, with a stand-in `chrome` API |
@@ -89,7 +90,8 @@ A new guard comes with its mutant, and with the test that kills it.
 
 ## Windows
 
-`windows/tests/run.sh` runs the suites above against the Windows port, on Linux. On Windows,
+`windows/tests/run.sh` runs the suites above against the Windows port, on Linux, but `test-prompt.sh`: the port
+keeps a numbered prompt, which `windows/tests/test-keys.py` holds. On Windows,
 `windows\tests\run.ps1` runs the suites of what only Windows does: Desktop's folders and processes, the
 settings that go over to the next account, Desktop's Local Storage read and written as LevelDB does, the
 named pipe of the Chrome host, and the PowerShell files. It also runs `windows/tests/test-keys.py` and

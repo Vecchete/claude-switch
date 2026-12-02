@@ -13,22 +13,25 @@ claude-switch auto 5-hour on     # count the 5-hour limit too
 claude-switch auto off           # turn it off
 ```
 
-It's off until you turn it on.
+It's off until you turn it on. The list `claude-switch` opens in a terminal turns it on and off too, with
+its first checkbox, and the 5-hour limit with the second, see [README.md](../README.md#the-list).
 
 ## The best account with room
 
-The best account is the first one with room in the order of the accounts, which `list` shows. You set
-that order yourself, or it follows the kinds of account.
+The best account is the first one with room in the order of the accounts, which `list` and the list
+`claude-switch` opens show. You set that order yourself, or it follows the kinds of account.
 
 ### An order of your own
 
-Set the order with `claude-switch order NAME...`, which puts those accounts first, in the order given, and
-the others after them in the order they had. From then on the order is yours: automatic switching takes the first account with
+Move an account up or down in the list `claude-switch` opens, with Shift+Up and Shift+Down, or set the order
+with `claude-switch order NAME...`, which puts those accounts first, in the order given, and the others after
+them in the order they had. From then on the order is yours: automatic switching takes the first account with
 room in it, whatever its kind, and the account in use doesn't stay before the ones above it. An account added
 later comes last, and one deleted leaves the order. `claude-switch order` alone prints the order.
 
-With automatic switching on, `claude-switch order NAME...` goes to the first account with room in the new
-order at once.
+A move in the list is kept at once. With automatic switching on, the machine goes to the first account with
+room in the new order when the list ends, not at each move, since each switch between two claude.ai accounts
+restarts Claude Desktop. `claude-switch order NAME...` goes there at once.
 
 `claude-switch auto order KIND...` ranks the accounts by kind again, in place of your order.
 

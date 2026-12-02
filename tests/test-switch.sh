@@ -336,35 +336,7 @@ check "delete the account Claude Code is on: refused" \
     '[ "$rc" -ne 0 ] && [ -e "$C_FILE" ] \
     && grep -qx "claude-switch: c@example.com is the account Claude Code is on: switch to another one before you delete it." "$T/out"'
 
-# d in the prompt asks which account and whether to delete it, no by default. A refusal ends the deletion, not
-# the prompt.
-kept p1@example.com org-of-p-0000 22222222-3333-4444-5555-666666666666
-# The number the prompt gives FILE.
-row_of() {
-    local row=0 file
-    for file in "$STORE"/*.json; do
-        row=$((row + 1))
-        [ "$file" != "$1" ] || break
-    done
-    printf '%s\n' "$row"
-}
-P_FILE=$STORE/p1@example.com_org-of-p.json
-printf 'd\n%s\n\nq\n' "$(row_of "$P_FILE")" | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "prompt delete: d is offered" 'grep -aq "   d) Delete an account" "$T/out"'
-check "prompt delete, Enter: kept" \
-    'grep -aq "Delete which one (number)? " "$T/out" && grep -aqF "Delete p1@example.com? [y/N] " "$T/out" && [ -e "$P_FILE" ]'
-printf 'd\n%s\ny\nq\n' "$(row_of "$P_FILE")" | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "prompt delete, y: deleted, and back to the list" \
-    'grep -aq "Deleted p1@example.com." "$T/out" && [ ! -e "$P_FILE" ] && [ "$(grep -ac "Claude Code accounts" "$T/out")" = 2 ]'
-printf 'd\n99\nq\n' | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "prompt delete: a number not in the list" 'grep -aq "There is no account 99." "$T/out"'
-printf 'd\n%s\ny\nq\n' "$(row_of "$C_FILE")" | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "prompt delete of the account Claude Code is on: refused, the prompt goes on" \
-    'grep -aq "c@example.com is the account Claude Code is on" "$T/out" && [ -e "$C_FILE" ] \
-    && [ "$(grep -ac "Claude Code accounts" "$T/out")" = 2 ]'
-mkdir -p "$T/nobody/.claude"
-printf 'd\nq\n' | HOME=$T/nobody script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
-check "prompt delete with no account" 'grep -aq "There is no account to delete." "$T/out"'
+# The prompt's d, r and a, and how it moves the accounts, are in test-prompt.sh: the Windows port asks them its own way.
 
 # An order of your own without usage.py: the accounts it names first, the others after them in the order of their
 # files.
