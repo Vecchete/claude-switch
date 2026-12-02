@@ -106,6 +106,11 @@ take 3 times, a dialog left open for instance. Run `/remote-control` in it. When
 don't show on your phone or another computer, sign that device in to the account the machine moved to:
 the sessions are under that account now.
 
+A session that shows `Remote Control isn't connected.`, with `Disconnect this session` and `Continue`, got
+`/remote-control` before Claude Code had turned Remote Control off: it keeps it on for 10 seconds after a
+switch dropped it. Choose `Continue` or press Esc, then run `/remote-control` again. In tmux claude-switch
+does that by itself.
+
 The key is `Ctrl+X Ctrl+Q`, bound in `~/.claude/keybindings.json`. When a binding of yours takes
 `Ctrl+X` or `Ctrl+Q`, claude-switch can't bind it: it then types `/remote-control` in tmux at an empty
 prompt only. Outside tmux, `journalctl -u 'claude-switch-remote@*'` says what the service pressed and

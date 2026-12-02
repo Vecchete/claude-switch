@@ -36,12 +36,14 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
                                           skill of Claude Code, when it isn't there
-    usage.py remote restore               run /remote-control in each session that had it once it dropped Remote
-                                          Control and waits idle: press Ctrl+X Ctrl+Q at its prompt in its tmux pane,
-                                          or have the claude-switch-remote service press it outside tmux. Then press
-                                          Ctrl+X Ctrl+R the same way in every session, so it shows its last reply
-                                          again. Prints back, lost or told, a tab and the name of each session, exit
-                                          1 when another restore runs
+    usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
+                                          Remote Control there and turned it off, and the session waits idle: press
+                                          Ctrl+X Ctrl+Q at its prompt in its tmux pane, or have the
+                                          claude-switch-remote service press it outside tmux. In tmux, Escape closes
+                                          the dialog of Remote Control the key opened anyway. Then press Ctrl+X Ctrl+R
+                                          the same way in every session, so it shows its last reply again. Prints
+                                          back, lost or told, a tab and the name of each session, exit 1 when another
+                                          restore runs
     usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, one name a line, exit 1 when there are none
 """
@@ -91,6 +93,10 @@ REMOTE_WAIT = float(os.environ.get("CLAUDE_SWITCH_REMOTE_WAIT") or 900)
 REMOTE_TRIES = 3
 # How long Remote Control is back before /after-switch goes: the new connection uploads the conversation first.
 REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
+# How long after the drop the key goes: Claude Code keeps Remote Control on for 10 seconds after it dropped it, and
+# until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
+REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
+DIALOG = "Remote Control isn't connected."
 # The prompt of Claude Code, where the cursor waits when nothing is typed.
 PROMPTS = (chr(0x276F), ">")
 # The keys that run /remote-control and /after-switch in the Chat context of Claude Code, whatever is typed at the
@@ -708,9 +714,8 @@ def tmux(*arguments):
     return result.stdout if result.returncode == 0 else None
 
 
-def prompt_of(pane, pid):
-    """What PANE shows at its cursor while it runs the Claude Code of PID, out of copy mode: empty for the prompt with
-    nothing typed, draft for the prompt with text, None for anything else."""
+def cursor_of(pane, pid):
+    """Where the cursor of PANE is, x and y, while it runs the Claude Code of PID, out of copy mode. None otherwise."""
     info = tmux("display-message", "-p", "-t", pane, "#{pane_pid}\t#{cursor_x}\t#{cursor_y}\t#{pane_in_mode}")
     try:
         pane_pid, x, y, mode = info.rstrip("\n").split("\t")
@@ -719,6 +724,16 @@ def prompt_of(pane, pid):
         return None
     if mode != "0" or not descends(pid, pane_pid):
         return None
+    return x, y
+
+
+def prompt_of(pane, pid):
+    """What PANE shows at its cursor while it runs the Claude Code of PID, out of copy mode: empty for the prompt with
+    nothing typed, draft for the prompt with text, None for anything else."""
+    cursor = cursor_of(pane, pid)
+    if cursor is None:
+        return None
+    x, y = cursor
     line = tmux("capture-pane", "-p", "-t", pane, "-S", str(y), "-E", str(y))
     if line is None:
         return None
@@ -726,6 +741,13 @@ def prompt_of(pane, pid):
     if text in PROMPTS and x == len(text) + 1:
         return "empty"
     return "draft" if any(text.startswith(f"{prompt} ") for prompt in PROMPTS) else None
+
+
+def remote_dialog(pane, pid):
+    """True when PANE shows the dialog of Remote Control that says it isn't connected while it runs the Claude Code of
+    PID, out of copy mode."""
+    screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    return screen is not None and any(line.strip().endswith(DIALOG) for line in screen.splitlines())
 
 
 def pane_of(session):
@@ -970,16 +992,26 @@ def remote_control_step(entry, session, now):
         # Until it dropped Remote Control it's on the account it had: a session that keeps it needs nothing.
         if not connected:
             entry["off"] = True
+            entry["dropped"] = now
             # Outside tmux only the root service can press the key, in a session on a terminal of its own.
             return None if entry.get("pane") or through_root(session) else "lost"
         return "gone" if now - entry.get("since", now) > REMOTE_DROP * 1000 else None
     if connected:
         return "back"
     tries = entry.get("tries") or 0
+    pane = entry.get("pane")
     if entry.get("typed") and now - entry["typed"] <= REMOTE_BACK * 1000:
+        if pane and session.get("status") == "waiting" and remote_dialog(pane, entry.get("pid")):
+            # The key came while Remote Control was still on, and opened its dialog. Escape closes it, as its Continue
+            # does, once a try, and the next try waits as long again.
+            tmux("send-keys", "-t", pane, "Escape")
+            entry["typed"] = None
+            entry["dropped"] = now_ms()
         return None
     if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:
         return "lost"
+    if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
+        return None
     if session.get("status") == "idle" and press(entry, tries):
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1

@@ -127,14 +127,15 @@ def start_of(pid):
 class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     """Stands in for the claude-switch-remote service: it logs each request with when it came, the status the session
     had then and the letter of the second key. Ctrl+Q turns Remote Control on in the sessions of RECONNECTS, as the
-    key does, and Ctrl+R starts a turn in those of LISTENS, as /after-switch does. It refuses the others, as for a
-    session that isn't the foreground of its terminal."""
+    key does, opens a dialog the session waits on in those of ASKING, and Ctrl+R starts a turn in those of LISTENS, as
+    /after-switch does. It refuses the others, as for a session that isn't the foreground of its terminal."""
     daemon_threads = True
 
     def __init__(self, path, sessions):
         self.sessions = sessions
         self.requests = []
         self.reconnects = set()
+        self.asking = set()
         self.listens = set()
         super().__init__(str(path), RootRequest)
 
@@ -150,6 +151,11 @@ class RootRequest(socketserver.StreamRequestHandler):
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
+        if letter == "q" and int(pid) in self.server.asking:
+            session["status"] = "waiting"
+            record.write_text(json.dumps(session))
+            self.wfile.write(b"pressed\n")
+            return
         if int(pid) not in (self.server.reconnects if letter == "q" else self.server.listens):
             self.wfile.write(b"refused foreground\n")
             return
@@ -176,7 +182,7 @@ def remote_checks(m, sessions):
     threading.Thread(target=service.serve_forever, daemon=True).start()
     env = {**m.env, "PATH": f"{bin_folder}:{m.env['PATH']}", "FAKE_TMUX": str(fake), "CLAUDE_SWITCH_REMOTE_DROP": "3",
            "CLAUDE_SWITCH_REMOTE_BACK": "2", "CLAUDE_SWITCH_REMOTE_WAIT": "12", "CLAUDE_SWITCH_REMOTE_SETTLE": "1",
-           "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote.sock")}
+           "CLAUDE_SWITCH_REMOTE_OFF": "1", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote.sock")}
     keybindings = m.home / ".claude" / "keybindings.json"
     message = m.home / ".claude" / "skills" / "after-switch" / "SKILL.md"
     bound = {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
@@ -190,13 +196,13 @@ def remote_checks(m, sessions):
         return result.returncode, result.stdout
 
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
-             "working", "deaf", "nowhere")
+             "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
-    outside = ("terminal", "frozen", "plain", "unheard")
+    outside = ("terminal", "frozen", "plain", "unheard", "aside")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -429,6 +435,61 @@ def remote_checks(m, sessions):
               all(outcomes.get(name) == "back" for name in ("idle", "typing", "terminal"))
               and keys.get("%1") == pressed and keys.get("%3") == pressed
               and [request[4] for request in service.requests] == ["q"])
+
+        # Claude Code keeps Remote Control on for a few seconds after it dropped it, and /remote-control opens its
+        # dialog until then, which the session waits on. The key goes once it's off, counted from the drop, and in tmux
+        # a dialog the key opened anyway is closed with Escape, as its Continue does, for one more try as long after.
+        # One Escape a try at most, never into another dialog, at a prompt, or outside tmux.
+        for name in ("idle", "typing", "terminal"):
+            records[name].unlink(missing_ok=True)
+        service.requests.clear()
+        (fake / "log").unlink(missing_ok=True)
+        session("early", "%12")
+        session("late", "%13")
+        session("enrolling", "%14")
+        session("quoting", "%15", reconnects=False)
+        session("stubborn", "%16")
+        session("aside")
+        panes["%14"]["asks"] = "  Sign in to enroll this device for Remote Control."
+        # The words of the dialog in what the session showed before, at its prompt.
+        panes["%15"]["screen"] = "\n".join(["  × Remote Control isn't connected.", "", empty])
+        panes["%16"]["stubborn"] = True
+        service.asking.add(pids["aside"])
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        timings = {"CLAUDE_SWITCH_REMOTE_OFF": "7", "CLAUDE_SWITCH_REMOTE_BACK": "6", "CLAUDE_SWITCH_REMOTE_DROP": "10",
+                   "CLAUDE_SWITCH_REMOTE_WAIT": "30"}
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env={**env, **timings},
+                                 stdout=subprocess.PIPE, text=True)
+        # Long enough after the switch that a wait counted from it would end before the one counted from the drop.
+        time.sleep(4.5)
+        dropped = time.time()
+        for pane, off in (("%12", 5.2), ("%13", 16), ("%16", 3600)):
+            panes[pane]["off_at"] = dropped + off
+        (fake / "panes.json").write_text(json.dumps(panes))
+        for name in ("early", "late", "enrolling", "quoting", "stubborn", "aside"):
+            update(name, bridgeSessionId=None)
+        out, _ = later.communicate(timeout=120)
+        outcomes = dict(reversed(line.split("\t")) for line in out.splitlines())
+        keys, times, _ = sent()
+        escape = [["Escape"]]
+        check("remote restore: the key once Claude Code turned Remote Control off, where it takes the first time",
+              outcomes.get("early") == "back" and keys.get("%12") == pressed)
+        check("remote restore: the key that long after the drop, not after the switch",
+              bool(times.get("%12")) and times["%12"][0] - dropped >= 6.9)
+        check("remote restore: a dialog of Remote Control the key opened closed with Escape, then /remote-control typed",
+              outcomes.get("late") == "back" and keys.get("%13") == pressed + escape + typed)
+        check("remote restore: the next try as long after Escape as after the drop",
+              len(times.get("%13", [])) == 5 and times["%13"][3] - times["%13"][2] >= 6.9)
+        check("remote restore: no Escape into another dialog the key opened",
+              outcomes.get("enrolling") == "lost" and keys.get("%14") == pressed)
+        check("remote restore: no Escape at a prompt where the words of the dialog only show",
+              outcomes.get("quoting") == "lost" and keys.get("%15", [])[:2] == pressed
+              and ["Escape"] not in keys.get("%15", []))
+        check("remote restore: one Escape a try where the dialog stays",
+              outcomes.get("stubborn") == "lost" and keys.get("%16") == pressed + escape)
+        check("remote restore: outside tmux, the key alone where it opened a dialog",
+              outcomes.get("aside") == "lost" and [letter for letter, _ in asked("aside")] == ["q"])
     finally:
         for process in processes.values():
             process.kill()

@@ -67,7 +67,9 @@ your own bindings, and `Ctrl+X Ctrl+R` to [`/after-switch`](#the-last-reply-agai
 file again by itself, in the sessions already open too. A key runs its command at the prompt and leaves
 what you typed there as it is, and it does nothing in a dialog. After the switch, `claude-switch remote`
 runs in the background and presses `Ctrl+X Ctrl+Q` in each session that had Remote Control, once Claude
-Code dropped it there and the session waits idle:
+Code dropped it there and turned it off, and the session waits idle. Claude Code keeps Remote Control on
+for 10 seconds after it dropped it, and until then `/remote-control` opens a dialog that says
+`Remote Control isn't connected.` instead, so the key goes 15 seconds after the drop:
 
 - In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a busy
   session, a pane scrolled back in copy mode, or a pane that runs another program.
@@ -75,10 +77,11 @@ Code dropped it there and the session waits idle:
   The [claude-switch-remote service](#the-claude-switch-remote-service) does it, once you install it.
 
 When the key didn't take, a dialog was open for instance, it tries again a little later, 3 times in all.
-A notification says when Remote Control is back, and under which account. It names the sessions it
-couldn't bring back, so you can run `/remote-control` in them yourself: one where the key never took, one
-that stayed busy for 15 minutes, and one nothing can reach, a session of Desktop or of an IDE, or one
-outside tmux without the service.
+In tmux, when the key opened that dialog anyway, it closes it with Esc, as its `Continue` does, and tries
+again 15 seconds later. A notification says when Remote Control is back, and under which account. It
+names the sessions it couldn't bring back, so you can run `/remote-control` in them yourself: one where
+the key never took, one that stayed busy for 15 minutes, and one nothing can reach, a session of Desktop
+or of an IDE, or one outside tmux without the service.
 
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
 It then types `/remote-control` in tmux at an empty prompt only, and nothing reaches the sessions outside

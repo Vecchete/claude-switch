@@ -2,17 +2,39 @@
 """Stands in for tmux. It answers display-message and capture-pane for the panes of $FAKE_TMUX/panes.json, and logs
 every call in $FAKE_TMUX/log with when it came and the status the session of the pane had at that moment. An Enter,
 or the C-q of the chord bound to /remote-control, sent to a pane that reconnects sets bridgeSessionId in the record of
-its session, as /remote-control does in Claude Code. The C-r of the chord bound to /after-switch, sent to a pane that
-listens, sets statusUpdatedAt there, as the turn /after-switch starts does.
+its session, as /remote-control does in Claude Code. Before the time off_at of the pane, they open the dialog of Remote
+Control instead, as /remote-control does until Claude Code turned Remote Control off, and in a pane that asks they open
+the dialog asks holds: the session waits on it until Escape, or Enter on Continue, closes it, unless the pane is
+stubborn. The C-r of the chord bound to /after-switch, sent to a pane that listens, sets statusUpdatedAt there, as the
+turn /after-switch starts does.
 
-panes.json: {"%1": {"pane_pid": PID, "x": 2, "y": 10, "mode": "0", "line": "the cursor line", "record": "PATH",
-"reconnects": true, "listens": true}, ...}
+panes.json: {"%1": {"pane_pid": PID, "x": 2, "y": 10, "mode": "0", "line": "the cursor line", "screen": "what the pane
+shows, its cursor line when it's not there", "record": "PATH", "reconnects": true, "listens": true, "off_at": SECONDS,
+"asks": "the screen of another dialog", "stubborn": false}, ...}
 """
 import json
 import os
 import pathlib
 import sys
 import time
+
+# The dialog /remote-control opens while Remote Control is still on after Claude Code dropped it, as Claude Code 2.1.332
+# draws it, with the cursor on its last choice.
+DIALOG = "\n".join([
+    "  Remote Control",
+    "",
+    "  × Remote Control isn't connected.",
+    "  signed-in claude.ai account or organization changed on this machine — run /remote-control to start a"
+    " session for the current account, or /login to switch back, then /remote-control",
+    "",
+    "  To try again, choose Continue, wait about 10 seconds for Remote Control to turn off, then run /remote-control.",
+    "",
+    "    Disconnect this session   Can archive it now and stop a later --resume reconnecting it",
+    "  ❯ Continue",
+    "",
+    "  ↑/↓ to navigate · Enter to select · Esc to close",
+])
+CHOICE = "  ❯ Continue"
 
 state = pathlib.Path(os.environ["FAKE_TMUX"])
 panes = json.loads((state / "panes.json").read_text()) if (state / "panes.json").exists() else {}
@@ -33,13 +55,31 @@ if arguments[0] == "display-message":
         text = text.replace("#{" + name + "}", str(value))
     print(text)
 elif arguments[0] == "capture-pane":
-    print(pane["line"])
-elif arguments[0] == "send-keys" and arguments[-1] in ("Enter", "C-q") and pane.get("reconnects") \
-        and record is not None:
+    # With -S and -E, the cursor line alone.
+    print(pane["line"] if "-S" in arguments else pane.get("screen", pane["line"]))
+elif arguments[0] == "send-keys" and record is not None:
+    key = arguments[-1]
     session = json.loads(record.read_text())
-    session["bridgeSessionId"] = "session_new"
-    record.write_text(json.dumps(session))
-elif arguments[0] == "send-keys" and arguments[-1] == "C-r" and pane.get("listens", True) and record is not None:
-    session = json.loads(record.read_text())
-    session["statusUpdatedAt"] = int(time.time() * 1000)
-    record.write_text(json.dumps(session))
+    before = (json.dumps(session), json.dumps(pane))
+    if "closed" in pane:
+        # The dialog takes the keys.
+        if key in ("Escape", "Enter") and not pane.get("stubborn"):
+            for name, value in pane.pop("closed").items():
+                if value is None:
+                    pane.pop(name, None)
+                else:
+                    pane[name] = value
+            session["status"] = "idle"
+            session.pop("waitingFor", None)
+    elif key in ("Enter", "C-q") and (pane.get("asks") or time.time() < pane.get("off_at", 0)):
+        pane["closed"] = {name: pane.get(name) for name in ("line", "x", "screen")}
+        pane.update(line=CHOICE, x=2, screen=pane.get("asks") or DIALOG)
+        session["status"] = "waiting"
+        session["waitingFor"] = "dialog open"
+    elif key in ("Enter", "C-q") and pane.get("reconnects"):
+        session["bridgeSessionId"] = "session_new"
+    elif key == "C-r" and pane.get("listens", True):
+        session["statusUpdatedAt"] = int(time.time() * 1000)
+    if (json.dumps(session), json.dumps(pane)) != before:
+        record.write_text(json.dumps(session))
+        (state / "panes.json").write_text(json.dumps(panes))

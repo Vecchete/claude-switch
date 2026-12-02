@@ -141,6 +141,12 @@ real services and apps:
   7.0 with `dev.tty.legacy_tiocsti` at 0, the two keys do the same. The claude-switch-remote service,
   installed under systemd 255 on Ubuntu 24.04 with its sandbox, brought Remote Control back that way in a
   session that ran outside tmux for Claude Code, and refused a shell and PID 1.
+- Claude Code 2.1.332: after a switch to another claude.ai account, a session keeps Remote Control on with
+  its error for 10 seconds after it dropped it, while its record in `~/.claude/sessions` already has no
+  `bridgeSessionId`. In those seconds `/remote-control`, by its key too, opens the dialog `Remote Control
+  isn't connected.` instead, and the session waits on it, with `status` at `waiting` and `waitingFor` at
+  `dialog open` in its record. Esc closes it as its `Continue` does. The key then turned Remote Control on,
+  in a session whose dialog had stayed open for 26 minutes. 2.1.334 keeps the 10 seconds and the dialog.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+r` bound to `command:<name>` runs a skill of
   `~/.claude/skills` with `disable-model-invocation: true`, written after the session started, as a prompt
   typed at the prompt, and leaves the text at the prompt as it was. The record of the session in
