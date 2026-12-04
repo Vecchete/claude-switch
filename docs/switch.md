@@ -67,9 +67,11 @@ your own bindings, and `Ctrl+X Ctrl+R` to [`/after-switch`](#the-last-reply-agai
 file again by itself, in the sessions already open too. A key runs its command at the prompt and leaves
 what you typed there as it is, and it does nothing in a dialog. After the switch, `claude-switch remote`
 runs in the background and presses `Ctrl+X Ctrl+Q` in each session that had Remote Control, once Claude
-Code dropped it there and turned it off, and the session waits idle. Claude Code keeps Remote Control on
-for 10 seconds after it dropped it, and until then `/remote-control` opens a dialog that says
-`Remote Control isn't connected.` instead, so the key goes 15 seconds after the drop:
+Code dropped it there and turned it off, and the session waits at its prompt: idle, or with a command of
+its own running in the background, a Monitor or a background Bash, which its record in
+`~/.claude/sessions` shows as `shell`. Claude Code keeps Remote Control on for 10 seconds after it dropped
+it, and until then `/remote-control` opens a dialog that says `Remote Control isn't connected.` instead,
+so the key goes 15 seconds after the drop:
 
 - In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a busy
   session, a pane scrolled back in copy mode, or a pane that runs another program.

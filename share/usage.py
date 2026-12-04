@@ -37,7 +37,8 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
                                           skill of Claude Code, when it isn't there
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
-                                          Remote Control there and turned it off, and the session waits idle: press
+                                          Remote Control there and turned it off, and the session waits at its
+                                          prompt, idle or with a command of its own running in the background: press
                                           Ctrl+X Ctrl+Q at its prompt in its tmux pane, or have the
                                           claude-switch-remote service press it outside tmux. In tmux, Escape closes
                                           the dialog of Remote Control the key opened anyway. Then press Ctrl+X Ctrl+R
@@ -85,7 +86,7 @@ HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
 # In seconds: how long a session has to drop Remote Control after the switch, which Claude Code does within seconds,
-# how long it has to be back once /remote-control was run, and how long a session is waited for to be idle. It's
+# how long it has to be back once /remote-control was run, and how long a session is waited for at its prompt. It's
 # run 3 times at most: a dialog can be open when the key is pressed outside tmux, where nothing shows it.
 REMOTE_DROP = float(os.environ.get("CLAUDE_SWITCH_REMOTE_DROP") or 60)
 REMOTE_BACK = float(os.environ.get("CLAUDE_SWITCH_REMOTE_BACK") or 30)
@@ -97,6 +98,9 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
 DIALOG = "Remote Control isn't connected."
+# The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
+# it started in the background runs, a Monitor or a background Bash.
+AT_PROMPT = ("idle", "shell")
 # The prompt of Claude Code, where the cursor waits when nothing is typed.
 PROMPTS = (chr(0x276F), ">")
 # The keys that run /remote-control and /after-switch in the Chat context of Claude Code, whatever is typed at the
@@ -1012,23 +1016,24 @@ def remote_control_step(entry, session, now):
         return "lost"
     if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
         return None
-    if session.get("status") == "idle" and press(entry, tries):
+    if session.get("status") in AT_PROMPT and press(entry, tries):
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1
     return None
 
 
 def tell_step(entry, session, now):
-    """Runs /after-switch in the session of ENTRY once it waits idle, a few seconds after Remote Control came back, or
-    after the switch where it wasn't on. Nothing goes to a session used meanwhile: what it does shows as it happens.
-    Returns back for a session that had Remote Control, told or gone for another, once it's done with, None while it
-    waits."""
+    """Runs /after-switch in the session of ENTRY once it waits at its prompt, a few seconds after Remote Control came
+    back, or after the switch where it wasn't on. Nothing goes to a session used meanwhile: what it does shows as it
+    happens. Returns back for a session that had Remote Control, told or gone for another, once it's done with, None
+    while it waits."""
     done = "back" if entry.get("back") is not None else "gone"
     told = entry.get("told")
-    if told is not None and ((session.get("statusUpdatedAt") or 0) >= told or session.get("status") != "idle"):
+    if told is not None and ((session.get("statusUpdatedAt") or 0) >= told
+                             or session.get("status") not in AT_PROMPT):
         # It took: the session started a turn since.
         return "back" if done == "back" else "told"
-    if told is None and session.get("status") != "idle":
+    if told is None and session.get("status") not in AT_PROMPT:
         return done
     if key_bindings()[TELL] != "bound" or not MESSAGE.exists():
         return done

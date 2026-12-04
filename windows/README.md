@@ -17,6 +17,9 @@ checks of those in the switch, auto and usage suites until it follows. After a s
 Ctrl+Q a second after a session dropped Remote Control, while Claude Code keeps it on for 10 seconds after
 the drop, so the key opens the dialog `Remote Control isn't connected.` instead, and the session waits on
 it. Linux presses it 15 seconds after the drop, and closes that dialog with Esc in tmux when it opens anyway.
+The port also presses only in a session whose record says `idle`, while Claude Code records `shell` for a
+session at its prompt with a command of its own running in the background, a Monitor for one: Linux presses
+there too.
 
 A switch moves the same things as on Linux: the login of Claude Code, the claude.ai session in Chrome,
 the sign-in of Claude Desktop, and with the last two the Remote Control registration of each account. A

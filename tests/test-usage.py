@@ -196,13 +196,13 @@ def remote_checks(m, sessions):
         return result.returncode, result.stdout
 
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
-             "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn")
+             "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
-    outside = ("terminal", "frozen", "plain", "unheard", "aside")
+    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -295,8 +295,13 @@ def remote_checks(m, sessions):
         session("plain", bridge=None)
         session("unheard", bridge=None)
         session("nowhere", bridge=None)
-        service.reconnects.add(pids["terminal"])
-        service.listens.update((pids["terminal"], pids["plain"]))
+        # At their prompt while a command of their own runs in the background, a Monitor say: Claude Code records
+        # shell then, not idle.
+        session("monitoring", "%17", status="shell")
+        session("unmoved", "%18", status="shell", listens=False)
+        session("watching", status="shell")
+        service.reconnects.update((pids["terminal"], pids["watching"]))
+        service.listens.update((pids["terminal"], pids["plain"], pids["watching"]))
         (fake / "panes.json").write_text(json.dumps(panes))
         rc, _ = run("save")
         state = json.loads((m.store / ".remote.json").read_text())
@@ -318,9 +323,10 @@ def remote_checks(m, sessions):
               rc == 0 and sorted(out.split()) == ["elsewhere", "other"])
         rc, out = run("held", CLAUDE_SWITCH_REMOTE_SOCKET=str(m.home.parent / "none.sock"))
         check("remote held: outside tmux without the root service", rc == 0
-              and sorted(out.split()) == ["elsewhere", "frozen", "other", "terminal"])
+              and sorted(out.split()) == ["elsewhere", "frozen", "other", "terminal", "watching"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
-        for name in ("idle", "busy", "typing", "elsewhere", "scrolled", "other", "stuck", "terminal", "frozen", "deaf"):
+        for name in ("idle", "busy", "typing", "elsewhere", "scrolled", "other", "stuck", "terminal", "frozen", "deaf",
+                     "monitoring", "unmoved", "watching"):
             update(name, bridgeSessionId=None)
         # Another switch before they're back: the sessions that wait stay as they were, a session with Remote Control
         # on starts again.
@@ -333,6 +339,8 @@ def remote_checks(m, sessions):
         check("remote restore: one at a time", rc == 1)
         check("remote restore: back where the key was pressed and took",
               all(outcomes.get(name) == "back" for name in ("idle", "busy", "typing", "terminal", "deaf")))
+        check("remote restore: back where the session waits at its prompt while a command of its own runs",
+              all(outcomes.get(name) == "back" for name in ("monitoring", "unmoved", "watching")))
         check("remote restore: lost where nothing can press it, or it didn't take",
               all(outcomes.get(name) == "lost" for name in ("elsewhere", "scrolled", "other", "stuck", "frozen")))
         check("remote restore: told where /after-switch took in a session without Remote Control",
@@ -343,6 +351,10 @@ def remote_checks(m, sessions):
         keys, times, statuses = sent()
         check("remote restore: Ctrl+X Ctrl+Q at the prompt of each pane, with text typed or not, then Ctrl+X Ctrl+R",
               all(keys.get(pane) == pressed + told for pane in ("%1", "%2", "%3")))
+        check("remote restore: both keys where a command of the session runs in the background",
+              keys.get("%17") == pressed + told)
+        check("remote restore: /after-switch again where it didn't take there, 3 times in all",
+              keys.get("%18") == pressed + told * 3)
         check("remote restore: /remote-control typed at the empty prompt when the key didn't take, 3 tries in all",
               keys.get("%9") == pressed + typed * 2)
         check("remote restore: nothing in a pane scrolled back or that runs another program",
@@ -353,7 +365,8 @@ def remote_checks(m, sessions):
               keys.get("%11") == pressed + told * 3)
         check("remote restore: the next /after-switch once the last had time to take",
               again(times.get("%11", [])[3::2], 1.9))
-        check("remote restore: only in an idle session", statuses and all(status == "idle" for status in statuses))
+        check("remote restore: only in a session at its prompt",
+              statuses and all(status in ("idle", "shell") for status in statuses))
         start = start_of(pids["terminal"])
         check("remote restore: outside tmux the root service presses both keys, for the session that started then",
               [(request[1], request[4]) for request in service.requests if request[0] == pids["terminal"]]
@@ -368,8 +381,10 @@ def remote_checks(m, sessions):
         check("remote restore: /after-switch 3 times outside tmux where the service refused it",
               [letter for letter, _ in asked("unheard")] == ["r"] * 3
               and again([moment for _, moment in asked("unheard")], 1.9))
-        check("remote restore: the root service only for an idle session",
-              all(request[2] == "idle" for request in service.requests))
+        check("remote restore: outside tmux both keys where a command of the session runs in the background",
+              [letter for letter, _ in asked("watching")] == ["q", "r"])
+        check("remote restore: the root service only for a session at its prompt",
+              all(request[2] in ("idle", "shell") for request in service.requests))
         check("remote restore: nothing left", not (m.store / ".remote.json").exists())
         rc, out = run("held")
         check("remote held: none once those sessions have it off", rc == 1 and out == "")

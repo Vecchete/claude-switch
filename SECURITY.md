@@ -38,7 +38,7 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   a Claude Code turn ends on an API error. What the hook prints goes to Claude, so it prints one sentence
   that names accounts and never a token, and says the rest in `~/.claude-accounts/.auto.log`.
 - After a switch to another claude.ai account, it brings Remote Control back in each session that had it,
-  while the session waits idle, 3 times at most. It presses `Ctrl+X Ctrl+Q`, which it binds to
+  while the session waits at its prompt, 3 times at most. It presses `Ctrl+X Ctrl+Q`, which it binds to
   `/remote-control` in `~/.claude/keybindings.json`, or types `/remote-control` at an empty prompt when
   that key can't be bound, and nothing else. Then it presses `Ctrl+X Ctrl+R` the same way in every
   running session, once and 3 times at most, never in one that started a turn meanwhile. That key
