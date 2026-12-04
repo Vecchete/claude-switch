@@ -13,7 +13,8 @@ why. It presses those two keys and nothing else, and only when
 - its controlling terminal is a pseudo-terminal of that user, where it is the foreground,
 - the terminal is in raw mode, as Claude Code keeps it while it reads keys,
 - every process on that terminal runs as that user, so no program of another user, a root shell the session runs
-  under for one, ever reads a key it presses,
+  under for one, ever reads a key it presses. A container's terminal of the same number, in a devpts of its own, is
+  another terminal, of another session,
 - it didn't press the same keys in that session in the last 20 seconds.
 """
 import fcntl
@@ -55,9 +56,9 @@ def read(folder, name):
 
 
 def process(pid, terminal=None):
-    """What /proc says of PID: its name, process group, controlling terminal, the foreground group there, its start
-    and its user ids, all of one process even when its pid is taken again meanwhile. With TERMINAL, only its terminal
-    when that is another. None when it's gone."""
+    """What /proc says of PID: its name, process group, session, controlling terminal, the foreground group there, its
+    start and its user ids, all of one process even when its pid is taken again meanwhile. With TERMINAL, only its
+    terminal when that is another. None when it's gone."""
     try:
         folder = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError:
@@ -65,8 +66,8 @@ def process(pid, terminal=None):
     try:
         text = read(folder, "stat")
         fields = text[text.rfind(")") + 2:].split()
-        found = {"name": text[text.find("(") + 1:text.rfind(")")], "pgrp": int(fields[2]), "tty": int(fields[4]),
-                 "tpgid": int(fields[5]), "start": fields[19]}
+        found = {"name": text[text.find("(") + 1:text.rfind(")")], "pgrp": int(fields[2]), "session": int(fields[3]),
+                 "tty": int(fields[4]), "tpgid": int(fields[5]), "start": fields[19]}
         if terminal is not None and found["tty"] != terminal:
             return found
         uids = next(line.split()[1:5] for line in read(folder, "status").splitlines() if line.startswith("Uid:"))
@@ -78,13 +79,15 @@ def process(pid, terminal=None):
         os.close(folder)
 
 
-def users_on(terminal):
-    """The user ids of every process whose controlling terminal is TERMINAL."""
+def users_on(terminal, session):
+    """The user ids of every process whose controlling terminal is TERMINAL, the terminal of SESSION. A terminal is the
+    controlling terminal of one session at a time, so a process of another session with a terminal of that number is
+    on another terminal: one of a container, whose pseudo-terminals are numbered from 0 too."""
     users = set()
     for entry in os.listdir("/proc"):
         if entry.isdigit():
             found = process(entry, terminal)
-            if found is not None and found["tty"] == terminal:
+            if found is not None and found["tty"] == terminal and found["session"] == session:
                 users |= found["uids"]
     return users
 
@@ -121,21 +124,22 @@ def terminal_of(uid, pid, start):
             raise Refused("terminal")
         if termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO):
             raise Refused("mode")
-        if users_on(found["tty"]) != {uid}:
+        if users_on(found["tty"], found["session"]) != {uid}:
             raise Refused("others")
     except BaseException:
         os.close(fd)
         raise
-    return fd, found["tty"]
+    return fd, found["tty"], found["session"]
 
 
-def press(fd, terminal, uid, pid, start, second):
-    """Presses Ctrl+X then SECOND in the session, on the terminal terminal_of opened. Raises Refused."""
+def press(fd, terminal, session, uid, pid, start, second):
+    """Presses Ctrl+X then SECOND in the session, on the terminal terminal_of opened, the terminal of SESSION. Raises
+    Refused."""
     try:
         for index, key in enumerate((FIRST, second)):
             if index:
                 time.sleep(GAP)
-                if users_on(terminal) != {uid}:
+                if users_on(terminal, session) != {uid}:
                     raise Refused("others")
             if not same(pid, start, terminal):
                 raise Refused("foreground")
@@ -167,10 +171,10 @@ def answer(uid, request):
         try:
             if os.path.exists(mark) and time.time() - os.stat(mark).st_mtime < AGAIN:
                 raise Refused("again")
-            fd, terminal = terminal_of(uid, pid, start)
+            fd, terminal, session = terminal_of(uid, pid, start)
             # From here on it counts as pressed, whatever the kernel says.
             try:
-                press(fd, terminal, uid, pid, start, SECOND[letter])
+                press(fd, terminal, session, uid, pid, start, SECOND[letter])
             finally:
                 open(mark, "w").close()
         except Refused as refusal:

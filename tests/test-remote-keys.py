@@ -22,6 +22,8 @@ CAPABLE = ROOT and int(next(line.split()[1] for line in open("/proc/self/status"
 # As root, the sessions and the one who asks run as a user of their own.
 USER = 4242 if ROOT else os.getuid()
 OTHER = 4243
+# The first major of Unix98 pseudo-terminals, /dev/pts/N.
+PTS_FIRST = 136
 failures = []
 passes = 0
 
@@ -48,6 +50,37 @@ with open(sys.argv[1], "ab", buffering=0) as log:
         if not data:
             break
         log.write(f"{data.hex()} {time.monotonic()}\\n".encode())
+'''
+# A process of the user ARGV[2] whose controlling terminal has the number ARGV[1], in a devpts of its own mounted at
+# /dev/pts, as a container has. It writes its pid to ARGV[3] once it's there.
+FOREIGN = '''
+import fcntl, os, sys, termios, time
+index, user, ready = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+masters = []
+while True:
+    master, slave = os.openpty()
+    masters.append(master)
+    number = int(os.ttyname(slave).rpartition("/")[2])
+    if number == index:
+        break
+    os.close(slave)
+    if number > index:
+        sys.exit(4)
+# Opened before the process drops to the user, who can't write next to the tests.
+done = os.open(ready, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+child = os.fork()
+if child == 0:
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    os.setgroups([])
+    os.setgid(user)
+    os.setuid(user)
+    os.write(done, str(os.getpid()).encode())
+    os.close(done)
+    time.sleep(300)
+    os._exit(0)
+os.close(slave)
+os.waitpid(child, 0)
 '''
 CLIENT = '''
 import socket, sys
@@ -136,6 +169,27 @@ class Bench:
         self.masters.append(master)
         self.processes.append(pid)
         return (*self.wait_ready(log), log)
+
+    def foreign(self, terminal):
+        """Starts a process of OTHER on a pseudo-terminal numbered as TERMINAL, a device number, in a devpts of its own,
+        as a container has. False where the kernel lets no devpts be mounted here."""
+        script = self.root / "foreign.py"
+        script.write_text(FOREIGN)
+        ready = self.root / f"foreign-{len(self.processes)}"
+        index = (os.major(terminal) - PTS_FIRST) * 256 + os.minor(terminal)
+        process = subprocess.Popen(["unshare", "--mount", "--propagation", "private", "sh", "-c",
+                                    'mount -t devpts -o newinstance,ptmxmode=0666 devpts /dev/pts && exec "$@"', "sh",
+                                    sys.executable, "-I", str(script), str(index), str(OTHER), str(ready)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.processes.append(process.pid)
+        for _ in range(100):
+            if ready.exists() and ready.read_text():
+                self.processes.append(int(ready.read_text()))
+                return True
+            if process.poll() is not None:
+                return False
+            time.sleep(0.05)
+        return False
 
     def detached(self):
         """A stand-in with no terminal."""
@@ -288,6 +342,21 @@ def run(bench):
           answer == "refused others")
     time.sleep(0.5)
     check("nothing reaches the terminal of a root process", keys(log) == [])
+
+    pid, start, log = bench.session()
+    terminal = int(pathlib.Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[4])
+    if not bench.foreign(terminal):
+        print("Skipped where no devpts of its own can be mounted: a terminal of the same number in a container, which "
+              "docker run --security-opt apparmor=unconfined allows.")
+        return
+    answer, _ = bench.ask(f"{pid} {start}\n")
+    check("another user's process on a terminal of the same number in a container, another terminal: pressed",
+          answer == "pressed")
+    for _ in range(40):
+        if len(keys(log)) >= 2:
+            break
+        time.sleep(0.05)
+    check("the keys reach the session past a container's terminal of the same number", keys(log) == ["18", "11"])
 
 
 if __name__ == "__main__":

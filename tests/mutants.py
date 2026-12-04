@@ -721,7 +721,12 @@ MUTANTS = [
     ("keys-in-line-mode", "remote-keys", "remote-keys",
      '        if termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO):\n            raise Refused("mode")\n', ""),
     ("keys-past-other-users", "remote-keys", "remote-keys",
-     '        if users_on(found["tty"]) != {uid}:\n            raise Refused("others")\n', ""),
+     '        if users_on(found["tty"], found["session"]) != {uid}:\n            raise Refused("others")\n', ""),
+    # A container's terminal of the same number, in a devpts of its own, kept the keys from a session outside tmux after
+    # the switch of 2026-12-04. Killed only where a devpts can be mounted, see docs/testing.md.
+    ("keys-refused-for-a-container-terminal", "remote-keys", "remote-keys",
+     '            if found is not None and found["tty"] == terminal and found["session"] == session:\n',
+     '            if found is not None and found["tty"] == terminal:\n'),
     ("keys-again-at-once", "remote-keys", "remote-keys",
      "            if os.path.exists(mark) and time.time() - os.stat(mark).st_mtime < AGAIN:\n"
      '                raise Refused("again")\n', ""),

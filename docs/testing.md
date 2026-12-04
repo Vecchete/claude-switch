@@ -64,9 +64,14 @@ the kernel refuses. As root with `CAP_SYS_ADMIN` the keys reach the stand-in ses
 need a second user run too:
 
 ```bash
-docker run --rm --network none --user root --cap-add SYS_ADMIN -v "$PWD:/work:ro" claude-switch-tests \
+docker run --rm --network none --user root --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
+    -v "$PWD:/work:ro" claude-switch-tests \
     python3 -I /work/tests/test-remote-keys.py /work/share/remote-keys.py
 ```
+
+`--security-opt apparmor=unconfined` lets the suite mount a devpts of its own, as a container has, for the
+check that a process on a terminal of the same number there doesn't hold the keys back. Without it that
+check is skipped, and so is the mutant it kills.
 
 ## Mutants
 
@@ -84,7 +89,8 @@ tests/mutants.py key-twin-kept # one mutant, by name
 Run them one at a time. The suite of the Chrome host depends on timing, and a run under load that fails
 for that reason counts a mutant as killed when it is not. `-j` runs several at once, which is fine for
 the mutants of `switch`. The mutants of `remote-keys` are all killed only as root with `CAP_SYS_ADMIN`, in
-the container above with `bash -c 'cd /work && python3 -I tests/mutants.py remote-keys'`.
+the container above, with `--security-opt apparmor=unconfined`, and
+`bash -c 'cd /work && python3 -I tests/mutants.py remote-keys'`.
 
 A new guard comes with its mutant, and with the test that kills it.
 

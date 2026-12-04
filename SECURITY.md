@@ -52,7 +52,8 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
     the request says, so a pid used again is never taken for it,
   - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode,
   - every process on that terminal runs as that user, so no program of another user, a root shell the
-    session runs under for one, ever reads the keys,
+    session runs under for one, ever reads the keys. A process on a terminal of the same number in a
+    container, which has pseudo-terminals of its own, is on another terminal, of another session,
   - it didn't press the same keys in that session in the last 20 seconds.
 
   systemd runs it with no capability but `CAP_SYS_ADMIN` and `CAP_DAC_OVERRIDE`, no network, no home
