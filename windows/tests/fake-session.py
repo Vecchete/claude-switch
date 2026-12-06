@@ -3,12 +3,13 @@
 (CREATE_NO_WINDOW), it shows the prompt of Claude Code there with the cursor after it and TEXT typed at it, writes the
 record Claude Code keeps in SESSIONS, and logs in LOG each key it reads, with the status its record has at that moment
 and when it came. Enter after /remote-control, or Ctrl+X then Ctrl+Q within 3 seconds, sets bridgeSessionId in its
-record, as /remote-control and the key claude-switch binds to it do in Claude Code, unless --stuck. The key leaves TEXT
+record, as /remote-control and the key claude-switch binds to it do in Claude Code, unless --stuck. Ctrl+X then Ctrl+R
+within 3 seconds sets statusUpdatedAt there, as the turn /after-switch starts does, unless --deaf. The keys leave TEXT
 as it is. With --no-console it is started with no console at all (DETACHED_PROCESS): it only writes its record and
 waits, a session of a terminal whose console nothing can read. Windows only.
 
 Usage: fake-session.py SESSIONS NAME LOG [--status STATUS] [--typed TEXT] [--entrypoint NAME] [--no-bridge] [--stuck]
-                       [--no-console]
+                       [--deaf] [--no-console]
 """
 import argparse
 import ctypes
@@ -78,6 +79,7 @@ def main():
     parser.add_argument("--entrypoint", default="cli")
     parser.add_argument("--no-bridge", action="store_true")
     parser.add_argument("--stuck", action="store_true")
+    parser.add_argument("--deaf", action="store_true")
     parser.add_argument("--no-console", action="store_true")
     arguments = parser.parse_args()
     record = pathlib.Path(arguments.sessions) / f"{os.getpid()}.json"
@@ -100,10 +102,12 @@ def main():
             if key == "\x18":
                 chord = time.monotonic()
                 continue
-            if key == "\x11" and chord is not None and time.monotonic() - chord <= 3:
+            if key in ("\x11", "\x12") and chord is not None and time.monotonic() - chord <= 3:
                 chord = None
-                if not arguments.stuck:
+                if key == "\x11" and not arguments.stuck:
                     put(record, dict(read(record), bridgeSessionId="session_new"))
+                elif key == "\x12" and not arguments.deaf:
+                    put(record, dict(read(record), statusUpdatedAt=int(time.time() * 1000)))
                 continue
             chord = None
             if key != "\r":

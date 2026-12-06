@@ -5,7 +5,7 @@ few things were never run there for real yet, see [Status](#status) and
 [Not verified yet](#not-verified-yet).
 
 The port follows `bin/claude-switch`, `share/chrome-host.py`, `share/desktop.py` and `share/usage.py` as of
-commit 4aa0fd5, [gateway keys](../docs/gateway-keys.md) and [automatic switching](../docs/auto.md) included. When the Linux version changes, the port changes with it:
+commit e68430b, [gateway keys](../docs/gateway-keys.md) and [automatic switching](../docs/auto.md) included. When the Linux version changes, the port changes with it:
 `windows/tests/run.sh` says on Linux whether it still behaves the same, and `windows\tests\run.ps1` checks
 on Windows what only Windows does.
 
@@ -26,9 +26,10 @@ the sign-in of Claude Desktop, and with the last two the Remote Control registra
 gateway key goes in and out of the `env` of `%USERPROFILE%\.claude\settings.json`, as on Linux. After a
 switch to another claude.ai account, the sessions that lost Remote Control get it back: Ctrl+X Ctrl+Q,
 which claude-switch binds to `/remote-control`, is pressed in their console, where Linux presses it in
-their tmux pane or through a service of root. On Windows a switch also brings along a Remote Control
-server started with `claude remote-control`, and the settings Claude Desktop keeps per account, which go
-over to the next account.
+their tmux pane or through a service of root. Then Ctrl+X Ctrl+R, bound to `/after-switch`, asks each
+running session for its last reply again, which the Claude app may miss. On Windows a switch also brings
+along a Remote Control server started with `claude remote-control`, and the settings Claude Desktop keeps
+per account, which go over to the next account.
 
 ## Status
 
@@ -39,7 +40,7 @@ over to the next account.
 | Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, the LEFT column, the watch and the hook pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. Never quit or switched for real |
-| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt included: it passes with stand-in sessions in consoles of their own, and Claude Code 2.1.302 took an Enter written the same way in its own console. The key itself wasn't pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
+| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt included, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, and Claude Code 2.1.302 took an Enter written the same way in its own console. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Ran from Task Scheduler with result 0, and wrote its log |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
 | Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9 |
@@ -84,8 +85,9 @@ The places of the Linux version, under the user profile:
 | `~/.local/share/claude-switch/` | `%USERPROFILE%\.local\share\claude-switch\` | `claude-switch.py`, the helpers (`usage.py` among them), `notify.ps1`, `completion.ps1`, the extension and the host manifest |
 | `~/.claude/.credentials.json`, `~/.claude.json` | `%USERPROFILE%\.claude\.credentials.json`, `%USERPROFILE%\.claude.json` | The login and the account a switch moves |
 | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` | Where the entries of a gateway key go, in its `env` |
-| `~/.claude/keybindings.json` | `%USERPROFILE%\.claude\keybindings.json` | Where Ctrl+X Ctrl+Q is bound to `/remote-control`, beside the keys of the user |
-| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, the gateway keys (`key_<name>.json`), the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.usage\`, `.hold`, `.switched`, `.woken\` and `.auto.log`, and `.remote.json`, the sessions a switch took Remote Control from |
+| `~/.claude/keybindings.json` | `%USERPROFILE%\.claude\keybindings.json` | Where Ctrl+X Ctrl+Q is bound to `/remote-control` and Ctrl+X Ctrl+R to `/after-switch`, beside the keys of the user |
+| `~/.claude/skills/after-switch/SKILL.md` | `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` | `/after-switch`, what each running session is asked after a switch, written when it isn't there |
+| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, the gateway keys (`key_<name>.json`), the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.usage\`, `.hold`, `.switched`, `.woken\` and `.auto.log`, and `.remote.json`, the running sessions of the last switch |
 | | `%USERPROFILE%\.claude-accounts\.desktop\<accountUuid>.web\` | The storage of Desktop's window as each account left it, from which what the account lost comes back |
 | The systemd timer `claude-switch-refresh` | The scheduled task `claude-switch-refresh` | 2 and 15 minutes after logon, then every 4 hours |
 | The systemd timer `claude-switch-watch` | The scheduled task `claude-switch-watch` | Every 5 minutes, turned on only while automatic switching is |
@@ -96,8 +98,8 @@ The places of the Linux version, under the user profile:
 | `flock` on `.lock` | A byte range lock on the same file | One switch, sign-in or refresh at a time |
 | The socket `.chrome.sock` | The pipe `\\.\pipe\claude-switch-chrome-USERNAME` | claude-switch to the Chrome host |
 | `notify-send` | A toast through Windows PowerShell 5.1 | Notifications |
-| The tmux pane of a session | The console of the session | Where Ctrl+X Ctrl+Q is pressed after a switch |
-| The service `claude-switch-remote`, run as root | None | What presses the key in a session outside tmux. A console takes key presses from any process of the same user |
+| The tmux pane of a session | The console of the session | Where Ctrl+X Ctrl+Q and Ctrl+X Ctrl+R are pressed after a switch |
+| The service `claude-switch-remote`, run as root | None | What presses the keys in a session outside tmux. A console takes key presses from any process of the same user |
 | `systemd-run --user --scope` | A process with no console, out of the job of the task or the hook | Where `claude-switch remote` runs after a switch |
 
 ## Why Python
@@ -159,7 +161,14 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   up around each letter of the key, as a keyboard sends them. A console only shows the program that owns
   it and has no copy mode for keys to go to, so those two checks of Linux have nothing to check there.
 - `keybindings.json` is read and written as UTF-8 with LF line ends. Windows can't replace a file marked
-  read-only, so one marked that way stays as it is, and `/remote-control` is typed at an empty prompt.
+  read-only, so one marked that way stays as it is, `/remote-control` is typed at an empty prompt, and
+  `/after-switch` goes nowhere.
+- `/after-switch` goes the same way, a few seconds after Remote Control is back, or right after the switch
+  in a session that didn't have it: Ctrl+X Ctrl+R in the console of each running session of a terminal,
+  text typed or not. `remote save` writes the skill in `%USERPROFILE%\.claude\skills\after-switch\SKILL.md`
+  when it isn't there, as UTF-8 with LF line ends, and binds its key beside the other one. Whether the key
+  took, or the session was used meanwhile, shows in `status` and `statusUpdatedAt` of the record of the
+  session. A session of Desktop never gets it.
 - A session of Claude Desktop has no console to press a key in. When it loses Remote Control, the
   notification names it, as Linux names a session outside tmux it can't reach. So while such a session has
   Remote Control on, automatic switching doesn't go to a better claude.ai account as long as the account in
@@ -268,7 +277,7 @@ On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-
 |---|---|---|
 | `windows/tests/test-switch.py` | `claude-switch.py` | 56 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 162 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 142 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 161 passed |
 | `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 88 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
 | `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 48 passed |
@@ -341,7 +350,9 @@ These were read on the test machine, without changing anything:
   `>`. claude-switch takes `>` for the prompt as well as `❯`.
 - Each session Claude Code runs writes a record in `~/.claude/sessions`, named after its process id, with
   its `entrypoint` (`cli` in a terminal, `claude-desktop` for a Code session of Desktop), its `status`
-  (`busy` or `idle`) and, while Remote Control is on, its `bridgeSessionId`.
+  (`busy` or `idle`) and, while Remote Control is on, its `bridgeSessionId`. The records of Claude Code
+  2.1.330, which Desktop runs, also have `statusUpdatedAt`, when the status last changed. The CLI there,
+  2.1.302, wasn't checked for it.
 
 ## Not verified yet
 
@@ -365,8 +376,9 @@ What a tester on Windows can still check:
    loaded: once the sign-in is done, claude.ai in Chrome should be on the active account again.
 9. With Claude Code sessions in Windows Terminal that have Remote Control on, one with text typed at its
    prompt, switch to another claude.ai account: once each waits idle, Ctrl+X Ctrl+Q should run
-   `/remote-control` there and leave the text as it was, and a notification should say Remote Control is
-   back under the new account.
+   `/remote-control` there and leave the text as it was, then Ctrl+X Ctrl+R should run `/after-switch`,
+   and each session should send its last reply again. A notification should say Remote Control is back
+   under the new account.
 10. With automatic switching on and a Code session of Desktop that has Remote Control on, let a better
     account have room: the machine should stay, say so once a day, and say what it waits for in
     `claude-switch auto`. It should move on once that session ends or the account in use runs out.
@@ -405,3 +417,6 @@ What a tester on Windows can still check:
 - Claude Code reads `~/.claude/keybindings.json` again when it changes, runs `/<name>` for
   `command:<name>`, waits 3 seconds for the next key of a chord, and at the prompt types a key only when no
   binding takes it: https://code.claude.com/docs/en/keybindings
+- A skill in `~/.claude/skills/<name>/SKILL.md` is the command `/<name>`, `disable-model-invocation: true`
+  keeps Claude from running it on its own, and a skill added there is picked up within the sessions already
+  open: https://code.claude.com/docs/en/skills

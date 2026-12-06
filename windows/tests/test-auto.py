@@ -706,11 +706,12 @@ try:
     def update(path, **fields):
         put(path, dict(read(path), **fields))
 
-    def start_session(name, status="idle", typed="", entrypoint="cli", bridge=True, stuck=False, console=True):
+    def start_session(name, status="idle", typed="", entrypoint="cli", bridge=True, stuck=False, deaf=False,
+                      console=True):
         """A stand-in session of a terminal in a console of its own with no window, or with no console at all, and the
         path of its record."""
         options = ["--status", status, "--entrypoint", entrypoint, *(["--typed", typed] if typed else []),
-                   *([] if bridge else ["--no-bridge"]), *(["--stuck"] if stuck else []),
+                   *([] if bridge else ["--no-bridge"]), *(["--stuck"] if stuck else []), *(["--deaf"] if deaf else []),
                    *([] if console else ["--no-console"])]
         process = subprocess.Popen([sys.executable, "-I", str(HERE / "fake-session.py"), str(sessions), name,
                                     str(state / f"keys-{name}"), *options], env=env, stdin=subprocess.DEVNULL,
@@ -735,13 +736,18 @@ try:
                               errors="replace", timeout=120, creationflags=NO_WINDOW)
 
     keybindings = claude_dir / "keybindings.json"
-    chord = {"ctrl+x ctrl+q": "command:remote-control"}
+    message = claude_dir / "skills" / "after-switch" / "SKILL.md"
+    bound = {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
     if WINDOWS:
-        timing = {"CLAUDE_SWITCH_REMOTE_DROP": "3", "CLAUDE_SWITCH_REMOTE_BACK": "3", "CLAUDE_SWITCH_REMOTE_WAIT": "25"}
+        timing = {"CLAUDE_SWITCH_REMOTE_DROP": "3", "CLAUDE_SWITCH_REMOTE_BACK": "3", "CLAUDE_SWITCH_REMOTE_WAIT": "25",
+                  "CLAUDE_SWITCH_REMOTE_SETTLE": "1"}
         records = {name: start_session(name, **options) for name, options in (
             ("idle", {}), ("busy", {"status": "busy"}), ("typing", {"typed": "fix the tests"}),
             ("elsewhere", {"entrypoint": "claude-desktop"}), ("without", {"bridge": False}), ("keeps", {}),
-            ("stuck", {"stuck": True}), ("noconsole", {"console": False}))}
+            ("stuck", {"stuck": True}), ("noconsole", {"console": False}), ("deaf", {"deaf": True}),
+            ("working", {"bridge": False, "status": "busy"}),
+            ("nowhere", {"bridge": False, "entrypoint": "claude-desktop"}),
+            ("unread", {"bridge": False, "console": False}))}
         check("remote, Windows: the stand-in sessions run", all(path.exists() for path in records.values()))
         # Started as console() in usage.py starts it, with no console of its own to leave.
         x, _, line = subprocess.run([sys.executable, "-I", str(share / "usage.py"), "remote", "console",
@@ -752,24 +758,45 @@ try:
               x == "2" and line.startswith(chr(0x276F) + chr(0xA0)) and not line[2:].strip())
         keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor"}}]}),
                                encoding="utf-8")
+        # The switches above wrote /after-switch already.
+        message.unlink(missing_ok=True)
         result = remote("save", **timing)
         saved = read(store / ".remote.json")["sessions"] if (store / ".remote.json").exists() else []
-        check("remote save: the sessions with Remote Control on", result.returncode == 0 and sorted(
-            entry["name"] for entry in saved) == ["busy", "elsewhere", "idle", "keeps", "noconsole", "stuck", "typing"])
+        # The record of the session of this run, which the watch needed, is there too: busy, with no console.
+        ours = [entry for entry in saved if entry.get("pid") != os.getpid()]
+        check("remote save: every running session", result.returncode == 0
+              and sorted(entry["name"] for entry in ours) == sorted(records))
+        check("remote save: which of them have Remote Control on", sorted(
+            entry["name"] for entry in ours if not entry["remote"]) == ["nowhere", "unread", "without", "working"])
         panes = {entry["name"]: entry["pane"] for entry in saved}
         check("remote save: a session of a terminal has its console, one of Desktop none",
               panes.get("idle") == "console" and "elsewhere" in panes and panes["elsewhere"] is None)
-        check("remote save: Ctrl+X Ctrl+Q bound to /remote-control, beside the bindings of the user",
+        check("remote save: both keys bound beside the bindings of the user",
               read(keybindings).get("bindings")
-              == [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor", **chord}}])
+              == [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor", **bound}}])
         check("remote save: keybindings.json written as UTF-8 with LF line ends", b"\r" not in keybindings.read_bytes()
               and keybindings.read_bytes().endswith(b"}\n"))
+        written = message.read_bytes() if message.exists() else b""
+        check("remote save: writes /after-switch, a skill Claude doesn't run on its own",
+              b"\ndisable-model-invocation: true\n" in written and b"send that reply again in full" in written)
+        check("remote save: /after-switch written as UTF-8 with LF line ends",
+              written.startswith(b"---\n") and b"\r" not in written)
+        message.write_text("my own words\n", encoding="utf-8")
         result = remote("held", **timing)
         check("remote held: Remote Control a switch would take for good, outside a terminal or its console unread",
               result.returncode == 0 and sorted(result.stdout.split()) == ["elsewhere", "noconsole"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
-        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole"):
+        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole", "deaf"):
             update(records[name], bridgeSessionId=None)
+        # Another switch before they're back: the sessions that wait stay as they were, a session with Remote Control
+        # on starts again.
+        remote("save", **timing)
+        waiting = {entry["name"]: entry for entry in read(store / ".remote.json")["sessions"]}
+        check("remote save: a session still waiting from a switch before stays as it was",
+              {name: entry for name, entry in waiting.items() if name != "keeps"}
+              == {entry["name"]: entry for entry in saved if entry["name"] != "keeps"})
+        check("remote save: an /after-switch the user changed stays as it is",
+              message.read_text(encoding="utf-8") == "my own words\n")
         restore = subprocess.Popen([sys.executable, "-I", str(share / "usage.py"), "remote", "restore"],
                                    env=dict(env, **timing), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
@@ -779,7 +806,7 @@ try:
         # it does in a step of its own, saved at its end, however slow the machine is.
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not all(
-                keys_of(name)[-1:] and keys_of(name)[-1]["key"] == "\x11" for name in ("idle", "typing")):
+                any(entry["key"] == "\x11" for entry in keys_of(name)) for name in ("idle", "typing")):
             time.sleep(0.1)
 
         def saved_at():
@@ -794,29 +821,38 @@ try:
         said, _ = restore.communicate(timeout=120)
         outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
         check("remote restore: back where the key was pressed and took, with text typed at the prompt or not",
-              all(outcomes.get(name) == "back" for name in ("idle", "busy", "typing")))
+              all(outcomes.get(name) == "back" for name in ("idle", "busy", "typing", "deaf")))
         check("remote restore: lost where nothing can press it, or it didn't take",
               all(outcomes.get(name) == "lost" for name in ("elsewhere", "stuck", "noconsole")))
-        check("remote restore: nothing said of a session that kept it", "keeps" not in outcomes
-              and "without" not in outcomes)
+        check("remote restore: told where /after-switch took in a session without Remote Control",
+              outcomes.get("without") == "told")
+        check("remote restore: nothing said of a session that kept it, one in use, or one /after-switch never reached",
+              not {"keeps", "working", "nowhere", "unread"} & set(outcomes))
         check("remote restore: a session of Desktop is said first", said.splitlines()[:1] == ["lost\telsewhere"])
         typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
-        check("remote restore: Ctrl+X then Ctrl+Q at the prompt of each console, with text typed or not",
-              all(typed[name] == "\x18\x11" for name in ("idle", "busy", "typing")))
+        check("remote restore: Ctrl+X Ctrl+Q at the prompt of each console, with text typed or not, then Ctrl+X Ctrl+R",
+              all(typed[name] == "\x18\x11\x18\x12" for name in ("idle", "busy", "typing")))
         check("remote restore: /remote-control typed at the empty prompt when the key didn't take, 3 tries in all",
               typed["stuck"] == "\x18\x11" + "/remote-control\r" * 2)
+        check("remote restore: /after-switch in a session without Remote Control too", typed["without"] == "\x18\x12")
+        check("remote restore: /after-switch again where it didn't take, 3 times in all",
+              typed["deaf"] == "\x18\x11" + "\x18\x12" * 3)
+        check("remote restore: nothing in a session in use", typed["working"] == "")
         check("remote restore: nothing where there's no console to press it in, or it can't be read",
-              not any(typed[name] for name in ("elsewhere", "without", "keeps", "noconsole")))
+              not any(typed[name] for name in ("elsewhere", "keeps", "noconsole", "nowhere", "unread")))
         check("remote restore: only in an idle session",
               all(entry["status"] == "idle" for name in records for entry in keys_of(name)))
-        stuck = keys_of("stuck")
-        check("remote restore: Ctrl+Q a moment after Ctrl+X, Enter a moment after the text, so neither reads as a paste",
-              all(len(keys_of(name)) == 2 and keys_of(name)[1]["at"] - keys_of(name)[0]["at"] >= 0.25
-                  for name in ("idle", "busy", "typing"))
+        stuck, deaf = keys_of("stuck"), keys_of("deaf")
+        check("remote restore: the second key of a chord a moment after Ctrl+X, Enter a moment after the text, so "
+              "neither reads as a paste",
+              all(len(keys_of(name)) == 4 and keys_of(name)[1]["at"] - keys_of(name)[0]["at"] >= 0.25
+                  and keys_of(name)[3]["at"] - keys_of(name)[2]["at"] >= 0.25 for name in ("idle", "busy", "typing"))
               and len(stuck) == 34 and stuck[1]["at"] - stuck[0]["at"] >= 0.25
               and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 0.4 for at in (17, 33)))
         check("remote restore: the next try once the last had time to take",
               len(stuck) == 34 and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 2.9 for at in (2, 18)))
+        check("remote restore: the next /after-switch once the last had time to take",
+              len(deaf) == 8 and all(deaf[at]["at"] - deaf[at - 2]["at"] >= 2.9 for at in (5, 7)))
         check("remote restore: nothing left", not (store / ".remote.json").exists())
         result = remote("held", **timing)
         check("remote held: none once those sessions have it off", result.returncode == 1 and result.stdout == "")
@@ -827,32 +863,76 @@ try:
         for path in records.values():
             path.unlink(missing_ok=True)
 
-        # Without the key: a keybindings.json Claude Code can't read, one marked read-only, which Windows can't
-        # replace, or a key of the user's in the way. The file stays as it is with nothing left beside it, and
-        # /remote-control is typed at an empty prompt, never over a draft.
+        # Without its key: a keybindings.json Claude Code can't read, or one marked read-only, which Windows can't
+        # replace, stays as it is with nothing left beside it, and has neither key. A key of the user's in the way
+        # leaves the other key. Without its key /remote-control is typed at an empty prompt, never over a draft, and
+        # /after-switch goes nowhere.
+        message.unlink()
         records = {kind: start_session(kind, **options) for kind, options in (("empty", {}),
                                                                               ("draft", {"typed": "fix the tests"}))}
-        taken = json.dumps({"bindings": [{"context": "Select", "bindings": {"ctrl+q": "select:cancel"}}]})
-        for name, text, read_only in (("that isn't JSON", "{ not json", False),
-                                      ("marked read-only", json.dumps({"bindings": []}), True),
-                                      ("with Ctrl+Q of the user", taken, False)):
+
+        def round_of(text, read_only=False, restore=True, **changes):
+            """Saves with TEXT in keybindings.json, then with RESTORE restores once the sessions dropped Remote Control:
+            the exit of the save, the file after it and what lies beside it, the outcomes, and the keys each session
+            got."""
+            for path in records.values():
+                update(path, bridgeSessionId="session_old")
             keybindings.write_text(text, encoding="utf-8")
             if read_only:
                 keybindings.chmod(stat.S_IREAD)
             result = remote("save", **timing)
-            check(f"remote save: a keybindings.json {name} left as it is, with nothing beside it",
-                  result.returncode == 0 and keybindings.read_text(encoding="utf-8") == text
-                  and not list(claude_dir.glob("keybindings.json.*")))
+            saved = keybindings.read_text(encoding="utf-8")
+            beside = list(claude_dir.glob("keybindings.json.*"))
             keybindings.chmod(stat.S_IREAD | stat.S_IWRITE)
-        for path in records.values():
-            update(path, bridgeSessionId=None)
-        said = remote("restore", **dict(timing, CLAUDE_SWITCH_REMOTE_WAIT="6")).stdout
-        outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
-        typed = {kind: "".join(entry["key"] for entry in keys_of(kind)) for kind in records}
+            if not restore:
+                (store / ".remote.json").unlink(missing_ok=True)
+                return result.returncode, saved, beside, {}, {}
+            for path in records.values():
+                update(path, bridgeSessionId=None)
+            before = {kind: len(keys_of(kind)) for kind in records}
+            said = remote("restore", **{**timing, "CLAUDE_SWITCH_REMOTE_WAIT": "6", **changes}).stdout
+            outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
+            return result.returncode, saved, beside, outcomes, {kind: keys_of(kind)[before[kind]:] for kind in records}
+
+        def keys_in(got):
+            return "".join(entry["key"] for entry in got)
+
+        returned, saved, beside, outcomes, got = round_of("{ not json")
+        check("remote save: a keybindings.json that isn't JSON left as it is, with nothing beside it",
+              returned == 0 and saved == "{ not json" and not beside)
+        check("remote save: no /after-switch without its key", not message.exists())
         check("remote restore: without the key, /remote-control typed at an empty prompt",
-              outcomes.get("empty") == "back" and typed["empty"] == "/remote-control\r")
+              outcomes.get("empty") == "back" and keys_in(got["empty"]) == "/remote-control\r")
         check("remote restore: without the key, nothing over text typed at the prompt",
-              outcomes.get("draft") == "lost" and typed["draft"] == "")
+              outcomes.get("draft") == "lost" and got["draft"] == [])
+        returned, saved, beside, _, _ = round_of(json.dumps({"bindings": []}), read_only=True, restore=False)
+        check("remote save: a keybindings.json marked read-only left as it is, with nothing beside it",
+              returned == 0 and saved == json.dumps({"bindings": []}) and not beside)
+        check("remote save: no /after-switch when its key can't be written", not message.exists())
+
+        theirs = {"context": "Select", "bindings": {"ctrl+q": "select:cancel"}}
+        # A longer wait once Remote Control is back, which the next step alone doesn't give.
+        returned, saved, beside, outcomes, got = round_of(json.dumps({"bindings": [theirs]}),
+                                                          CLAUDE_SWITCH_REMOTE_SETTLE="4")
+        check("remote save: with Ctrl+Q the user's, the key of /after-switch alone", json.loads(saved)["bindings"]
+              == [theirs, {"context": "Chat", "bindings": {"ctrl+x ctrl+r": "command:after-switch"}}])
+        check("remote save: /after-switch written with its key", message.exists())
+        empty = got["empty"]
+        check("remote restore: /remote-control typed at an empty prompt, then /after-switch by its key",
+              outcomes.get("empty") == "back" and keys_in(empty) == "/remote-control\r\x18\x12")
+        check("remote restore: /after-switch a few seconds after Remote Control is back",
+              len(empty) == 18 and empty[16]["at"] - empty[15]["at"] >= 3.9)
+        check("remote restore: without the key of /remote-control, nothing over text typed",
+              outcomes.get("draft") == "lost" and got["draft"] == [])
+
+        # /after-switch stays from the round before.
+        theirs = {"context": "Chat", "bindings": {"ctrl+x ctrl+r": None}}
+        returned, saved, beside, outcomes, got = round_of(json.dumps({"bindings": [theirs]}))
+        check("remote save: with Ctrl+X Ctrl+R the user's, the key of /remote-control alone",
+              json.loads(saved)["bindings"]
+              == [{"context": "Chat", "bindings": {"ctrl+x ctrl+r": None, "ctrl+x ctrl+q": "command:remote-control"}}])
+        check("remote restore: no /after-switch when its key is the user's",
+              all(outcomes.get(kind) == "back" and keys_in(got[kind]) == "\x18\x11" for kind in records))
         for process in fixtures:
             process.kill()
             process.wait()
@@ -860,11 +940,13 @@ try:
         for path in records.values():
             path.unlink(missing_ok=True)
         keybindings.unlink()
+        message.unlink(missing_ok=True)
 
-    # A switch remembers the sessions with Remote Control on, and claude-switch remote, started apart, presses Ctrl+X
-    # Ctrl+Q there, which it binds to /remote-control, once Claude Code dropped it and the session waits idle at its
-    # prompt. No root service here.
-    timing = {"CLAUDE_SWITCH_REMOTE_DROP": "10", "CLAUDE_SWITCH_REMOTE_BACK": "10", "CLAUDE_SWITCH_REMOTE_WAIT": "20"}
+    # A switch remembers the running sessions, and which have Remote Control on, and claude-switch remote, started
+    # apart, presses Ctrl+X Ctrl+Q there, which it binds to /remote-control, once Claude Code dropped it and the session
+    # waits idle at its prompt, then Ctrl+X Ctrl+R, which it binds to /after-switch. No root service here.
+    timing = {"CLAUDE_SWITCH_REMOTE_DROP": "10", "CLAUDE_SWITCH_REMOTE_BACK": "10", "CLAUDE_SWITCH_REMOTE_WAIT": "20",
+              "CLAUDE_SWITCH_REMOTE_SETTLE": "1"}
     if WINDOWS:
         rc_record = start_session("rc-session")
 
@@ -889,7 +971,7 @@ try:
         def typed_keys():
             calls = [json.loads(entry)["args"] for entry in (fake_tmux / "log").read_text().splitlines()] \
                 if (fake_tmux / "log").exists() else []
-            keys = {"Enter": "\r", "C-x": "\x18", "C-q": "\x11"}
+            keys = {"Enter": "\r", "C-x": "\x18", "C-q": "\x11", "C-r": "\x12"}
             return "".join(keys.get(args[-1], args[-1]) for args in calls if args[0] == "send-keys")
     (state / "notify").unlink(missing_ok=True)
     result = run("ultra", **timing)
@@ -912,7 +994,11 @@ try:
     check("remote: the key bound to /remote-control", keybindings.exists() and any(
         block.get("context") == "Chat" and block.get("bindings", {}).get("ctrl+x ctrl+q") == "command:remote-control"
         for block in read(keybindings).get("bindings", [])))
-    check("remote: Ctrl+X, then Ctrl+Q, in its terminal", typed_keys() == "\x18\x11")
+    check("remote: the key bound to /after-switch, and /after-switch written", keybindings.exists() and any(
+        block.get("context") == "Chat" and block.get("bindings", {}).get("ctrl+x ctrl+r") == "command:after-switch"
+        for block in read(keybindings).get("bindings", [])) and message.exists()
+        and "\ndisable-model-invocation: true\n" in message.read_text(encoding="utf-8"))
+    check("remote: Ctrl+X, then Ctrl+Q, in its terminal, then Ctrl+X Ctrl+R", typed_keys() == "\x18\x11\x18\x12")
     check("remote: says it's back, and under which account",
           "Remote Control is back In 1 session, under ultra: open it on claude.ai or in the Claude app signed in to it."
           in log("notify"))
