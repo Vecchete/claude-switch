@@ -13,40 +13,47 @@ as available until a request says otherwise. Nothing here sends a login anywhere
 The readings are kept in ~/.claude-accounts/.usage, one file per account, and a refusal a session met beside it.
 Only you can read them.
 
-Only the week counts. The best account with room is of the first kind in the order, by default: ultra, a
-subscription with no 5-hour window, then key, an API or gateway key, then max, a subscription with a 5-hour window
-(Max, Pro, Team). Within a kind, the account the machine is on stays while it has room, so one runs out before the
-next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway budget that
-resets before one that doesn't, credit nobody can read last.
+The week counts, and with --five-hour the 5-hour window of a plan too. The best account with room is the first one
+with room in an order of your own, the file --saved names, one account file name a line: the accounts it names
+come first, in its order, the others after them. Without one, or for the accounts it doesn't name, the order is by
+kind, by default: ultra, a subscription with no 5-hour window, then key, an API or gateway key, then max, a
+subscription with a 5-hour window (Max, Pro, Team). Within a kind, the account the machine is on stays while it
+has room, so one runs out before the next one starts. Among the others, what expires first goes first: the week
+that resets soonest, a gateway budget that resets before one that doesn't, credit nobody can read last.
 
     usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not
-    usage.py read [--max-age S] [--timeout S] FILE...
+    usage.py read [--max-age S] [--timeout S] [--five-hour] FILE...
                                           read again the accounts whose reading is older than S seconds (300)
-    usage.py left FILE...                 FILE, a tab and what it has left, one line each
-    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] FILE...
+    usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
+    usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
+                                          the accounts in the order the best one is taken from, one a line
+    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] FILE...
                                           the account the machine should be on, exit 1 when none has room
     usage.py refuse FILE REASON [MESSAGE] FILE refused a session for REASON: rate_limit, billing_error, budget or
                                           authentication_failed. Prints why, as a phrase
-    usage.py why FILE                     why FILE can't be used now, as a phrase, exit 1 when it can
-    usage.py first FILE...                the account that has room again first, and when
+    usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
+    usage.py first [--five-hour] FILE...  the account that has room again first, and when
     usage.py remote save                  remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
                                           skill of Claude Code, when it isn't there
-    usage.py remote restore               run /remote-control in each session that had it once it dropped Remote
-                                          Control and waits idle: press Ctrl+X Ctrl+Q at its prompt, in its console
-                                          on Windows and its tmux pane elsewhere, or have the claude-switch-remote
-                                          service press it outside tmux. Then press Ctrl+X Ctrl+R the same way in
-                                          every session, so it shows its last reply again. Prints back, lost or told,
-                                          a tab and the name of each session, exit 1 when another restore runs
+    usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
+                                          Remote Control there and turned it off, and the session waits at its
+                                          prompt, idle or with a command of its own running in the background: press
+                                          Ctrl+X Ctrl+Q at its prompt, in its console on Windows and its tmux pane
+                                          elsewhere, or have the claude-switch-remote service press it outside tmux.
+                                          In a console or in tmux, Escape closes the dialog of Remote Control the key
+                                          opened anyway. Then press Ctrl+X Ctrl+R the same way in every session, so it
+                                          shows its last reply again. Prints back, lost or told, a tab and the name of
+                                          each session, exit 1 when another restore runs
     usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or on Windows outside a terminal whose console it can
                                           read, one name a line, exit 1 when there are none
-    usage.py remote console PID line|text TEXT|enter|ctrl LETTER
+    usage.py remote console PID line|screen|text TEXT|enter|escape|ctrl LETTER
                                           Windows, for restore: where the cursor of the console of the process PID is
-                                          on its line, a tab and the text of that line, or TEXT, Enter or Ctrl and
-                                          LETTER pressed there
+                                          on its line, a tab and the text of that line, or the lines the console
+                                          shows, or TEXT, Enter, Escape or Ctrl and LETTER pressed there
 """
 import argparse
 import concurrent.futures
@@ -90,7 +97,7 @@ HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
 # In seconds: how long a session has to drop Remote Control after the switch, which Claude Code does within seconds,
-# how long it has to be back once /remote-control was run, and how long a session is waited for to be idle. It's
+# how long it has to be back once /remote-control was run, and how long a session is waited for at its prompt. It's
 # run 3 times at most: a dialog can be open when the key is pressed outside tmux, where nothing shows it.
 REMOTE_DROP = float(os.environ.get("CLAUDE_SWITCH_REMOTE_DROP") or 60)
 REMOTE_BACK = float(os.environ.get("CLAUDE_SWITCH_REMOTE_BACK") or 30)
@@ -98,6 +105,13 @@ REMOTE_WAIT = float(os.environ.get("CLAUDE_SWITCH_REMOTE_WAIT") or 900)
 REMOTE_TRIES = 3
 # How long Remote Control is back before /after-switch goes: the new connection uploads the conversation first.
 REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
+# How long after the drop the key goes: Claude Code keeps Remote Control on for 10 seconds after it dropped it, and
+# until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
+REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
+DIALOG = "Remote Control isn't connected."
+# The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
+# it started in the background runs, a Monitor or a background Bash.
+AT_PROMPT = ("idle", "shell")
 # The prompt of Claude Code, where the cursor waits when nothing is typed.
 PROMPTS = (chr(0x276F), ">")
 # The keys that run /remote-control and /after-switch in the Chat context of Claude Code, whatever is typed at the
@@ -351,19 +365,26 @@ def read_gateway(account, timeout):
     raise ValueError("no key info")
 
 
-def full_until(reading, now):
-    """When a reading says the account has room again, None when it has room now."""
+def spent(limit, now):
+    """When LIMIT, a week or a 5-hour window, has room again once it's used up, None while it has room or after its
+    reset. One used up that says no reset waits a quarter of an hour."""
+    if limit and limit.get("used") is not None and limit["used"] >= 100:
+        if limit.get("resets") is None or limit["resets"] > now:
+            return limit.get("resets") or now + HOLDS["limit"]
+    return None
+
+
+def full_until(reading, now, window=False):
+    """When a reading says the account has room again, None when it has room now. With WINDOW, a 5-hour window used
+    up counts as the week does, and the later of the two says when."""
     if not reading:
         return None
-    weekly = reading.get("weekly")
-    if weekly and weekly.get("used") is not None and weekly["used"] >= 100:
-        if weekly.get("resets") is None or weekly["resets"] > now:
-            return weekly.get("resets") or now + HOLDS["limit"]
+    untils = [spent(reading.get("weekly"), now), spent(reading.get("window"), now) if window else None]
     budget = reading.get("budget")
     if budget and (budget.get("blocked") or (budget.get("max") is not None and budget["spend"] >= budget["max"])):
         if budget.get("resets") is None or budget["resets"] > now:
-            return budget.get("resets") or now + HOLDS["budget"]
-    return None
+            untils.append(budget.get("resets") or now + HOLDS["budget"])
+    return max((until for until in untils if until), default=None)
 
 
 def reset_since(reading, now):
@@ -412,8 +433,9 @@ def command_read(arguments):
         newest = max(previous.get("at") or 0, previous.get("errorAt") or 0)
         if now - newest < arguments.max_age * 1000 and not reset_since(previous, now):
             continue
-        # A full account has nothing new to say before its limit resets.
-        if full_until(previous, now) and previous.get("at") and not previous.get("error"):
+        # A full account has nothing new to say before its limit resets, nor one whose 5 hours are used up when they
+        # count.
+        if full_until(previous, now, arguments.five_hour) and previous.get("at") and not previous.get("error"):
             continue
         jobs.append((file, account, previous))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -481,28 +503,66 @@ def rank(file, account, reading, now, order=KINDS, active=None):
     return place + expires + (pathlib.Path(file).name,)
 
 
-def usable(file, account, now):
+def usable(file, account, now, window=False):
     if signed_out(account, now) or refused_until(file, now):
         return False
-    return full_until(load(reading_path(file)), now) is None
+    return full_until(load(reading_path(file)), now, window) is None
+
+
+def saved_order(path):
+    """The account file names an order of your own lists, in its order: none without the file or with nothing in
+    it. UTF-8, whatever the code page of Windows."""
+    try:
+        text = pathlib.Path(path).read_text(encoding="utf-8-sig") if path else ""
+    except (OSError, ValueError):
+        return []
+    return [name.strip() for name in text.splitlines() if name.strip()]
+
+
+def prioritized(files, accounts, now, order, active, saved):
+    """FILES in the order the best account is taken from: the ones SAVED names first, in its order, whatever their
+    kind and whichever the machine is on, then the others as rank puts them."""
+    place = {}
+    for index, name in enumerate(saved):
+        place.setdefault(name, index)
+
+    def key(file):
+        name = pathlib.Path(file).name
+        if name in place:
+            return (0, place[name])
+        return (1,) + rank(file, accounts.get(file) or {}, load(reading_path(file)), now, order, active)
+
+    return sorted(files, key=key)
+
+
+def command_order(arguments):
+    now = now_ms()
+    accounts = {file: load(file) for file in arguments.files}
+    for file in prioritized(arguments.files, accounts, now, parse_order(arguments.order), arguments.active,
+                            saved_order(arguments.saved)):
+        print(file)
+    return 0
 
 
 def command_best(arguments):
     now = now_ms()
+    window = arguments.five_hour
     accounts = {file: load(file) for file in arguments.files}
-    if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now):
+    if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now,
+                                                                 window):
         print(arguments.hold)
         return 0
     order = parse_order(arguments.order)
-    ranked = sorted((rank(file, account, load(reading_path(file)), now, order, arguments.active), file)
-                    for file, account in accounts.items() if account and usable(file, account, now))
+    ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
+                                           saved_order(arguments.saved))
+              if accounts[file] and usable(file, accounts[file], now, window)]
     if not ranked:
         return 1
-    print(ranked[0][1])
+    print(ranked[0])
     return 0
 
 
-def left_text(file, account, now):
+def left_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return f"refused until {when(refusal['until'])}"
@@ -524,6 +584,10 @@ def left_text(file, account, now):
     if weekly.get("resets") and weekly["resets"] <= now:
         return "-"
     remaining = max(0.0, 100 - weekly["used"])
+    # The 5 hours, when they count and the week still has room, say when the account can work again.
+    until = spent(reading.get("window"), now) if window and remaining >= 1 else None
+    if until:
+        return f"5-hour limit until {when(until)}"
     text = f"{math.floor(remaining)}%" if remaining >= 1 else "none"
     return f"{text} until {when(weekly['resets'])}" if weekly.get("resets") else text
 
@@ -532,7 +596,7 @@ def command_left(arguments):
     now = now_ms()
     for file in arguments.files:
         account = load(file)
-        print(f"{file}\t{left_text(file, account, now) if account else '-'}")
+        print(f"{file}\t{left_text(file, account, now, arguments.five_hour) if account else '-'}")
     return 0
 
 
@@ -540,22 +604,25 @@ def phrase(text, until):
     return f"{text}, until {when(until)}" if until else text
 
 
-def why_text(file, account, now):
+def why_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return phrase(refusal.get("phrase") or "refused a session", refusal["until"])
     if signed_out(account, now):
         return "is signed out"
     reading = load(reading_path(file))
-    until = full_until(reading, now)
+    until = full_until(reading, now, window)
     if until is None:
         return None
-    return phrase("spent its budget" if reading.get("budget") else "reached its weekly limit", until)
+    if reading.get("budget"):
+        return phrase("spent its budget", until)
+    limit = "weekly" if spent(reading.get("weekly"), now) else "5-hour"
+    return phrase(f"reached its {limit} limit", until)
 
 
 def command_why(arguments):
     account = load(arguments.file)
-    text = why_text(arguments.file, account, now_ms()) if account else None
+    text = why_text(arguments.file, account, now_ms(), arguments.five_hour) if account else None
     if text is None:
         return 1
     print(text)
@@ -619,7 +686,8 @@ def command_first(arguments):
         if not account or signed_out(account, now):
             continue
         refusal = refused_until(file, now)
-        until = max(refusal["until"] if refusal else 0, full_until(load(reading_path(file)), now) or 0)
+        full = full_until(load(reading_path(file)), now, arguments.five_hour)
+        until = max(refusal["until"] if refusal else 0, full or 0)
         if until and (soonest is None or until < soonest[0]):
             soonest = (until, label(account))
     if soonest is None:
@@ -725,6 +793,20 @@ def console(pid, *request):
     return result.stdout.decode("utf-8", "replace") if result.returncode == 0 else None
 
 
+def cursor_of(pane, pid):
+    """Where the cursor of PANE is, x and y, while it runs the Claude Code of PID, out of copy mode. None otherwise.
+    tmux only: on Windows the console of PID is read instead, see prompt_of."""
+    info = tmux("display-message", "-p", "-t", pane, "#{pane_pid}\t#{cursor_x}\t#{cursor_y}\t#{pane_in_mode}")
+    try:
+        pane_pid, x, y, mode = info.rstrip("\n").split("\t")
+        pane_pid, x, y = int(pane_pid), int(x), int(y)
+    except (AttributeError, ValueError):
+        return None
+    if mode != "0" or not descends(pid, pane_pid):
+        return None
+    return x, y
+
+
 def prompt_of(pane, pid):
     """What PANE shows at its cursor while it runs the Claude Code of PID, out of copy mode: empty for the prompt with
     nothing typed, draft for the prompt with text, None for anything else. On Windows the pane is the console of PID
@@ -737,14 +819,10 @@ def prompt_of(pane, pid):
         except ValueError:
             return None
     else:
-        info = tmux("display-message", "-p", "-t", pane, "#{pane_pid}\t#{cursor_x}\t#{cursor_y}\t#{pane_in_mode}")
-        try:
-            pane_pid, x, y, mode = info.rstrip("\n").split("\t")
-            pane_pid, x, y = int(pane_pid), int(x), int(y)
-        except (AttributeError, ValueError):
+        cursor = cursor_of(pane, pid)
+        if cursor is None:
             return None
-        if mode != "0" or not descends(pid, pane_pid):
-            return None
+        x, y = cursor
         line = tmux("capture-pane", "-p", "-t", pane, "-S", str(y), "-E", str(y))
         if line is None:
             return None
@@ -752,6 +830,16 @@ def prompt_of(pane, pid):
     if text in PROMPTS and x == len(text) + 1:
         return "empty"
     return "draft" if any(text.startswith(f"{prompt} ") for prompt in PROMPTS) else None
+
+
+def remote_dialog(pane, pid):
+    """True when PANE shows the dialog of Remote Control that says it isn't connected while it runs the Claude Code of
+    PID, out of copy mode. On Windows when the console of PID shows it, which shows that program alone."""
+    if WINDOWS:
+        screen = console(pid, "screen")
+    else:
+        screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    return screen is not None and any(line.strip().endswith(DIALOG) for line in screen.splitlines())
 
 
 def pane_of(session):
@@ -793,11 +881,12 @@ def with_remote_control():
 
 
 def send_keys(pane, pid, text):
-    """TEXT typed in PANE, Enter for "Enter", or Ctrl and a letter for "C-x", "C-q" and "C-r": through tmux, as keys in
-    the console of PID on Windows."""
-    key = text in ("Enter", "C-x", "C-q", "C-r")
+    """TEXT typed in PANE, Enter for "Enter", Esc for "Escape", or Ctrl and a letter for "C-x", "C-q" and "C-r": through
+    tmux, as keys in the console of PID on Windows."""
+    key = text in ("Enter", "Escape", "C-x", "C-q", "C-r")
     if WINDOWS:
-        request = ["enter"] if text == "Enter" else ["ctrl", text[2]] if key else ["text", text]
+        named = {"Enter": ["enter"], "Escape": ["escape"]}
+        request = named.get(text) or (["ctrl", text[2]] if key else ["text", text])
         return console(pid, *request) is not None
     return tmux("send-keys", "-t", pane, *([text] if key else ["-l", text])) is not None
 
@@ -1041,6 +1130,7 @@ def remote_control_step(entry, session, now):
         # Until it dropped Remote Control it's on the account it had: a session that keeps it needs nothing.
         if not connected:
             entry["off"] = True
+            entry["dropped"] = now
             # Outside tmux only the root service can press the key, in a session on a terminal of its own. On Windows
             # a session with no console, one of Claude Desktop, has nothing to press it in.
             return None if entry.get("pane") or through_root(session) else "lost"
@@ -1048,27 +1138,37 @@ def remote_control_step(entry, session, now):
     if connected:
         return "back"
     tries = entry.get("tries") or 0
+    pane = entry.get("pane")
     if entry.get("typed") and now - entry["typed"] <= REMOTE_BACK * 1000:
+        if pane and session.get("status") == "waiting" and remote_dialog(pane, entry.get("pid")):
+            # The key came while Remote Control was still on, and opened its dialog. Escape closes it, as its Continue
+            # does, once a try, and the next try waits as long again. On Windows in the console of the session.
+            send_keys(pane, entry.get("pid"), "Escape")
+            entry["typed"] = None
+            entry["dropped"] = now_ms()
         return None
     if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:
         return "lost"
-    if session.get("status") == "idle" and press(entry, tries):
+    if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
+        return None
+    if session.get("status") in AT_PROMPT and press(entry, tries):
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1
     return None
 
 
 def tell_step(entry, session, now):
-    """Runs /after-switch in the session of ENTRY once it waits idle, a few seconds after Remote Control came back, or
-    after the switch where it wasn't on. Nothing goes to a session used meanwhile: what it does shows as it happens.
-    Returns back for a session that had Remote Control, told or gone for another, once it's done with, None while it
-    waits."""
+    """Runs /after-switch in the session of ENTRY once it waits at its prompt, a few seconds after Remote Control came
+    back, or after the switch where it wasn't on. Nothing goes to a session used meanwhile: what it does shows as it
+    happens. Returns back for a session that had Remote Control, told or gone for another, once it's done with, None
+    while it waits."""
     done = "back" if entry.get("back") is not None else "gone"
     told = entry.get("told")
-    if told is not None and ((session.get("statusUpdatedAt") or 0) >= told or session.get("status") != "idle"):
+    if told is not None and ((session.get("statusUpdatedAt") or 0) >= told
+                             or session.get("status") not in AT_PROMPT):
         # It took: the session started a turn since.
         return "back" if done == "back" else "told"
-    if told is None and session.get("status") != "idle":
+    if told is None and session.get("status") not in AT_PROMPT:
         return done
     if key_bindings()[TELL] != "bound" or not MESSAGE.exists():
         return done
@@ -1121,18 +1221,19 @@ def command_remote_restore(arguments):
 
 def command_remote_console(arguments):
     """Windows: attached to the console of the process PID, prints where its cursor is on its line, a tab and the text
-    of that line (line), or presses and lets go each key of TEXT (text TEXT), Enter (enter) or Ctrl and LETTER (ctrl
-    LETTER) there, as its keyboard would. console() starts this with no console of its own. Exit 1 when it can't."""
+    of that line (line), or the lines the console shows, one a line (screen), or presses and lets go each key of TEXT
+    (text TEXT), Enter (enter), Esc (escape) or Ctrl and LETTER (ctrl LETTER) there, as its keyboard would. console()
+    starts this with no console of its own. Exit 1 when it can't."""
     import ctypes
     from ctypes import wintypes
     try:
         pid, what = int(arguments.rest[0]), arguments.rest[1]
         given = arguments.rest[2] if len(arguments.rest) > 2 else ""
-        keys = {"enter": "\r", "text": given}.get(what)
+        keys = {"enter": "\r", "escape": "\x1b", "text": given}.get(what)
         if what == "ctrl":
             # Ctrl and a letter types the control character of the letter: 0x18 for X.
             keys = chr(ord(given.upper()) & 0x1F) if len(given) == 1 and given.isascii() and given.isalpha() else ""
-        if what != "line" and not keys:
+        if what not in ("line", "screen") and not keys:
             return 2
     except (IndexError, ValueError):
         return 2
@@ -1179,21 +1280,36 @@ def command_remote_console(arguments):
         # Ctrl+C typed there meanwhile isn't for this run.
         kernel.SetConsoleCtrlHandler(None, True)
         # GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING.
-        handle = kernel.CreateFileW("CONOUT$" if what == "line" else "CONIN$", 0xC0000000, 3, None, 3, 0, None)
+        handle = kernel.CreateFileW("CONOUT$" if what in ("line", "screen") else "CONIN$", 0xC0000000, 3, None, 3, 0,
+                                    None)
         if not handle or handle == wintypes.HANDLE(-1).value:
             return 1
         try:
-            if what == "line":
+            if what in ("line", "screen"):
                 buffer = Buffer()
                 if not kernel.GetConsoleScreenBufferInfo(handle, ctypes.byref(buffer)) or buffer.dwSize.X <= 0:
                     return 1
                 cells = ctypes.create_unicode_buffer(buffer.dwSize.X)
                 count = wintypes.DWORD()
-                if not kernel.ReadConsoleOutputCharacterW(handle, cells, buffer.dwSize.X,
-                                                          Coord(0, buffer.dwCursorPosition.Y),
-                                                          ctypes.byref(count)):
+
+                def row(y):
+                    """The text of the line Y of the buffer, None when it can't be read."""
+                    if not kernel.ReadConsoleOutputCharacterW(handle, cells, buffer.dwSize.X, Coord(0, y),
+                                                              ctypes.byref(count)):
+                        return None
+                    return cells[:count.value]
+
+                if what == "line":
+                    line = row(buffer.dwCursorPosition.Y)
+                    if line is None:
+                        return 1
+                    print(f"{buffer.dwCursorPosition.X}\t{line}", end="", flush=True)
+                    return 0
+                # The lines of the window of the console, where its program draws: a dialog shows there.
+                lines = [row(y) for y in range(buffer.srWindow.Top, buffer.srWindow.Bottom + 1)]
+                if any(line is None for line in lines):
                     return 1
-                print(f"{buffer.dwCursorPosition.X}\t{cells[:count.value]}", end="", flush=True)
+                print("\n".join(line.rstrip() for line in lines), end="", flush=True)
                 return 0
             if what == "ctrl":
                 # Ctrl down, the letter down and up with Ctrl held, then Ctrl up, as a keyboard sends them.
@@ -1201,6 +1317,9 @@ def command_remote_console(arguments):
                 letter = ord(given.upper())
                 presses = [(True, 0x11, "\0", 0x0008), (True, letter, keys, 0x0008), (False, letter, keys, 0x0008),
                            (False, 0x11, "\0", 0)]
+            elif what == "escape":
+                # VK_ESCAPE, which a keyboard sends with the character Esc.
+                presses = [(True, 0x1B, keys, 0), (False, 0x1B, keys, 0)]
             else:
                 presses = []
                 for char in keys:
@@ -1231,20 +1350,29 @@ def main(argv):
     read = commands.add_parser("read")
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
+    read.add_argument("--five-hour", action="store_true")
     read.add_argument("files", nargs="*")
     for name in ("left", "first"):
-        commands.add_parser(name).add_argument("files", nargs="*")
-    best = commands.add_parser("best")
-    best.add_argument("--hold")
-    best.add_argument("--active")
-    best.add_argument("--order", default=",".join(KINDS))
-    best.add_argument("files", nargs="*")
+        command = commands.add_parser(name)
+        command.add_argument("--five-hour", action="store_true")
+        command.add_argument("files", nargs="*")
+    for name in ("best", "order"):
+        command = commands.add_parser(name)
+        if name == "best":
+            command.add_argument("--hold")
+            command.add_argument("--five-hour", action="store_true")
+        command.add_argument("--active")
+        command.add_argument("--order", default=",".join(KINDS))
+        command.add_argument("--saved")
+        command.add_argument("files", nargs="*")
     refuse = commands.add_parser("refuse")
     refuse.add_argument("--timeout", type=float, default=10)
     refuse.add_argument("file")
     refuse.add_argument("reason")
     refuse.add_argument("message", nargs="?", default="")
-    commands.add_parser("why").add_argument("file")
+    why = commands.add_parser("why")
+    why.add_argument("--five-hour", action="store_true")
+    why.add_argument("file")
     remote = commands.add_parser("remote")
     remote.add_argument("step", choices=("save", "restore", "held", "console"))
     remote.add_argument("rest", nargs="*")
@@ -1255,7 +1383,8 @@ def main(argv):
         return {"save": command_remote_save, "restore": command_remote_restore, "held": command_remote_held,
                 "console": command_remote_console}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
-            "refuse": command_refuse, "why": command_why, "first": command_first}[arguments.command](arguments)
+            "order": command_order, "refuse": command_refuse, "why": command_why,
+            "first": command_first}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

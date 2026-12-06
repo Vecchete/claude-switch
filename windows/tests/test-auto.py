@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Smoke tests of automatic switching in the Windows port: the checks of tests/test-auto.sh, on a scratch profile,
 against a stand-in usage endpoint and gateway on this machine, with a stand-in claude, Desktop helper, notifier and
-task scheduler. What list and the prompt show, auto on and off, auto order, the watch and the hook Claude Code runs.
+task scheduler. What list and the prompt show, auto on and off, auto order, an order of your own, the 5-hour limit,
+the watch and the hook Claude Code runs, and Remote Control brought back after a switch.
 Then what only Windows does: the hook runs Python with no shell between, the watch is a scheduled task, a session is
 told by the creation time of its process, what a helper says in a hook stays out of what Claude reads, and a profile
 whose path isn't ASCII works the same. They run on Windows, where tests/test-auto.sh can't, and on Linux.
@@ -320,7 +321,8 @@ try:
         "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
-        "builtins.input = lambda question='': 'q'\n"
+        "module.read_key = lambda menu: 'q'\n"
+        "builtins.input = lambda question='': ''\n"
         "try:\n"
         "    module.cmd_prompt()\n"
         "finally:\n"
@@ -329,6 +331,11 @@ try:
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300).stdout
     check("the prompt: what each account has left", any("ultra" in line and "70% until " in line
                                                          for line in shown.splitlines()))
+    # As the screen shows it: on Linux TERM draws the list with escape sequences, which a console of Windows only takes.
+    plain = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", line).replace("\r", "") for line in shown.splitlines()]
+    check("the prompt: the accounts in the order automatic switching takes them",
+          [line.split(") ")[1].split()[0] for line in plain if re.match(r" [ >] \d\) ", line)]
+          == ["ultra", "gw", "api", "a@example.com"])
 
     # auto on: the flag, the hook, the watch, and the best account at once.
     check("auto: off at first", "Automatic switching is off" in out(run("auto")))
@@ -626,6 +633,62 @@ try:
     check("auto order: a kind twice is refused", result.returncode != 0 and "max is twice in the order." in out(result))
     run("auto", "order", "ultra", "key", "max")
 
+    # An order of your own, kept by the names of the account files, as UTF-8 with LF line ends on Windows too, which
+    # list follows and automatic switching goes by at once. Then the 5-hour limit, counted only once it's on.
+    result = run("order", "a@example.com", "api")
+    saved = (store / ".order").read_bytes() if (store / ".order").exists() else b""
+    check("order NAME...: kept by the names of the account files, the others after them in the order they had",
+          saved == f"{A}.json\nkey_api.json\n{U}.json\nkey_gw.json\n".encode("utf-8"))
+    check("order NAME...: to the first with room in your order at once", marked("a@example.com")
+          and "Automatic switching takes the first account with room in your order now: a@example.com, then api, then "
+          "ultra, then gw." in result.stdout)
+    check("list: in your order", [line[2:].split()[0] for line in rows(run("list"))[1:5]]
+          == ["a@example.com", "api", "ultra", "gw"])
+    check("order: says your order is the one", "in your order: a@example.com, then api, then ultra, then gw."
+          in out(run("order")))
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(60, now() + 3 * DAY, 100))
+    stale(A)
+    result = run("watch")
+    check("5-hour limit off: the machine stays", marked("a@example.com") and result.stdout == "")
+    result = run("auto", "5-hour", "on")
+    check("auto 5-hour on: the flag, and to the next in your order at once, and why", (store / ".auto-5-hour").exists()
+          and marked("api") and "Switched to api: a@example.com reached its 5-hour limit, until " in result.stdout)
+    check("list: a 5-hour limit used up, and until when", any(
+        line.startswith("  a@example.com ") and " 5-hour limit until " in line for line in rows(run("list"))))
+    result = run("auto", "5-hour", "off")
+    check("auto 5-hour off: the flag goes, and back to the first in your order",
+          not (store / ".auto-5-hour").exists() and "Only the weekly limit counts now." in result.stdout
+          and marked("a@example.com"))
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(60, now() + 3 * DAY, 10))
+    stale(A)
+    result = run("order", "a@example.com", "a@example.com")
+    check("order: an account twice is refused", result.returncode != 0
+          and "a@example.com is twice in the order." in out(result))
+    result = run("rename", "gw", "order")
+    check("order is no name", result.returncode != 0 and "order is a command of this script" in out(result))
+    # An account added later comes last, and delete takes it out of your order again.
+    run("key", "add", "gw9", "--base-url", f"http://127.0.0.1:{PORT}/gw9", stdin="G9-secret\n")
+    run("order", "a@example.com", "api")
+    named = (store / ".order").read_text(encoding="utf-8").split() if (store / ".order").exists() else []
+    run("delete", "gw9")
+    check("delete: out of your order", named[-1:] == ["key_gw9.json"] and marked("a@example.com")
+          and "key_gw9.json" not in (store / ".order").read_text(encoding="utf-8").split())
+    result = run("auto", "order", "ultra", "key", "max")
+    check("auto order KIND: your order goes, and the kinds rank again at once",
+          not (store / ".order").exists() and marked("ultra")
+          and "Automatic switching ranks the accounts by kind again" in result.stdout)
+    # usage.py reads an order of your own as UTF-8, as claude-switch writes it, whatever the code page of Windows: a
+    # key named past ASCII is kept in a file named so.
+    cafe = store / "key_café.json"
+    write(cafe, {"kind": "key", "name": "café", "env": {"ANTHROPIC_API_KEY": "C-secret"}})
+    (store / ".order").write_bytes("key_café.json\n".encode("utf-8"))
+    first = subprocess.run([sys.executable, "-I", str(share / "usage.py"), "order", "--saved", str(store / ".order"),
+                            *map(str, sorted(store.glob("*.json")))], env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120).stdout.splitlines()[:1]
+    check("usage order: an order of your own that names a file past ASCII", first == [str(cafe)])
+    cafe.unlink()
+    (store / ".order").unlink()
+
     # A session of Claude Desktop meets the limit: the machine moves on, Desktop keeps its account, and the session isn't
     # woken, since only a restart of Desktop, which would end it, gives it another login.
     subprocess.run([sys.executable, "-I", str(share / "usage.py"), "refuse", str(store / "key_api.json"), "billing_error"],
@@ -707,12 +770,13 @@ try:
         put(path, dict(read(path), **fields))
 
     def start_session(name, status="idle", typed="", entrypoint="cli", bridge=True, stuck=False, deaf=False,
-                      console=True):
+                      console=True, asks="", stubborn=False, quoting=False):
         """A stand-in session of a terminal in a console of its own with no window, or with no console at all, and the
         path of its record."""
         options = ["--status", status, "--entrypoint", entrypoint, *(["--typed", typed] if typed else []),
                    *([] if bridge else ["--no-bridge"]), *(["--stuck"] if stuck else []), *(["--deaf"] if deaf else []),
-                   *([] if console else ["--no-console"])]
+                   *([] if console else ["--no-console"]), *(["--asks", asks] if asks else []),
+                   *(["--stubborn"] if stubborn else []), *(["--quoting"] if quoting else [])]
         process = subprocess.Popen([sys.executable, "-I", str(HERE / "fake-session.py"), str(sessions), name,
                                     str(state / f"keys-{name}"), *options], env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -739,15 +803,21 @@ try:
     message = claude_dir / "skills" / "after-switch" / "SKILL.md"
     bound = {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
     if WINDOWS:
-        timing = {"CLAUDE_SWITCH_REMOTE_DROP": "3", "CLAUDE_SWITCH_REMOTE_BACK": "3", "CLAUDE_SWITCH_REMOTE_WAIT": "25",
-                  "CLAUDE_SWITCH_REMOTE_SETTLE": "1"}
+        # BACK well above a step of the restore, which presses keys in several sessions one after the other and can
+        # take 3 seconds under the load of mutants.py -j 4: a try at each step must not pass for tries BACK apart. WAIT
+        # leaves room for three tries that far apart.
+        timing = {"CLAUDE_SWITCH_REMOTE_DROP": "3", "CLAUDE_SWITCH_REMOTE_BACK": "6", "CLAUDE_SWITCH_REMOTE_WAIT": "35",
+                  "CLAUDE_SWITCH_REMOTE_SETTLE": "1", "CLAUDE_SWITCH_REMOTE_OFF": "1"}
+        # monitoring waits at its prompt while a command of its own runs in the background, a Monitor say: Claude Code
+        # records shell then, not idle.
         records = {name: start_session(name, **options) for name, options in (
             ("idle", {}), ("busy", {"status": "busy"}), ("typing", {"typed": "fix the tests"}),
             ("elsewhere", {"entrypoint": "claude-desktop"}), ("without", {"bridge": False}), ("keeps", {}),
             ("stuck", {"stuck": True}), ("noconsole", {"console": False}), ("deaf", {"deaf": True}),
             ("working", {"bridge": False, "status": "busy"}),
             ("nowhere", {"bridge": False, "entrypoint": "claude-desktop"}),
-            ("unread", {"bridge": False, "console": False}))}
+            ("unread", {"bridge": False, "console": False}), ("monitoring", {"status": "shell"}),
+            ("unmoved", {"status": "shell", "deaf": True}))}
         check("remote, Windows: the stand-in sessions run", all(path.exists() for path in records.values()))
         # Started as console() in usage.py starts it, with no console of its own to leave.
         x, _, line = subprocess.run([sys.executable, "-I", str(share / "usage.py"), "remote", "console",
@@ -756,6 +826,13 @@ try:
                                     creationflags=subprocess.DETACHED_PROCESS).stdout.partition("\t")
         check("remote console: the line of the cursor, read in the console of a session",
               x == "2" and line.startswith(chr(0x276F) + chr(0xA0)) and not line[2:].strip())
+        screen = subprocess.run([sys.executable, "-I", str(share / "usage.py"), "remote", "console",
+                                 str(read(records["typing"])["pid"]), "screen"], env=env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=60,
+                                creationflags=subprocess.DETACHED_PROCESS).stdout.splitlines()
+        check("remote console: the lines the console of a session shows, as many as its window has",
+              len(screen) > 1 and screen[0] == chr(0x276F) + chr(0xA0) + "fix the tests"
+              and not any(text.strip() for text in screen[1:]))
         keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor"}}]}),
                                encoding="utf-8")
         # The switches above wrote /after-switch already.
@@ -786,7 +863,7 @@ try:
         check("remote held: Remote Control a switch would take for good, outside a terminal or its console unread",
               result.returncode == 0 and sorted(result.stdout.split()) == ["elsewhere", "noconsole"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
-        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole", "deaf"):
+        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole", "deaf", "monitoring", "unmoved"):
             update(records[name], bridgeSessionId=None)
         # Another switch before they're back: the sessions that wait stay as they were, a session with Remote Control
         # on starts again.
@@ -822,6 +899,8 @@ try:
         outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
         check("remote restore: back where the key was pressed and took, with text typed at the prompt or not",
               all(outcomes.get(name) == "back" for name in ("idle", "busy", "typing", "deaf")))
+        check("remote restore: back where the session waits at its prompt while a command of its own runs",
+              outcomes.get("monitoring") == "back" and outcomes.get("unmoved") == "back")
         check("remote restore: lost where nothing can press it, or it didn't take",
               all(outcomes.get(name) == "lost" for name in ("elsewhere", "stuck", "noconsole")))
         check("remote restore: told where /after-switch took in a session without Remote Control",
@@ -832,6 +911,10 @@ try:
         typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
         check("remote restore: Ctrl+X Ctrl+Q at the prompt of each console, with text typed or not, then Ctrl+X Ctrl+R",
               all(typed[name] == "\x18\x11\x18\x12" for name in ("idle", "busy", "typing")))
+        check("remote restore: both keys where a command of the session runs in the background",
+              typed["monitoring"] == "\x18\x11\x18\x12")
+        check("remote restore: /after-switch again where it didn't take there, 3 times in all",
+              typed["unmoved"] == "\x18\x11" + "\x18\x12" * 3)
         check("remote restore: /remote-control typed at the empty prompt when the key didn't take, 3 tries in all",
               typed["stuck"] == "\x18\x11" + "/remote-control\r" * 2)
         check("remote restore: /after-switch in a session without Remote Control too", typed["without"] == "\x18\x12")
@@ -840,8 +923,8 @@ try:
         check("remote restore: nothing in a session in use", typed["working"] == "")
         check("remote restore: nothing where there's no console to press it in, or it can't be read",
               not any(typed[name] for name in ("elsewhere", "keeps", "noconsole", "nowhere", "unread")))
-        check("remote restore: only in an idle session",
-              all(entry["status"] == "idle" for name in records for entry in keys_of(name)))
+        check("remote restore: only in a session at its prompt",
+              all(entry["status"] in ("idle", "shell") for name in records for entry in keys_of(name)))
         stuck, deaf = keys_of("stuck"), keys_of("deaf")
         check("remote restore: the second key of a chord a moment after Ctrl+X, Enter a moment after the text, so "
               "neither reads as a paste",
@@ -850,9 +933,9 @@ try:
               and len(stuck) == 34 and stuck[1]["at"] - stuck[0]["at"] >= 0.25
               and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 0.4 for at in (17, 33)))
         check("remote restore: the next try once the last had time to take",
-              len(stuck) == 34 and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 2.9 for at in (2, 18)))
+              len(stuck) == 34 and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 5.5 for at in (2, 18)))
         check("remote restore: the next /after-switch once the last had time to take",
-              len(deaf) == 8 and all(deaf[at]["at"] - deaf[at - 2]["at"] >= 2.9 for at in (5, 7)))
+              len(deaf) == 8 and all(deaf[at]["at"] - deaf[at - 2]["at"] >= 5.5 for at in (5, 7)))
         check("remote restore: nothing left", not (store / ".remote.json").exists())
         result = remote("held", **timing)
         check("remote held: none once those sessions have it off", result.returncode == 1 and result.stdout == "")
@@ -942,11 +1025,62 @@ try:
         keybindings.unlink()
         message.unlink(missing_ok=True)
 
+        # Claude Code keeps Remote Control on for 10 seconds after it dropped it, and /remote-control opens its dialog
+        # until then, which the session waits on. The key goes once it's off, counted from the drop, and a dialog the
+        # key opened anyway is closed with Escape in the console of the session, as its Continue does, for one more try
+        # as long after. One Escape a try at most, never into another dialog, nor at a prompt where the words of the
+        # dialog only show. Ctrl+X Ctrl+R is the user's here, so no /after-switch follows.
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+x ctrl+r": None}}]}),
+                               encoding="utf-8")
+        records = {name: start_session(name, **options) for name, options in (
+            ("early", {}), ("late", {}), ("enrolling", {"asks": "  Sign in to enroll this device for Remote Control."}),
+            ("quoting", {"stuck": True, "quoting": True}), ("stubborn", {"stubborn": True}))}
+        remote("save", **timing)
+        timings = {**timing, "CLAUDE_SWITCH_REMOTE_OFF": "7", "CLAUDE_SWITCH_REMOTE_BACK": "6",
+                   "CLAUDE_SWITCH_REMOTE_DROP": "10", "CLAUDE_SWITCH_REMOTE_WAIT": "40"}
+        later = subprocess.Popen([sys.executable, "-I", str(share / "usage.py"), "remote", "restore"],
+                                 env=dict(env, **timings), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                 encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        # Long enough after the switch that a wait counted from it would end before the one counted from the drop.
+        time.sleep(4.5)
+        dropped = time.time()
+        for name, off in (("early", 5.2), ("late", 13), ("stubborn", 3600)):
+            (state / f"keys-{name}.off").write_text(str(dropped + off), encoding="utf-8")
+        for path in records.values():
+            update(path, bridgeSessionId=None)
+        said, _ = later.communicate(timeout=180)
+        outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
+        typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
+        early, late = keys_of("early"), keys_of("late")
+        check("remote restore: the key once Claude Code turned Remote Control off, where it takes the first time",
+              outcomes.get("early") == "back" and typed["early"] == "\x18\x11")
+        check("remote restore: the key that long after the drop, not after the switch",
+              bool(early) and early[0]["at"] - dropped >= 6.9)
+        check("remote restore: a dialog of Remote Control the key opened closed with Escape in its console, then "
+              "/remote-control typed", outcomes.get("late") == "back" and typed["late"] == "\x18\x11\x1b/remote-control\r")
+        check("remote restore: the next try as long after Escape as after the drop",
+              len(late) == 19 and late[3]["at"] - late[2]["at"] >= 6.9)
+        check("remote restore: no Escape into another dialog the key opened",
+              outcomes.get("enrolling") == "lost" and typed["enrolling"] == "\x18\x11")
+        check("remote restore: no Escape at a prompt where the words of the dialog only show",
+              outcomes.get("quoting") == "lost" and typed["quoting"].startswith("\x18\x11")
+              and "\x1b" not in typed["quoting"])
+        check("remote restore: one Escape a try where the dialog stays",
+              outcomes.get("stubborn") == "lost" and typed["stubborn"] == "\x18\x11\x1b")
+        for process in fixtures:
+            process.kill()
+            process.wait()
+        fixtures.clear()
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        keybindings.unlink()
+        message.unlink(missing_ok=True)
+
     # A switch remembers the running sessions, and which have Remote Control on, and claude-switch remote, started
     # apart, presses Ctrl+X Ctrl+Q there, which it binds to /remote-control, once Claude Code dropped it and the session
     # waits idle at its prompt, then Ctrl+X Ctrl+R, which it binds to /after-switch. No root service here.
     timing = {"CLAUDE_SWITCH_REMOTE_DROP": "10", "CLAUDE_SWITCH_REMOTE_BACK": "10", "CLAUDE_SWITCH_REMOTE_WAIT": "20",
-              "CLAUDE_SWITCH_REMOTE_SETTLE": "1"}
+              "CLAUDE_SWITCH_REMOTE_SETTLE": "1", "CLAUDE_SWITCH_REMOTE_OFF": "1"}
     if WINDOWS:
         rc_record = start_session("rc-session")
 

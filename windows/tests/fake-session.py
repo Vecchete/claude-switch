@@ -8,8 +8,13 @@ within 3 seconds sets statusUpdatedAt there, as the turn /after-switch starts do
 as it is. With --no-console it is started with no console at all (DETACHED_PROCESS): it only writes its record and
 waits, a session of a terminal whose console nothing can read. Windows only.
 
+Before the time LOG.off holds, in seconds since 1970, those keys open the dialog of Remote Control instead, as
+/remote-control does until Claude Code turned Remote Control off, and with --asks they open the dialog TEXT: the
+session waits on it, its record says so, and the console shows it alone. Escape, or Enter on its Continue, closes it
+and shows the prompt again, unless --stubborn. With --quoting the words of that dialog show above the prompt.
+
 Usage: fake-session.py SESSIONS NAME LOG [--status STATUS] [--typed TEXT] [--entrypoint NAME] [--no-bridge] [--stuck]
-                       [--deaf] [--no-console]
+                       [--deaf] [--no-console] [--asks TEXT] [--stubborn] [--quoting]
 """
 import argparse
 import ctypes
@@ -31,19 +36,62 @@ def creation_time():
     return str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
 
 
-def show(text):
-    """TEXT in this console from where its cursor is, which stays after it."""
+# The dialog /remote-control opens while Remote Control is still on after Claude Code dropped it, as Claude Code 2.1.332
+# draws it, shorter, ending with its keys, where the cursor stays.
+DIALOG = "\r\n".join([
+    "  Remote Control",
+    "",
+    "  × Remote Control isn't connected.",
+    "  signed-in claude.ai account or organization changed on this machine",
+    "",
+    "    Disconnect this session",
+    "  ❯ Continue",
+    "",
+    "  ↑/↓ to navigate · Enter to select · Esc to close",
+])
+
+
+class Coord(ctypes.Structure):
+    _fields_ = (("X", wintypes.SHORT), ("Y", wintypes.SHORT))
+
+
+class Buffer(ctypes.Structure):
+    _fields_ = (("dwSize", Coord), ("dwCursorPosition", Coord), ("wAttributes", wintypes.WORD),
+                ("srWindow", wintypes.SMALL_RECT), ("dwMaximumWindowSize", Coord))
+
+
+def show(text, clear=False):
+    """TEXT in this console from where its cursor is, which stays after it. With CLEAR, on a console emptied first, from
+    its top."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = wintypes.HANDLE
     kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
                                    wintypes.DWORD, wintypes.HANDLE)
     kernel.WriteConsoleW.argtypes = (wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
                                      wintypes.LPVOID)
+    kernel.GetConsoleScreenBufferInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(Buffer))
+    kernel.FillConsoleOutputCharacterW.argtypes = (wintypes.HANDLE, wintypes.WCHAR, wintypes.DWORD, Coord,
+                                                   ctypes.POINTER(wintypes.DWORD))
+    kernel.SetConsoleCursorPosition.argtypes = (wintypes.HANDLE, Coord)
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     handle = kernel.CreateFileW("CONOUT$", 0xC0000000, 3, None, 3, 0, None)
     written = wintypes.DWORD()
+    if clear:
+        buffer = Buffer()
+        kernel.GetConsoleScreenBufferInfo(handle, ctypes.byref(buffer))
+        kernel.FillConsoleOutputCharacterW(handle, " ", buffer.dwSize.X * buffer.dwSize.Y, Coord(0, 0),
+                                           ctypes.byref(written))
+        kernel.SetConsoleCursorPosition(handle, Coord(0, 0))
     kernel.WriteConsoleW(handle, text, len(text), ctypes.byref(written), None)
     kernel.CloseHandle(handle)
+
+
+def remote_off_at(log):
+    """When Claude Code turns Remote Control off in this session, from LOG.off: 0 when nothing says so."""
+    try:
+        return float(pathlib.Path(f"{log}.off").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
 
 
 def read(path):
@@ -81,10 +129,14 @@ def main():
     parser.add_argument("--stuck", action="store_true")
     parser.add_argument("--deaf", action="store_true")
     parser.add_argument("--no-console", action="store_true")
+    parser.add_argument("--asks", default="")
+    parser.add_argument("--stubborn", action="store_true")
+    parser.add_argument("--quoting", action="store_true")
     arguments = parser.parse_args()
     record = pathlib.Path(arguments.sessions) / f"{os.getpid()}.json"
+    prompt = chr(0x276F) + chr(0xA0) + arguments.typed
     if not arguments.no_console:
-        show(chr(0x276F) + chr(0xA0) + arguments.typed)
+        show(("  × Remote Control isn't connected.\r\n\r\n" if arguments.quoting else "") + prompt)
     data = {"pid": os.getpid(), "procStart": creation_time(), "kind": "interactive", "status": arguments.status,
             "name": arguments.name, "entrypoint": arguments.entrypoint}
     if not arguments.no_bridge:
@@ -92,29 +144,50 @@ def main():
     put(record, data)
     while arguments.no_console:
         time.sleep(60)
-    typed, chord = "", None
+
+    def remote_control():
+        """What /remote-control does here: a dialog the session waits on, True, until Claude Code turned Remote Control
+        off or with --asks, else Remote Control on, unless --stuck."""
+        if arguments.asks or time.time() < remote_off_at(arguments.log):
+            show(arguments.asks or DIALOG, clear=True)
+            put(record, dict(read(record), status="waiting", waitingFor="dialog open"))
+            return True
+        if not arguments.stuck:
+            put(record, dict(read(record), bridgeSessionId="session_new"))
+        return False
+
+    typed, chord, dialog = "", None, False
     with open(arguments.log, "a", encoding="utf-8") as log:
         while True:
             key = msvcrt.getwch()
             log.write(json.dumps({"key": key, "status": read(record).get("status"), "at": time.time()}) + "\n")
             log.flush()
+            if dialog:
+                # The dialog takes the keys: Escape, or Enter on its Continue, closes it.
+                if key in ("\x1b", "\r") and not arguments.stubborn:
+                    dialog = False
+                    show(prompt, clear=True)
+                    data = read(record)
+                    data.pop("waitingFor", None)
+                    put(record, dict(data, status="idle"))
+                continue
             # Claude Code waits 3 seconds for the second key of a chord, and a key a binding takes isn't typed.
             if key == "\x18":
                 chord = time.monotonic()
                 continue
             if key in ("\x11", "\x12") and chord is not None and time.monotonic() - chord <= 3:
                 chord = None
-                if key == "\x11" and not arguments.stuck:
-                    put(record, dict(read(record), bridgeSessionId="session_new"))
-                elif key == "\x12" and not arguments.deaf:
+                if key == "\x11":
+                    dialog = remote_control()
+                elif not arguments.deaf:
                     put(record, dict(read(record), statusUpdatedAt=int(time.time() * 1000)))
                 continue
             chord = None
             if key != "\r":
                 typed += key
                 continue
-            if typed == "/remote-control" and not arguments.stuck:
-                put(record, dict(read(record), bridgeSessionId="session_new"))
+            if typed == "/remote-control":
+                dialog = remote_control()
             typed = ""
 
 

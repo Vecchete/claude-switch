@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: test-prompt.sh SCRIPT USAGE_PY. The prompt claude-switch opens in a terminal, driven by its keys on scratch
 # HOMEs: the accounts in their order and how they move, the checkboxes of automatic switching, a, r, d and q, and how it
-# draws. Only the Linux version has this prompt: the Windows port keeps a numbered one, which its own suites hold.
+# draws. windows/tests/run.sh runs it against the Windows port too, and windows/tests/test-prompt.py drives that one in a
+# console of Windows.
 set -u
 SCRIPT=$(readlink -f "$1")
 USAGE_PY=$(readlink -f "$2")

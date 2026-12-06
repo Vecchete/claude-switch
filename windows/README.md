@@ -5,21 +5,11 @@ few things were never run there for real yet, see [Status](#status) and
 [Not verified yet](#not-verified-yet).
 
 The port follows `bin/claude-switch`, `share/chrome-host.py`, `share/desktop.py` and `share/usage.py` as of
-commit e68430b, [gateway keys](../docs/gateway-keys.md) and [automatic switching](../docs/auto.md) included. When the Linux version changes, the port changes with it:
-`windows/tests/run.sh` says on Linux whether it still behaves the same, and `windows\tests\run.ps1` checks
-on Windows what only Windows does.
-
-Not in the port yet: the list of the accounts that `claude-switch` opens on Linux, driven by the arrow keys,
-where the accounts move in the order automatic switching takes them, an order of your own with
-`claude-switch order`, and the 5-hour limit that `claude-switch auto 5-hour on` counts. The port keeps its
-numbered prompt, ranks the accounts by kind, and counts the week alone, so `windows/tests/run.sh` fails the
-checks of those in the switch, auto and usage suites until it follows. After a switch, it presses Ctrl+X
-Ctrl+Q a second after a session dropped Remote Control, while Claude Code keeps it on for 10 seconds after
-the drop, so the key opens the dialog `Remote Control isn't connected.` instead, and the session waits on
-it. Linux presses it 15 seconds after the drop, and closes that dialog with Esc in tmux when it opens anyway.
-The port also presses only in a session whose record says `idle`, while Claude Code records `shell` for a
-session at its prompt with a command of its own running in the background, a Monitor for one: Linux presses
-there too.
+commit c0ea289, [gateway keys](../docs/gateway-keys.md), [automatic switching](../docs/auto.md), an order of
+your own, the 5-hour limit and the list of the accounts driven by the arrow keys included. When the Linux
+version changes, the port changes with it: `windows/tests/run.sh` says on Linux whether it still behaves the
+same, and `windows\tests\run.ps1` checks on Windows what only Windows does. The service `claude-switch-remote`
+of Linux has no part on Windows, see [Where things are](#where-things-are).
 
 A switch moves the same things as on Linux: the login of Claude Code, the claude.ai session in Chrome,
 the sign-in of Claude Desktop, and with the last two the Remote Control registration of each account. A
@@ -36,11 +26,12 @@ per account, which go over to the next account.
 | Part | Files | State |
 |---|---|---|
 | The command | `claude-switch.py`, `claude-switch.cmd` | Runs on Windows: the store, `list` and `rename`. No real switch yet |
+| The list | `claude-switch.py` | Driven by its keys in consoles of their own with no window, Shift, Alt and Ctrl with the arrows included, also in a console a program left sending the sequences of a terminal: it redraws in place, hides the cursor while it waits, and gives the console its modes back. Not opened by hand in Windows Terminal or the console of Windows yet |
 | Gateway keys | `claude-switch.py` | `key import`, `add`, `renew` and `remove` and the switches to and from a key pass on scratch profiles, on Windows and on Linux. An Anthropic API key was kept for real from the prompt on the test machine. Not tried against a real gateway yet |
-| Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, the LEFT column, the watch and the hook pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
+| Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. Never quit or switched for real |
-| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt included, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, and Claude Code 2.1.302 took an Enter written the same way in its own console. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
+| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early and a session whose record says `shell` included, and Claude Code 2.1.302 took an Enter written the same way in its own console. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Ran from Task Scheduler with result 0, and wrote its log |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
 | Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9 |
@@ -69,11 +60,14 @@ per account, which go over to the next account.
 
 3. Run `claude-switch login` once for each account, then `claude-switch NAME`. A gateway key is kept with
    `claude-switch key import NAME` or `claude-switch key add NAME`, see
-   [Gateway keys](../docs/gateway-keys.md). In the prompt, `a` asks for the kind of account first: `s` signs
-   in a subscription, and `k` keeps an API key or a gateway key. It asks for a name, the URL of the gateway
-   (Enter for the Anthropic API) and then the key, which shows as you paste it. Last it asks whether to
-   switch to the new account once it's added, no by default. `d` deletes an account, after a question
-   that says no by default. `claude-switch help` has the rest.
+   [Gateway keys](../docs/gateway-keys.md). `claude-switch` alone opens the list of the accounts, as on
+   Linux (see [The list](../README.md#the-list)): Up and Down choose, Enter switches, Shift+Up and Shift+Down
+   move the account chosen in the order automatic switching takes them, and so do Alt or Ctrl with the arrows
+   and `+` and `-`. In it `a` asks for the kind of account first: `s` signs in a subscription, and `k` keeps
+   an API key or a gateway key. It asks for a name, the URL of the gateway (Enter for the Anthropic API) and
+   then the key, which shows as you paste it. Last it asks whether to switch to the new account once it's
+   added, no by default. `r` renames the account chosen, `d` deletes it after a question that says no by
+   default, and `q` or Esc quits. `claude-switch help` has the rest.
 
 ## Where things are
 
@@ -87,7 +81,7 @@ The places of the Linux version, under the user profile:
 | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` | Where the entries of a gateway key go, in its `env` |
 | `~/.claude/keybindings.json` | `%USERPROFILE%\.claude\keybindings.json` | Where Ctrl+X Ctrl+Q is bound to `/remote-control` and Ctrl+X Ctrl+R to `/after-switch`, beside the keys of the user |
 | `~/.claude/skills/after-switch/SKILL.md` | `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` | `/after-switch`, what each running session is asked after a switch, written when it isn't there |
-| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, the gateway keys (`key_<name>.json`), the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.usage\`, `.hold`, `.switched`, `.woken\` and `.auto.log`, and `.remote.json`, the running sessions of the last switch |
+| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, the gateway keys (`key_<name>.json`), the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.order` (an order of your own, UTF-8 with LF line ends), `.auto-5-hour`, `.usage\`, `.hold`, `.switched`, `.woken\` and `.auto.log`, and `.remote.json`, the running sessions of the last switch |
 | | `%USERPROFILE%\.claude-accounts\.desktop\<accountUuid>.web\` | The storage of Desktop's window as each account left it, from which what the account lost comes back |
 | The systemd timer `claude-switch-refresh` | The scheduled task `claude-switch-refresh` | 2 and 15 minutes after logon, then every 4 hours |
 | The systemd timer `claude-switch-watch` | The scheduled task `claude-switch-watch` | Every 5 minutes, turned on only while automatic switching is |
@@ -98,7 +92,8 @@ The places of the Linux version, under the user profile:
 | `flock` on `.lock` | A byte range lock on the same file | One switch, sign-in or refresh at a time |
 | The socket `.chrome.sock` | The pipe `\\.\pipe\claude-switch-chrome-USERNAME` | claude-switch to the Chrome host |
 | `notify-send` | A toast through Windows PowerShell 5.1 | Notifications |
-| The tmux pane of a session | The console of the session | Where Ctrl+X Ctrl+Q and Ctrl+X Ctrl+R are pressed after a switch |
+| The terminal, read with `read -rsn1` | The console, read with `ReadConsoleInputW` | Where the list `claude-switch` opens reads its keys |
+| The tmux pane of a session | The console of the session | Where Ctrl+X Ctrl+Q and Ctrl+X Ctrl+R are pressed after a switch, and Esc into the dialog of Remote Control |
 | The service `claude-switch-remote`, run as root | None | What presses the keys in a session outside tmux. A console takes key presses from any process of the same user |
 | `systemd-run --user --scope` | A process with no console, out of the job of the task or the hook | Where `claude-switch remote` runs after a switch |
 
@@ -160,6 +155,24 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   on, as tmux gives it on Linux, and writes key presses into the input of the console, with Ctrl down and
   up around each letter of the key, as a keyboard sends them. A console only shows the program that owns
   it and has no copy mode for keys to go to, so those two checks of Linux have nothing to check there.
+- As on Linux, the key goes 15 seconds after the drop: Claude Code keeps Remote Control on for 10 seconds
+  after it dropped it, and until then `/remote-control` opens the dialog `Remote Control isn't connected.`
+  instead. A session counts as waiting at its prompt when its record says `idle`, or `shell`, which Claude
+  Code records while a command of its own runs in the background, a Monitor for one. When the key opened
+  that dialog anyway, Esc closes it in the console of the session, once a try, where Linux sends it in tmux:
+  `usage.py remote console` reads the lines of the window of the console, and Esc goes only when the record
+  says the session waits on a dialog and one of those lines is the one of that dialog.
+- The list `claude-switch` opens reads each key from the console as it's pressed, with
+  `ReadConsoleInputW`, and makes of it the sequence a terminal sends, so Shift, Alt and Ctrl with the arrows
+  move the account chosen in Windows Terminal and in the console of Windows alike. A console that another
+  program left with `ENABLE_VIRTUAL_TERMINAL_INPUT` on hands each key over as that sequence already, a
+  character at a time, and the list puts it back together as on Linux, the console left in that mode. Turning
+  the mode off wouldn't help a key already typed: the console makes the sequence as the key comes in, not as
+  it's read. The list draws with the virtual terminal processing of the console, turned on for it and back to
+  what it was at the end: the block redraws in place, the row chosen in reverse video, the cursor hidden
+  while it waits. Where the console can't take it, before Windows 10, a new block goes below the last one, as
+  with `TERM=dumb`: Windows seldom sets `TERM`, so only `dumb` counts there. Ctrl+C ends it as a stop, also
+  in a console a program left without processed input.
 - `keybindings.json` is read and written as UTF-8 with LF line ends. Windows can't replace a file marked
   read-only, so one marked that way stays as it is, `/remote-control` is typed at an empty prompt, and
   `/after-switch` goes nowhere.
@@ -244,49 +257,51 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 
 ## Tests
 
-On Linux (Ubuntu 24.04, with `jq`), on 2026-11-21, `windows/tests/run.sh` ran the suites of the Linux
-version of commit 301e3aa against the port, with what only Linux does in place of what only Windows does:
+In WSL on the test machine (Ubuntu 26.04.1, Python 3.14.4, `jq` 1.8.1), on 2026-12-06, `windows/tests/run.sh`
+ran the suites of the Linux version of commit c0ea289 against the port, each started with no controlling
+terminal, with what only Linux does in place of what only Windows does:
 
 | Suite | Run against | Checks |
 |---|---|---|
-| `tests/test-switch.sh` | `claude-switch.py` | 101 passed |
+| `tests/test-switch.sh` | `claude-switch.py` | 96 passed |
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
-| `tests/test-keys.sh` | `claude-switch.py` | 153 passed |
-| `tests/test-usage.py` | `usage.py` | 73 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 101 passed |
+| `tests/test-keys.sh` | `claude-switch.py` | 168 passed |
+| `tests/test-usage.py` | `usage.py` | 161 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 154 passed |
+| `tests/test-prompt.sh` | `claude-switch.py` | 71 passed |
 | `tests/test-switch-desktop.sh` | `claude-switch.py` | 17 passed |
 | `tests/test-switch-chrome.py` | `claude-switch.py` and `chrome-host.py` | 11 passed |
 | `tests/test-chrome-host.py` | `chrome-host.py` | 57 passed |
 | `tests/test-desktop.py` | `desktop.py` | 60 passed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 51 passed |
-| `windows/tests/test-keys.py` | `claude-switch.py` | 161 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 100 passed |
+| `windows/tests/test-keys.py` | `claude-switch.py` | 191 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 141 passed |
 
-That machine had no `pwsh`, so `test-powershell.ps1` ran on Windows only. In WSL on the test machine
-(Ubuntu 26.04, Python 3.14.4), which has no `jq`, the Python suites of commit 4aa0fd5 passed on 2026-11-23,
-each started with no controlling terminal: `test-switch.py` 51, `test-keys.py` 161, `test-auto.py` 116,
-`tests/test-usage.py` 103, `tests/test-desktop.py` 60, `tests/test-chrome-host.py` 57 and
-`tests/test-switch-chrome.py` 11. Started from a shell with a terminal, 2 root-service checks of
-`tests/test-usage.py` fail against `share/usage.py` as well: the processes it starts inherit that terminal. The
-shell suites of `tests/` wait for a machine with `jq`.
+WSL has no `pwsh`, so `test-powershell.ps1` runs on Windows only. On 2026-11-23, started from a shell with a
+terminal, 2 root-service checks of `tests/test-usage.py` failed against `share/usage.py` as well: the processes
+it starts inherit that terminal.
 
-On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-11-23,
+On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-12-06,
 `windows\tests\run.ps1` ran:
 
 | Suite | Run against | Checks |
 |---|---|---|
 | `windows/tests/test-switch.py` | `claude-switch.py` | 56 passed |
-| `windows/tests/test-keys.py` | `claude-switch.py` | 162 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 161 passed |
+| `windows/tests/test-keys.py` | `claude-switch.py` | 192 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 196 passed |
+| `windows/tests/test-prompt.py` | `claude-switch.py` | 34 passed |
 | `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 88 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
-| `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 48 passed |
+| `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 53 passed |
 
 `windows/tests/mutants.py` breaks the Windows guards, those of the gateway keys, those of automatic switching,
-those that bring Remote Control back after a switch and those of their Tab completion one at a time, in a copy:
-225 of 225 killed. Eight runs of `test-keys.py` at once, the load of `mutants.py -j 8`, and four runs of
-`test-auto.py` at once, the load of `mutants.py -j 4`, all passed, so no mutant was killed by a check that fails
-under load.
+those that bring Remote Control back after a switch, those of the list and those of their Tab completion
+one at a time, in a copy. On 2026-12-06 the 254 mutants of `claude-switch.py`, `usage.py`, `completion.ps1`
+and `chrome-host.py` were all killed. `desktop.py` and `localstorage.py` haven't changed since 2026-11-23,
+when their 66 mutants were all killed. Four runs of `test-keys.py` at once, the load of `mutants.py -j 4`,
+passed, and so did four of `test-auto.py` and four of `test-prompt.py`, so no mutant was killed by a check
+that fails under load. The 3 mutants of `chrome-host.py` ran one at a time, as the suite of the Chrome host
+depends on timing.
 
 `test-desktop.py` writes and reads the Local Storage of Desktop with its own code, after the formats of
 LevelDB, so a mistake of `localstorage.py` can't hide behind the same mistake in the test. On a copy of a
@@ -296,14 +311,17 @@ ran on a copy of real Desktop data, from one account to the other and back: only
 and no setting was lost.
 
 The suites of `tests/` drive bash, symbolic links and `/proc`, so they stay on Linux. On Windows,
-`test-keys.py`, `test-auto.py`, `test-desktop.py` and `test-chrome.py` take their place, with a scratch
-profile, a stand-in usage endpoint and gateway on the machine itself, a
-stand-in claude, stand-in processes that hold files the way Desktop does, and a pipe named after a user of
-their own. Every run that could end a process gets a stand-in taskkill, so they never touch the real
-accounts, Chrome or Desktop. `test-keys.py` and `test-auto.py` give a folder of their scratch profile an
-ACL that denies making files, and remove it again before they delete the folder. `test-auto.py` keeps its
+`test-keys.py`, `test-auto.py`, `test-prompt.py`, `test-desktop.py` and `test-chrome.py` take their place,
+with a scratch profile, a stand-in usage endpoint and gateway on the machine itself, a stand-in claude,
+stand-in processes that hold files the way Desktop does, and a pipe named after a user of their own. Every
+run that could end a process gets a stand-in taskkill, so they never touch the real accounts, Chrome or
+Desktop. `test-keys.py` and `test-auto.py` give a folder of their scratch profile an ACL that denies making
+files, and remove it again before they delete the folder. `test-auto.py` keeps its
 profile under a path that isn't ASCII. It also starts stand-in sessions of Claude Code in consoles of their
 own with no window (`fake-session.py`), lets a switch type in them, and reads what each one got and when.
+`test-prompt.py` opens the list in consoles of their own with no window, writes key presses into them and
+reads their screen back (`console-keys.py`), also in a console a program left sending the sequences of a
+terminal.
 
 ## Behavior seen on Windows
 
@@ -348,6 +366,12 @@ These were read on the test machine, without changing anything:
   screen, in a console with no window, and went on to the next one.
 - In a console that is not Windows Terminal, Claude Code 2.1.302 drew the pointer of that first menu as
   `>`. claude-switch takes `>` for the prompt as well as `❯`.
+- In a console Windows started with no window, once its virtual terminal processing was on, `ESC[?25l` hid
+  the cursor as `GetConsoleCursorInfo` reads it, and what was drawn after `ESC[7m` read back with
+  `COMMON_LVB_REVERSE_VIDEO` in its attributes. Key events written with Shift, Alt or Ctrl in their control
+  key state came back that way to `ReadConsoleInputW`. With `ENABLE_VIRTUAL_TERMINAL_INPUT` on, Shift+Down
+  came back as `ESC[1;2B` instead, a key event for each character with no virtual key, and only its release
+  as the key itself. Turning that mode off after the key was written and before the read changed nothing.
 - Each session Claude Code runs writes a record in `~/.claude/sessions`, named after its process id, with
   its `entrypoint` (`cli` in a terminal, `claude-desktop` for a Code session of Desktop), its `status`
   (`busy` or `idle`) and, while Remote Control is on, its `bridgeSessionId`. The records of Claude Code
@@ -382,6 +406,12 @@ What a tester on Windows can still check:
 10. With automatic switching on and a Code session of Desktop that has Remote Control on, let a better
     account have room: the machine should stay, say so once a day, and say what it waits for in
     `claude-switch auto`. It should move on once that session ends or the account in use runs out.
+11. Open `claude-switch` in Windows Terminal, in the console of Windows and in the terminal of an editor:
+    Up and Down, Shift, Alt and Ctrl with the arrows, `+` and `-`, both checkboxes, `a`, `r`, `d`, `q` and
+    Esc. The block should redraw in place, and the cursor show again at the end.
+12. After a switch to another claude.ai account, in a session where Ctrl+X Ctrl+Q came too early and opened
+    `Remote Control isn't connected.`, Esc should close it and Remote Control come back 15 seconds later. A
+    session with a Monitor running should get both keys.
 
 ## Sources
 
@@ -414,6 +444,14 @@ What a tester on Windows can still check:
   https://learn.microsoft.com/en-us/windows/console/readconsoleoutputcharacter
 - `DETACHED_PROCESS` starts a console program with no console, and `CREATE_BREAKAWAY_FROM_JOB` needs a job
   that allows it: https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags
+- A key event carries the state of Shift, Alt and Ctrl, and Ctrl+C isn't put in the input buffer in processed
+  mode: https://learn.microsoft.com/windows/console/key-event-record-str,
+  https://learn.microsoft.com/windows/console/console-input-buffer
+- `ENABLE_VIRTUAL_TERMINAL_PROCESSING` draws the sequences written to the console,
+  `ENABLE_VIRTUAL_TERMINAL_INPUT` turns the keys typed into sequences, and `ESC[?25l` and `ESC[?25h` hide
+  and show the cursor:
+  https://learn.microsoft.com/windows/console/setconsolemode,
+  https://learn.microsoft.com/windows/console/console-virtual-terminal-sequences
 - Claude Code reads `~/.claude/keybindings.json` again when it changes, runs `/<name>` for
   `command:<name>`, waits 3 seconds for the next key of a chord, and at the prompt types a key only when no
   binding takes it: https://code.claude.com/docs/en/keybindings

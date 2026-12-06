@@ -261,6 +261,25 @@ try:
         run("key", "import", "gw1")
         run("key", "add", "gw2", "--like", "gw1", "--base-url", "https://gw2.example", token="G2-secret\n")
 
+    # The prompt needs a terminal, so it runs here with q pressed in it: its keys are given to read_key, and the answers
+    # to its questions to input. windows/tests/test-prompt.py presses them in a console.
+    prompt = root / "prompt.py"
+    prompt.write_text(
+        "import builtins, importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "module.read_key = lambda menu: 'q'\n"
+        "builtins.input = lambda question='': ''\n"
+        "try:\n"
+        "    module.cmd_prompt()\n"
+        "finally:\n"
+        "    module.cleanup()\n", encoding="utf-8")
+
+    def prompted():
+        return out(subprocess.run([sys.executable, "-I", str(prompt), str(SCRIPT)], env=P.env, cwd=P.home, input="",
+                                  capture_output=True, text=True, encoding="utf-8", timeout=180))
+
     # From a key to a claude.ai account other than the live login: the login changes and the key goes out.
     fresh("to-other")
     run("gw2")
@@ -359,6 +378,7 @@ try:
     result = run("list")
     check("several: list says so", "several accounts keep, which can't be told apart" in out(result))
     check("several: list marks no account", not any(line.startswith("*") for line in result.stdout.splitlines()))
+    check("several: the prompt says so", "several accounts keep" in prompted())
 
     # Two keys with the same token at two gateways are two accounts.
     fresh("same-token")
@@ -686,25 +706,9 @@ try:
     check("a cloud provider before a key: list says so",
           "sets CLAUDE_CODE_USE_BEDROCK, which claude uses before gw2" in out(run("list")))
 
-    # The prompt marks what list marks. It needs a terminal, so it runs here with q typed in.
+    # The prompt marks what list marks.
     fresh("prompt")
     run("gw2")
-    prompt = root / "prompt.py"
-    prompt.write_text(
-        "import builtins, importlib.util, sys\n"
-        "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
-        "module = importlib.util.module_from_spec(spec)\n"
-        "spec.loader.exec_module(module)\n"
-        "builtins.input = lambda question='': 'q'\n"
-        "try:\n"
-        "    module.cmd_prompt()\n"
-        "finally:\n"
-        "    module.cleanup()\n", encoding="utf-8")
-
-    def prompted():
-        return out(subprocess.run([sys.executable, "-I", str(prompt), str(SCRIPT)], env=P.env, cwd=P.home, input="",
-                                  capture_output=True, text=True, encoding="utf-8", timeout=180))
-
     shown = prompted().splitlines()
     check("the prompt marks the active key", any("gw2" in line and "active" in line for line in shown))
     check("the prompt doesn't mark the login", not any("a@example.com" in line and "active" in line for line in shown))
@@ -714,42 +718,43 @@ try:
           and any("gw2.example" in line and "active" in line for line in text.splitlines()))
     check("the prompt prints no token", no_secret(text))
 
-    # A key another tool writes while the prompt waits at its first question: the next listing keeps it, after an
-    # answer the prompt doesn't know, and so does a switch from the list it showed before. gw2 stands for its row.
+    # A key another tool writes while the prompt waits for its first key: the next listing keeps it, after a and Enter,
+    # and so does a switch from the list it showed before. gw2 stands for the number of its row there.
     waiting = root / "waiting.py"
     waiting.write_text(
         "import builtins, importlib.util, json, sys\n"
         "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
-        "answers = iter(json.loads(sys.argv[2]))\n"
-        "def answer(question=''):\n"
-        "    if not answer.written:\n"
-        "        answer.written = True\n"
+        "keys = iter(json.loads(sys.argv[2]))\n"
+        "def key(menu):\n"
+        "    if not key.written:\n"
+        "        key.written = True\n"
         "        settings = json.loads(module.SETTINGS.read_text(encoding='utf-8'))\n"
         "        settings['env']['ANTHROPIC_AUTH_TOKEN'] = 'G9-secret'\n"
         "        module.SETTINGS.write_text(json.dumps(settings), encoding='utf-8')\n"
-        "    given = next(answers, 'q')\n"
+        "    given = next(keys, 'q')\n"
         "    if given == 'gw2':\n"
-        "        return str([file.name for file in module.accounts()].index('key_gw2.json') + 1)\n"
+        "        return str([file.name for file in menu.files].index('key_gw2.json') + 1)\n"
         "    return given\n"
-        "answer.written = False\n"
-        "builtins.input = answer\n"
+        "key.written = False\n"
+        "module.read_key = key\n"
+        "builtins.input = lambda question='': ''\n"
         "try:\n"
         "    module.cmd_prompt()\n"
         "finally:\n"
         "    module.cleanup()\n", encoding="utf-8")
 
-    def while_prompt_waits(*answers):
-        return out(subprocess.run([sys.executable, "-I", str(waiting), str(SCRIPT), json.dumps(answers)], env=P.env,
+    def while_prompt_waits(*keys):
+        return out(subprocess.run([sys.executable, "-I", str(waiting), str(SCRIPT), json.dumps(keys)], env=P.env,
                                   cwd=P.home, input="", capture_output=True, text=True, encoding="utf-8", timeout=180))
 
     fresh("prompt-waits")
-    text = while_prompt_waits("x", "q")
+    text = while_prompt_waits("a", "q")
     check("a key written while the prompt waits: the next listing keeps it", "it is kept as gw1.example" in text
           and any(") gw1.example " in line and "active" in line for line in text.splitlines()))
     fresh("prompt-waits-switch")
-    while_prompt_waits("gw2")
+    while_prompt_waits("gw2", "\r")
     kept = key("gw1.example")
     check("a key written while the prompt waits: a switch from its list keeps it first",
           env_of("ANTHROPIC_AUTH_TOKEN") == "G2-secret" and kept.is_file()
@@ -764,8 +769,10 @@ try:
         "spec = importlib.util.spec_from_file_location('claude_switch', sys.argv[1])\n"
         "module = importlib.util.module_from_spec(spec)\n"
         "spec.loader.exec_module(module)\n"
-        "answers = iter(json.loads(sys.argv[2]) + ['q'])\n"
-        "builtins.input = lambda question='': print('ASK', question, flush=True) or next(answers)\n"
+        "keys = iter(json.loads(sys.argv[2]) + ['q'])\n"
+        "answers = iter(json.loads(sys.argv[3]))\n"
+        "module.read_key = lambda menu: next(keys, None)\n"
+        "builtins.input = lambda question='': print('ASK', question, flush=True) or next(answers, '')\n"
         "real = module.run\n"
         "def run(command):\n"
         "    print('RUN', *command[3:], flush=True)\n"
@@ -776,39 +783,39 @@ try:
         "finally:\n"
         "    module.cleanup()\n", encoding="utf-8")
 
-    def answered(*answers, token=""):
-        """The prompt with ANSWERS typed in, then q, and TOKEN on its standard input."""
-        return out(subprocess.run([sys.executable, "-I", str(answering), str(SCRIPT), json.dumps(answers)], env=P.env,
-                                  cwd=P.home, input=token, capture_output=True, text=True, encoding="utf-8",
-                                  timeout=180))
+    def answered(keys, *answers, token=""):
+        """The prompt with KEYS pressed, then q, ANSWERS typed to its questions, and TOKEN on its standard input."""
+        return out(subprocess.run([sys.executable, "-I", str(answering), str(SCRIPT), json.dumps(keys),
+                                   json.dumps(answers)], env=P.env, cwd=P.home, input=token, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=180))
 
-    text = answered("a", "k", "console", "", "", token="K5-secret\n")
+    text = answered(["a"], "k", "console", "", "", token="K5-secret\n")
     kept = read(key("console"))["env"] if key("console").is_file() else {}
     check("a, k and no URL: an Anthropic API key", "RUN key add console --api-key\n" in text
           and kept == {"ANTHROPIC_API_KEY": "K5-secret"})
     check("a, k and no URL: says how to switch to it", "Switch to it with: claude-switch console" in text)
     check("a, k and no URL: prints no token", no_secret(text))
-    text = answered("a", "K", "team", "https://gw5.example", "n", token="T5-secret\n")
+    text = answered(["a"], "K", "team", "https://gw5.example", "n", token="T5-secret\n")
     kept = read(key("team"))["env"] if key("team").is_file() else {}
     check("a, k and a URL: a gateway key", kept == {"ANTHROPIC_BASE_URL": "https://gw5.example",
                                                     "ANTHROPIC_AUTH_TOKEN": "T5-secret"})
     check("a, k and a URL: the key is not switched to", env_of("ANTHROPIC_AUTH_TOKEN") == "G1-secret")
-    text = answered("a", "k", "fast", "https://gw7.example", "y", token="F7-secret\n")
+    text = answered(["a"], "k", "fast", "https://gw7.example", "y", token="F7-secret\n")
     check("a, k and a switch: the key is added with --switch",
           "RUN key add fast --base-url https://gw7.example --switch" in text)
     check("a, k and a switch: the machine is on the new key", env_of("ANTHROPIC_AUTH_TOKEN") == "F7-secret"
           and "Switched to fast, a gateway key" in text and marked("fast"))
-    check("a and s: a sign-in, as a was", "RUN login\n" in answered("a", "s", ""))
-    check("a, s and a switch: a sign-in that switches", "RUN login --switch\n" in answered("a", "s", "Y"))
-    text = answered("a", "")
+    check("a and s: a sign-in, as a was", "RUN login\n" in answered(["a"], "s", ""))
+    check("a, s and a switch: a sign-in that switches", "RUN login --switch\n" in answered(["a"], "s", "Y"))
+    text = answered(["a"], "")
     check("a and Enter: back to the list, nothing run", "RUN" not in text and text.count("Claude Code accounts") == 2)
-    text = answered("a", "x")
+    text = answered(["a"], "x")
     check("a and neither: says what to type", "Type s or k." in text and "RUN" not in text)
-    check("a, k and Enter for the name: back to the list", "RUN" not in answered("a", "k", ""))
-    text = answered("a", "k", "gw1")
+    check("a, k and Enter for the name: back to the list", "RUN" not in answered(["a"], "k", ""))
+    text = answered(["a"], "k", "gw1")
     check("a name already used: refused before the URL is asked",
           "Another account is already called gw1." in text and "RUN" not in text)
-    text = answered("a", "k", "bare", "gw6.example")
+    text = answered(["a"], "k", "bare", "gw6.example")
     check("a URL without https://: refused", "starts with https://" in text and "RUN" not in text
           and not key("bare").exists())
     result = run("key", "import", "other", "--switch")
@@ -834,26 +841,29 @@ try:
     check("the key is asked where it shows as it's typed or pasted", "ASK Gateway key for gw9: " in text
           and "TOKEN True" in text)
 
-    # d deletes an account: which one, then whether to, no by default.
+    # d deletes the account chosen, a number chooses it, after a question that says no by default.
     fresh("prompt-delete")
 
     def row_of(path):
+        """The number of PATH in the list, where the accounts keep the order of their files without usage.py."""
         return str(sorted(file for file in P.store.glob("*.json") if not file.name.startswith(".")).index(path) + 1)
 
-    text = answered("d", row_of(key("gw2")), "")
-    check("d: asks which one, then whether to, no by default", "ASK Delete which one (number)? " in text
-          and "ASK Delete gw2? [y/N] " in text and key("gw2").is_file())
-    text = answered("d", row_of(key("gw2")), "y")
+    text = answered([row_of(key("gw2")), "d"], "")
+    check("d: asks whether to delete the account chosen, no by default", "ASK Delete gw2? [y/N] " in text
+          and key("gw2").is_file())
+    text = answered([row_of(key("gw2")), "d"], "y")
     check("d and yes: deleted", not key("gw2").exists() and "Deleted gw2." in text)
     live = P.store / "a@example.com_org-of-a.json"
-    text = answered("d", row_of(live), "y")
+    text = answered([row_of(live), "d"], "y")
     check("d on the login in place, under a key: refused, the prompt goes on", live.is_file()
           and "a@example.com is the account Claude Code is on: switch to another one before you delete it." in text
           and text.count("Claude Code accounts") == 2)
-    check("d with a row that isn't there: said", "There is no account 9." in answered("d", "9"))
+    check("a number past the list chooses nothing", "ASK Delete gw1? [y/N] " in answered(
+        [row_of(key("gw1")), "9", "d"], ""))
     use("no-account")
     P.home.mkdir(parents=True)
-    check("d with no account: said", "There is no account to delete." in answered("d"))
+    text = answered(["d"])
+    check("d with no account: said", "There is no account to delete." in text and "No account yet: a adds one." in text)
 
     # What only Windows does to the keys, checked on Linux as well where it means the same.
     # Windows PowerShell can put a BOM before what it pipes into a program.

@@ -502,7 +502,7 @@ check "the prompt keeps an unkept key first, and marks it" \
     'grep -aq "it is kept as gw2.example" "$T/out" && grep -a "gw2.example" "$T/out" | grep -q active'
 check "the prompt prints no token" no_secret
 
-# What a in the prompt asks for a new account is in test-prompt.sh: the Windows port asks it its own way.
+# What a in the prompt asks for a new account is in test-prompt.sh.
 
 # On the command line, key add --switch switches to the new key. key import has nothing to switch to.
 printf 'S1-secret\n' | "$SCRIPT" key add sw1 --base-url https://sw1.example --switch > "$T/out" 2>&1

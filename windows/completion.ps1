@@ -50,25 +50,31 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
         if ($typed.StartsWith('-')) {
             $candidates = '-h', '--help'
         } else {
-            $candidates = @('list', 'login', 'key', 'rename', 'delete', 'refresh', 'auto', 'help') + @(& $accounts)
+            $candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +
+                @(& $accounts)
         }
     } elseif ($before.Count -eq 2) {
         $command = $before[1].Extent.Text
         if ($command -eq 'login') {
             $candidates = @(& $accounts 'logins')
-        } elseif ($command -eq 'rename' -or $command -eq 'delete') {
+        } elseif ($command -eq 'rename' -or $command -eq 'delete' -or $command -eq 'order') {
             $candidates = @(& $accounts)
         } elseif ($command -eq 'key') {
             $candidates = 'import', 'add', 'renew', 'remove'
         } elseif ($command -eq 'refresh') {
             $candidates = '--force'
         } elseif ($command -eq 'auto') {
-            $candidates = 'on', 'off', 'order'
+            $candidates = 'on', 'off', 'order', '5-hour'
         }
+    } elseif ($before[1].Extent.Text -eq 'order') {
+        # order takes accounts, as many as it is given.
+        $candidates = @(& $accounts)
     } elseif ($before[1].Extent.Text -eq 'auto') {
-        # The kinds of account after auto order.
+        # The kinds of account after auto order, on or off after auto 5-hour.
         if ($before[2].Extent.Text -eq 'order') {
             $candidates = 'ultra', 'max', 'key'
+        } elseif ($before.Count -eq 3 -and $before[2].Extent.Text -eq '5-hour') {
+            $candidates = 'on', 'off'
         }
     } elseif ($before[1].Extent.Text -eq 'key') {
         # The key to renew or remove, and the key a new one is like.

@@ -336,7 +336,7 @@ check "delete the account Claude Code is on: refused" \
     '[ "$rc" -ne 0 ] && [ -e "$C_FILE" ] \
     && grep -qx "claude-switch: c@example.com is the account Claude Code is on: switch to another one before you delete it." "$T/out"'
 
-# The prompt's d, r and a, and how it moves the accounts, are in test-prompt.sh: the Windows port asks them its own way.
+# The prompt's d, r and a, and how it moves the accounts, are in test-prompt.sh.
 
 # An order of your own without usage.py: the accounts it names first, the others after them in the order of their
 # files.

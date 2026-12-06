@@ -25,6 +25,7 @@ checks every 5 minutes while a session is open, and a StopFailure hook in ~/.cla
 soon as a session meets a limit, then wakes that session. usage.py in ~/.local/share/claude-switch reads what each
 account has left and ranks them.
 """
+import codecs
 import contextlib
 import datetime
 import hashlib
@@ -49,6 +50,7 @@ if WINDOWS:
 else:
     import fcntl
     import select
+    import termios
 
 HOME = pathlib.Path.home()
 CREDENTIALS = HOME / ".claude" / ".credentials.json"
@@ -71,6 +73,11 @@ HOLD = STORE / ".hold"
 # The order the kinds of account rank in, see claude-switch auto order, and the one with no such file.
 ORDER_FILE = STORE / ".auto-order"
 DEFAULT_ORDER = ("ultra", "key", "max")
+# An order of your own, one account file name a line, see claude-switch order: automatic switching takes the first
+# account with room in it, before the kinds.
+ACCOUNT_ORDER = STORE / ".order"
+# The 5-hour limit of a plan counts too while this file is there, see claude-switch auto 5-hour.
+FIVE_HOUR_FLAG = STORE / ".auto-5-hour"
 # When the last switch happened, in milliseconds.
 SWITCHED = STORE / ".switched"
 # The sessions a switch to another claude.ai account took Remote Control from, until claude-switch remote is done.
@@ -106,7 +113,7 @@ CACHES = ("managedSettingsNoticeSeenOrg", "additionalModelOptionsCache", "additi
           "autoCompactWindowsCache", "cachedUsageUtilization", "metricsStatusCache", "metricsStatusCacheByPrincipal",
           "githubWebConnectionStatusCache", "unusedLimitResetStatusCache", "startupPrefetchedAt")
 
-COMMANDS = ("list", "login", "key", "rename", "delete", "refresh", "help", "auto", "watch", "hook", "remote")
+COMMANDS = ("list", "login", "key", "rename", "delete", "order", "refresh", "help", "auto", "watch", "hook", "remote")
 
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there goes before the
 # claude.ai login, and the model names and the URL belong to the gateway. A switch replaces all of them, the other
@@ -156,6 +163,12 @@ ROUTED_WHY = ""
 ROUTED_HELD = ""
 # What each account has left, by file, for list and the prompt.
 LEFT_OF = {}
+# Set once the prompt hid the cursor of the terminal, which an exit shows again.
+MENU_SHOWN = False
+# Windows: the functions of the console the prompt uses, and the modes it changed, as (handle, mode before), which an
+# exit puts back.
+CONSOLE = None
+CONSOLE_MODES = []
 # ~/.claude-accounts/.auto.log while what claude-switch and its helpers say goes there, and where a hook's last
 # sentence goes, to Claude.
 LOGGING = None
@@ -163,7 +176,8 @@ HOOK_ERR = None
 
 USAGE = """\
 Usage:
-  claude-switch                          Prompt to switch, add or rename.
+  claude-switch                          Open the list of the accounts, to switch, add, rename, delete or put
+                                         them in order, and to turn automatic switching on or off.
   claude-switch NAME                     Switch the whole machine to NAME, a name or an email.
   claude-switch list                     Print the accounts and what each has left. * marks the active one.
   claude-switch login [ACCOUNT] [--switch] [OPTIONS]
@@ -185,6 +199,9 @@ Usage:
   claude-switch key renew NAME           Give the gateway key NAME a new token, asked the same way.
   claude-switch key remove NAME          Forget the gateway key NAME, and take it out of
                                          ~/.claude/settings.json when it is active.
+  claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
+                                         in the order they had, or print the order. Automatic switching takes
+                                         the first account with room in it.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
                                          claude.ai account with its login saved here and its saved
@@ -200,7 +217,11 @@ Usage:
   claude-switch auto order [KIND...]     Say which kind of account comes first, or print the order. A
                                          KIND is ultra, a subscription with no 5-hour limit, max, Max
                                          and the other plans, or key, an API or gateway key. Those left
-                                         out follow in the order ultra, key, max.
+                                         out follow in the order ultra, key, max. It takes the place of
+                                         an order set with claude-switch order.
+  claude-switch auto 5-hour [on|off]     Count the 5-hour limit of Max, Pro and the other plans too, or
+                                         only the week, or say which. On, an account that used up its 5
+                                         hours has no room until they reset.
   claude-switch help                     Print this help, as -h and --help do.
 
 A switch changes the account only, wherever you call it. New sessions start on it and running
@@ -219,15 +240,18 @@ keeps is kept as an account named after its gateway, which key import NAME names
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
 
-The best account with room is an Ultra subscription first, then a key, then another plan, unless
-claude-switch auto order says otherwise: only the weekly limit counts. Between accounts of the same
-kind, the one the machine is on stays until it runs out. An account that stops a session waits until
+The best account with room is the first one with room in the order you set, with claude-switch order
+or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
+then another plan, unless claude-switch auto order says otherwise, and between accounts of the same
+kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
+claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand stays while automatic switching is on, until that account
 runs out.
 
 Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
-account ranks with the others: added without --switch, the machine goes to it at once when it comes
-first, and added with --switch, the next check moves the machine on when another account comes first.
+account ranks with the others, after them in an order of your own: added without --switch, the
+machine goes to it at once when it comes first, and added with --switch, the next check moves the
+machine on when another account comes first.
 
 A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
 back in each once it waits idle: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
@@ -1058,6 +1082,8 @@ def delete_account(file):
         (STORE / ".usage" / f"{file.stem}{suffix}").unlink(missing_ok=True)
     if held:
         HOLD.unlink(missing_ok=True)
+    # Out of an order of your own too: the same account added again later comes last, as any new one.
+    unorder(file.name)
     print(f"Deleted {account.label}, and emptied its entries in ~/.claude/settings.json." if emptied
           else f"Deleted {account.label}.")
 
@@ -2032,6 +2058,125 @@ def set_auto_order(kinds):
     write_text(ORDER_FILE, " ".join(order) + "\n")
 
 
+def window_flag():
+    """--five-hour for usage.py while the 5-hour limit counts, nothing otherwise."""
+    return ["--five-hour"] if FIVE_HOUR_FLAG.exists() else []
+
+
+def saved_names():
+    """The lines of an order of your own that name an account kept here, in its order. A name with a / in it, or on
+    Windows a \\ or a drive, names none. UTF-8, and a last line without its newline, as an editor may leave it, counts
+    too."""
+    try:
+        lines = ACCOUNT_ORDER.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return []
+    return [name for name in lines
+            if name.endswith(".json") and "/" not in name and pathlib.Path(name).name == name
+            and (STORE / name).is_file()]
+
+
+def own_order():
+    """True while an order of your own names an account kept here."""
+    return bool(saved_names())
+
+
+def ordered_accounts():
+    """The account files in the order automatic switching takes the first with room from, which list and the prompt
+    show: the accounts an order of your own names first, then as usage.py ranks them. Without usage.py, the others
+    follow in the order of their files."""
+    files = accounts()
+    if files and helper_command(USAGE_HELPER) is not None:
+        active = active_file()
+        output = usage_helper("order", *(["--active", active] if active is not None else []), "--order",
+                              ",".join(auto_order()), "--saved", ACCOUNT_ORDER, *files)[1]
+        ordered = [pathlib.Path(line) for line in output.splitlines() if line]
+        if len(ordered) == len(files):
+            return ordered
+    ordered = []
+    for name in saved_names():
+        if STORE / name not in ordered:
+            ordered.append(STORE / name)
+    return ordered + [file for file in files if file not in ordered]
+
+
+def save_order(files):
+    """Keeps the accounts FILES as an order of your own, by the names of their files."""
+    make_store()
+    write_text(ACCOUNT_ORDER, "".join(f"{pathlib.Path(file).name}\n" for file in files))
+
+
+def unorder(name):
+    """Takes the account file NAME out of an order of your own, and the order with it once it names no other."""
+    try:
+        lines = ACCOUNT_ORDER.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return
+    kept = [line for line in lines if line != name]
+    if kept:
+        write_text(ACCOUNT_ORDER, "".join(f"{line}\n" for line in kept))
+    else:
+        ACCOUNT_ORDER.unlink(missing_ok=True)
+
+
+def order_names(files):
+    """The accounts FILES as a person reads them: work, then personal, then team-gw."""
+    return ", then ".join(read_account(file).label for file in files)
+
+
+def cmd_order(arguments):
+    """Prints the order automatic switching takes the accounts in, or puts the accounts NAME... first, in that order,
+    the others after them in the order they had, and keeps that as an order of your own. [NAME...]"""
+    ordered = ordered_accounts()
+    if not ordered:
+        print("There is no account yet. Add one with: claude-switch login")
+        return
+    if not arguments:
+        if own_order():
+            print(f"Automatic switching takes the first account with room in your order: {order_names(ordered)}.")
+        else:
+            print("Automatic switching takes the first account with room in this order, by kind: "
+                  f"{order_names(ordered)}.")
+        return
+    new = []
+    for name in arguments:
+        file = require_account(name.strip())
+        if file in new:
+            die(f"{name} is twice in the order.")
+        new.append(file)
+    new += [file for file in ordered if file not in new]
+    save_order(new)
+    print(f"Automatic switching takes the first account with room in your order now: {order_names(new)}.")
+    if auto_on() and not route():
+        print("No account has room now.")
+
+
+def five_hour_setting(arguments):
+    """Turns the 5-hour limit on or off for automatic switching, or says how it stands. [on|off]"""
+    if len(arguments) > 1:
+        die("Usage: claude-switch auto 5-hour [on|off]")
+    setting = arguments[0] if arguments else ""
+    if setting == "":
+        if FIVE_HOUR_FLAG.exists():
+            print("The 5-hour limit counts: an account that used up its 5 hours waits until they reset.")
+        else:
+            print("Only the weekly limit counts. Count the 5-hour limit too with: claude-switch auto 5-hour on")
+        return
+    if setting == "on":
+        make_store()
+        write_text(FIVE_HOUR_FLAG, "")
+        print("The 5-hour limit counts now: an account that used up its 5 hours waits until they reset.")
+    elif setting == "off":
+        FIVE_HOUR_FLAG.unlink(missing_ok=True)
+        print("Only the weekly limit counts now.")
+    else:
+        die("Usage: claude-switch auto 5-hour [on|off]")
+    if not auto_on():
+        print("Automatic switching is off: claude-switch auto on turns it on.")
+    elif not route():
+        print("No account has room now.")
+
+
 def watch_enable(on):
     """Starts or stops the watch, True when that went: its systemd timer, or on Windows the scheduled task install.ps1
     registers."""
@@ -2047,23 +2192,35 @@ def watch_enable(on):
 
 
 def cmd_auto(arguments):
-    """Turns automatic switching on or off, says how it stands, or sets the order. [on|off|order [KIND...]]"""
+    """Turns automatic switching on or off, says how it stands, sets the order of the kinds, or the 5-hour limit.
+    [on|off|order [KIND...]|5-hour [on|off]]"""
     first = arguments[0] if arguments else ""
-    if first != "order" and len(arguments) > 1:
-        die("Usage: claude-switch auto [on|off|order [KIND...]]")
+    if first not in ("order", "5-hour", "5h") and len(arguments) > 1:
+        die("Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]")
     if first == "":
         auto_status()
     elif first == "order":
         kinds = arguments[1:]
         if len(kinds) > 3:
             die("Usage: claude-switch auto order [KIND...], a KIND is ultra, max or key.")
+        if not kinds and own_order():
+            print(f"Automatic switching takes the first account with room in your order: "
+                  f"{order_names(ordered_accounts())}.")
+            return
         if not kinds:
             print(f"Automatic switching ranks the accounts in this order: {order_text()}.")
             return
         set_auto_order(kinds)
-        print(f"Automatic switching ranks the accounts in this order now: {order_text()}.")
+        if own_order():
+            print(f"Automatic switching ranks the accounts by kind again, in this order now: {order_text()}.")
+        else:
+            print(f"Automatic switching ranks the accounts in this order now: {order_text()}.")
+        # The kinds take the place of an order of your own.
+        ACCOUNT_ORDER.unlink(missing_ok=True)
         if auto_on() and not route():
             print("No account has room now.")
+    elif first in ("5-hour", "5h"):
+        five_hour_setting(arguments[1:])
     elif first == "on":
         if helper_command(USAGE_HELPER) is None:
             die(f"usage.py is not in ~/.local/share/claude-switch, run {'install.ps1' if WINDOWS else 'install.sh'} "
@@ -2091,7 +2248,7 @@ def cmd_auto(arguments):
         watch_enable(False)
         print("Automatic switching is off.")
     else:
-        die("Usage: claude-switch auto [on|off|order [KIND...]]")
+        die("Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]")
 
 
 def usage_helper(*arguments):
@@ -2109,10 +2266,11 @@ def usage_helper(*arguments):
 
 def best_of(files, hold=None, active=None):
     """The account of FILES the machine should be on, the one HOLD names while it has room, None when none has
-    room. ACTIVE, the account the machine is on, goes before the others of its kind while it has room."""
+    room: the first with room in an order of your own, else ACTIVE, the account the machine is on, goes before the
+    others of its kind while it has room. With the 5-hour limit counted, an account whose 5 hours are used up has none."""
     status, output = usage_helper("best", *(["--hold", hold] if hold is not None else []),
                                   *(["--active", active] if active is not None else []), "--order",
-                                  ",".join(auto_order()), *files)
+                                  ",".join(auto_order()), "--saved", ACCOUNT_ORDER, *window_flag(), *files)
     lines = output.splitlines()
     return pathlib.Path(lines[0]) if status == 0 and lines else None
 
@@ -2123,14 +2281,21 @@ def auto_status():
         return
     print("Automatic switching is on: the machine goes to the best account with room, every 5 minutes while a session "
           "is open and as soon as a session meets a limit.")
-    print(f"It ranks the accounts in this order: {order_text()}.")
+    if own_order():
+        print(f"It takes the first account with room in your order: {order_names(ordered_accounts())}.")
+    else:
+        print(f"It ranks the accounts in this order: {order_text()}.")
+    if FIVE_HOUR_FLAG.exists():
+        print("The 5-hour limit counts too: an account that used up its 5 hours waits until they reset.")
+    else:
+        print("Only the weekly limit counts: claude-switch auto 5-hour on counts the 5-hour limit too.")
     if not hook_in_settings():
         warn("~/.claude/settings.json lost the hook that moves a session on: claude-switch auto on puts it back.")
     held = held_file()
     if held is not None:
         print(f"{read_account(held).label} was chosen by hand, it stays until it runs out.")
     files = accounts()
-    usage_helper("read", "--timeout", "5", *files)
+    usage_helper("read", "--timeout", "5", *window_flag(), *files)
     active = active_file()
     best = best_of(files, active=active)
     if best is not None:
@@ -2145,7 +2310,7 @@ def auto_status():
 
 def nothing_left():
     """Once a day at most: every account is out."""
-    status, first = usage_helper("first", *accounts())
+    status, first = usage_helper("first", *window_flag(), *accounts())
     first = first.strip() if status == 0 else ""
     notify_once("nothing", "No Claude account has room", f"The first to have room again: {first}." if first else "")
 
@@ -2157,7 +2322,7 @@ def remote_holds(best, active):
     isn't needed. None when there are none."""
     if active is None or helper_command(USAGE_HELPER) is None or is_key(best) or best == live_file():
         return None
-    if usage_helper("why", active)[0] == 0:
+    if usage_helper("why", *window_flag(), active)[0] == 0:
         return None
     status, output = usage_helper("remote", "held")
     names = [name for name in output.splitlines() if name]
@@ -2205,7 +2370,7 @@ def route():
     active = active_file()
     files = accounts()
     # Younger than the 5 minutes between two runs of the task, so each run reads.
-    usage_helper("read", "--max-age", "240", "--timeout", "10", *files)
+    usage_helper("read", "--max-age", "240", "--timeout", "10", *window_flag(), *files)
     hold = held_file()
     best = best_of(files, hold, active)
     if best is None:
@@ -2229,7 +2394,7 @@ def route():
     if active is None:
         ROUTED_WHY = "no account was active"
     else:
-        status, why = usage_helper("why", active)
+        status, why = usage_helper("why", *window_flag(), active)
         if status == 0 and why.strip():
             ROUTED_WHY = f"{read_account(active).label} {why.strip()}"
         else:
@@ -2437,8 +2602,8 @@ def read_left():
     if helper_command(USAGE_HELPER) is None:
         return
     files = accounts()
-    usage_helper("read", "--timeout", "5", *files)
-    for line in usage_helper("left", *files)[1].splitlines():
+    usage_helper("read", "--timeout", "5", *window_flag(), *files)
+    for line in usage_helper("left", *window_flag(), *files)[1].splitlines():
         file, tab, text = line.partition("\t")
         if tab:
             LEFT_OF[pathlib.Path(file)] = text
@@ -2448,7 +2613,7 @@ def cmd_list():
     live = active_file()
     read_left()
     print(f"  {'ACCOUNT':<28} {'EMAIL':<36} {'PLAN':<6} {'UNTIL':<11} LEFT")
-    for file in accounts():
+    for file in ordered_accounts():
         account = read_account(file)
         marker = "*" if file == live else " "
         print(f"{marker} {account.label:<28} {account.email:<36} {account.plan:<6} {account.ends:<11} "
@@ -2467,29 +2632,17 @@ def say_unreadable():
               "it.")
 
 
-def is_row(text, rows):
-    """True when TEXT is the number of a row."""
-    return bool(re.fullmatch(r"[1-9][0-9]{0,2}", text)) and int(text) <= rows
-
-
-def prompt_rename(files):
-    row = "1"
+def prompt_rename(file):
+    """Asks the new name of the account FILE, Enter to keep the one it has."""
     try:
-        if len(files) > 1:
-            row = input("Rename which one (number)? ")
-            if not row:
-                return
-            if not is_row(row, len(files)):
-                print(f"There is no account {row}.")
-                return
-        new = input("New name (Enter to keep it): ")
+        new = input(f"New name for {read_account(file).label} (Enter to keep it): ")
     except EOFError:
         return
     if not new.strip():
         return
     try:
         lock_store()
-        rename_account(files[int(row) - 1], new)
+        rename_account(file, new)
     except SystemExit as error:
         if error.code == 143:
             raise
@@ -2497,21 +2650,9 @@ def prompt_rename(files):
         unlock_store()
 
 
-def prompt_delete(files):
-    """Asks which account to delete, then whether to, no by default. A refusal ends the deletion, not the prompt."""
-    if not files:
-        print("There is no account to delete.")
-        return
-    row = "1"
+def prompt_delete(file):
+    """Asks whether to delete the account FILE, no by default. A refusal ends the deletion, not the prompt."""
     try:
-        if len(files) > 1:
-            row = input("Delete which one (number)? ")
-            if not row:
-                return
-            if not is_row(row, len(files)):
-                print(f"There is no account {row}.")
-                return
-        file = files[int(row) - 1]
         answer = input(f"Delete {read_account(file).label}? [y/N] ")
     except EOFError:
         return
@@ -2560,51 +2701,476 @@ def prompt_add():
     run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), *command])
 
 
-def cmd_prompt():
+def terminal_size():
+    """The width and the height of the terminal, 80 by 24 when it doesn't say. On Windows the window of the console."""
+    size = None
+    for stream in (sys.stdout, sys.stdin):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            size = os.get_terminal_size(stream.fileno())
+            break
+    width, height = (size.columns, size.lines) if size else (0, 0)
+    return (width if width >= 20 else 80), (height if height >= 5 else 24)
+
+
+def windows_console():
+    """Windows: the functions of kernel32 the prompt reads the keys of the console and sets its modes with, once."""
+    global CONSOLE
+    if CONSOLE is None:
+        import ctypes
+        from ctypes import wintypes
+
+        class Key(ctypes.Structure):
+            _fields_ = (("bKeyDown", wintypes.BOOL), ("wRepeatCount", wintypes.WORD),
+                        ("wVirtualKeyCode", wintypes.WORD), ("wVirtualScanCode", wintypes.WORD),
+                        ("UnicodeChar", wintypes.WCHAR), ("dwControlKeyState", wintypes.DWORD))
+
+        class Event(ctypes.Union):
+            # A key event is as large as the largest event of the union, a mouse event.
+            _fields_ = (("KeyEvent", Key),)
+
+        class Record(ctypes.Structure):
+            _fields_ = (("EventType", wintypes.WORD), ("Event", Event))
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetStdHandle.restype = wintypes.HANDLE
+        kernel.GetStdHandle.argtypes = (wintypes.DWORD,)
+        kernel.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel.SetConsoleMode.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.ReadConsoleInputW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Record), wintypes.DWORD,
+                                             ctypes.POINTER(wintypes.DWORD))
+        CONSOLE = types.SimpleNamespace(kernel=kernel, ctypes=ctypes, wintypes=wintypes, Record=Record)
+    return CONSOLE
+
+
+def console_handle(output):
+    """Windows: the handle of the console of the standard output, or of the standard input."""
+    # STD_OUTPUT_HANDLE and STD_INPUT_HANDLE, -11 and -10 as a DWORD.
+    return windows_console().kernel.GetStdHandle(0xFFFFFFF5 if output else 0xFFFFFFF6)
+
+
+def console_mode(handle):
+    """Windows: the mode of the console HANDLE, None when it isn't one."""
+    console = windows_console()
+    mode = console.wintypes.DWORD()
+    return mode.value if console.kernel.GetConsoleMode(handle, console.ctypes.byref(mode)) else None
+
+
+def console_escapes():
+    """Windows: turns on the virtual terminal processing of the console of the standard output, so the escape sequences
+    of the prompt draw rather than show, and keeps the mode it had for the exit. False when it can't, in a console
+    before Windows 10 for one."""
+    handle = console_handle(True)
+    mode = console_mode(handle)
+    # ENABLE_VIRTUAL_TERMINAL_PROCESSING.
+    if mode is None or (not mode & 0x0004 and not windows_console().kernel.SetConsoleMode(handle, mode | 0x0004)):
+        return False
+    if not mode & 0x0004:
+        CONSOLE_MODES.append((handle, mode))
+    return True
+
+
+def restore_console():
+    """Windows: the modes of the console as they were before the prompt changed them."""
+    while CONSOLE_MODES:
+        handle, mode = CONSOLE_MODES.pop()
+        with contextlib.suppress(Exception):
+            windows_console().kernel.SetConsoleMode(handle, mode)
+
+
+@contextlib.contextmanager
+def keys_mode():
+    """The terminal hands over each key as it's pressed and doesn't show it, as bash's read -rsn1 has it. The console of
+    Windows does that for the keys the prompt reads whatever its mode, see console_key."""
+    if WINDOWS:
+        yield
+        return
+    try:
+        saved = termios.tcgetattr(0)
+    except (termios.error, OSError):
+        saved = None
+    if saved is not None:
+        raw = list(saved)
+        raw[3] &= ~(termios.ICANON | termios.ECHO)
+        raw[6] = list(raw[6])
+        raw[6][termios.VMIN], raw[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(0, termios.TCSANOW, raw)
+    try:
+        yield
+    finally:
+        if saved is not None:
+            termios.tcsetattr(0, termios.TCSANOW, saved)
+
+
+def terminal_char(timeout=None):
+    """A character from the terminal, "" at the end of its input, None when none comes within TIMEOUT seconds."""
+    if timeout is not None and not select.select([0], [], [], timeout)[0]:
+        return None
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
     while True:
-        lock_store()
-        save_live()
-        save_live_key()
-        keep_unkept_key()
-        unlock_store()
-        live = active_file()
-        files = accounts()
-        read_left()
-        print("\nClaude Code accounts\n")
-        for row, file in enumerate(files, 1):
-            account = read_account(file)
-            shown = account.label if account.label == account.email else f"{account.label}  {account.email}"
-            when = account.ends if account.ends == "signed out" else f"until {account.ends}"
-            if account.plan == "key":
-                when = ""
-            here = "active" if file == live else ""
-            print(f"  {row:2d}) {shown:<56} {account.plan:<6} {when:<17} {LEFT_OF.get(file) or '-':<22} {here}")
-        say_unreadable()
-        remind_unkept_key()
-        if live is not None:
-            remind_overrides(live)
-        remind_signins()
-        print("\n   a) Add an account\n   r) Rename an account\n   d) Delete an account\n   q) Quit\n")
-        try:
-            choice = input("Select an account to switch to: ")
-        except EOFError:
-            print()
-            return
-        if choice in ("q", "Q"):
-            return
-        if choice in ("a", "A"):
-            prompt_add()
-        elif choice in ("r", "R"):
-            prompt_rename(files)
-        elif choice in ("d", "D"):
-            prompt_delete(files)
-        elif is_row(choice, len(files)):
-            lock_store()
-            switch_to(files[int(choice) - 1])
-            hold_account(files[int(choice) - 1])
-            return
+        byte = os.read(0, 1)
+        char = decoder.decode(byte, final=not byte)
+        if char or not byte:
+            return char
+
+
+# What the keys of the console are as a terminal sends them: the arrows, Home and End.
+CONSOLE_KEYS = {0x26: "A", 0x28: "B", 0x27: "C", 0x25: "D", 0x24: "H", 0x23: "F"}
+
+
+def whole_sequence(key, following):
+    """KEY, a lone Esc, with what FOLLOWING gives after it until the sequence of a key is whole. FOLLOWING gives the
+    next character, or nothing once none comes within a moment, so a lone Esc is one that nothing follows."""
+    while True:
+        rest = following()
+        if not rest:
+            return key
+        key += rest
+        # Under way: Alt sends Esc first, and a sequence ends with a letter or a ~.
+        if key in ("\x1b\x1b", "\x1b[", "\x1b\x1b[", "\x1bO", "\x1b\x1bO"):
+            continue
+        if key.startswith(("\x1b[", "\x1b\x1b[")):
+            if re.fullmatch(r"[A-Za-z~]", key[-1]):
+                return key
+            continue
+        return key
+
+
+def console_key(timeout=None):
+    """Windows: the next key pressed in the console, as the sequence a terminal sends for it, so the prompt reads the
+    keys of both alike: Up as \\x1b[A and with Shift, Alt or Ctrl as \\x1b[1;2A, \\x1b[1;3A or \\x1b[1;5A, Enter as \\r.
+    A console a program left with ENABLE_VIRTUAL_TERMINAL_INPUT on hands each key over as such a sequence already, a
+    character at a time with no virtual key, which is put back together as on Linux. None when no key comes within
+    TIMEOUT seconds, or when the console can't be read, at the end of its input. Ctrl+C is no key: the console makes it
+    a stop, which comes between two waits."""
+    key, sent = console_event(timeout)
+    if key != "\x1b" or not sent:
+        return key
+    return whole_sequence(key, lambda: console_event(0.05)[0])
+
+
+def console_event(timeout=None):
+    """Windows: the key of the next key event the console has, and whether it came as a character of a sequence, with
+    no virtual key. None when no key comes within TIMEOUT seconds, or when the console can't be read."""
+    console = windows_console()
+    handle = console_handle(False)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    record = console.Record()
+    count = console.wintypes.DWORD()
+    while True:
+        wait = 100 if deadline is None else max(0, min(100, int((deadline - time.monotonic()) * 1000)))
+        found = console.kernel.WaitForSingleObject(handle, wait)
+        if found not in (0, 0x102):
+            return None, False
+        if found == 0x102:
+            if deadline is not None and time.monotonic() >= deadline:
+                return None, False
+            continue
+        if not console.kernel.ReadConsoleInputW(handle, console.ctypes.byref(record), 1, console.ctypes.byref(count)):
+            return None, False
+        # KEY_EVENT, pressed: the other events and a key let go type nothing.
+        if count.value != 1 or record.EventType != 1 or not record.Event.KeyEvent.bKeyDown:
+            continue
+        key = record.Event.KeyEvent
+        state = key.dwControlKeyState
+        # SHIFT_PRESSED, LEFT_ALT_PRESSED or RIGHT_ALT_PRESSED, LEFT_CTRL_PRESSED or RIGHT_CTRL_PRESSED.
+        shift, alt, ctrl = bool(state & 0x0010), bool(state & 0x0003), bool(state & 0x000C)
+        if key.wVirtualKeyCode in CONSOLE_KEYS:
+            modifiers = 1 + shift + 2 * alt + 4 * ctrl
+            final = CONSOLE_KEYS[key.wVirtualKeyCode]
+            return (f"\x1b[{final}" if modifiers == 1 else f"\x1b[1;{modifiers}{final}"), False
+        char = key.UnicodeChar
+        if not char or char == "\0":
+            # Shift, Ctrl or Alt alone, or a key that types nothing.
+            continue
+        if char == "\x03":
+            # Ctrl+C as a key, in a console a program left without processed input: a stop all the same.
+            sys.exit(143)
+        # Alt with a key comes after Esc, as a terminal sends it. AltGr, Ctrl and Alt at once, types its character.
+        return (f"\x1b{char}" if alt and not ctrl and char.isprintable() else char), not key.wVirtualKeyCode
+
+
+def read_key(menu):
+    """A key: a character, or the whole escape sequence of a key such as an arrow, which the terminal sends in one go,
+    so a lone Esc is one that nothing follows. A key put back in MENU.pending comes first. None at the end of the
+    input."""
+    with keys_mode():
+        key = menu.pending.pop(0) if menu.pending else console_key() if WINDOWS else terminal_char()
+        if not key:
+            return None
+        if WINDOWS or key != "\x1b":
+            return key
+        return whole_sequence(key, lambda: terminal_char(0.05))
+
+
+def menu_rows(menu):
+    """Fills MENU.rows with the line of each account of MENU.files, without its number, in columns as wide as their
+    longest value: the name, the email or the URL of a key, the plan, until when its sign-in lasts, what it has left,
+    and whether it's the active one, chosen by hand while automatic switching is on."""
+    held = held_file() if auto_on() else None
+    cells = []
+    for file in menu.files:
+        account = read_account(file)
+        if account.plan == "key":
+            until = ""
+        elif account.ends == "signed out":
+            until = account.ends
         else:
-            print("Type a number from the list, a, r, d or q.")
+            until = f"until {account.ends}"
+        if file != menu.live:
+            mark = ""
+        elif file == held:
+            mark = "active, chosen by hand"
+        else:
+            mark = "active"
+        cells.append([account.label, "" if account.label == account.email else account.email, account.plan, until,
+                      LEFT_OF.get(file) or "-", mark])
+    widths = [max((len(row[column]) for row in cells), default=0) for column in range(6)]
+    # A terminal narrower than the rows: the email or URL is cut, then left out, then until when the sign-in lasts, then
+    # the plan, so the name, what is left and the active mark stay. What still doesn't fit is cut when it's drawn.
+    width = terminal_size()[0]
+    # Each row starts with its mark and its number, " > 12) ", and the last column stays off the last one of the screen.
+    room = width - 6 - len(str(len(menu.files)))
+    while True:
+        total = sum(column + 2 for column in widths if column) - 2
+        if total <= room:
+            break
+        if widths[1] > 0:
+            widths[1] -= total - room
+            if widths[1] < 8:
+                widths[1] = 0
+        elif widths[3] > 0:
+            widths[3] = 0
+        elif widths[2] > 0:
+            widths[2] = 0
+        else:
+            break
+    menu.rows = []
+    for row in cells:
+        line = ""
+        for text, column in zip(row, widths):
+            if not column:
+                continue
+            if len(text) > column:
+                text = f"{text[:column - 3]}..."
+            line += f"{text:<{column}}  "
+        menu.rows.append(line.rstrip())
+
+
+def menu_refresh(menu):
+    """Reads the accounts again, as each listing of the prompt does, and prints the title and what to know about them.
+    The account chosen stays chosen, else the active one, else the first. MENU.chosen is that account, or auto or
+    5-hour for a checkbox."""
+    lock_store()
+    save_live()
+    save_live_key()
+    keep_unkept_key()
+    unlock_store()
+    menu.live = active_file()
+    read_left()
+    menu.files = ordered_accounts()
+    menu_rows(menu)
+    count = len(menu.files)
+    if menu.chosen == "auto":
+        menu.selected = count
+    elif menu.chosen == "5-hour":
+        menu.selected = count + 1
+    else:
+        menu.selected = 0
+        for index, file in enumerate(menu.files):
+            if file == menu.live:
+                menu.selected = index
+        for index, file in enumerate(menu.files):
+            if file == menu.chosen:
+                menu.selected = index
+    # Above the block, which redraws in place: what follows it would be drawn over.
+    print("\nClaude Code accounts")
+    say_unreadable()
+    remind_unkept_key()
+    if menu.live is not None:
+        remind_overrides(menu.live)
+    remind_signins()
+    print()
+    menu.drawn = 0
+
+
+def menu_draw(menu):
+    """Draws the block of the prompt: the accounts, the checkboxes and the keys, with the item MENU.selected marked, over
+    the block drawn before when there is one. Each line is cut to the width of the terminal, so none wraps and the
+    block keeps its height. Without a terminal that takes escape sequences, a new block goes below the last one."""
+    count = len(menu.files)
+    width, height = terminal_size()
+    auto = "[x]" if auto_on() else "[ ]"
+    five = "[x]" if FIVE_HOUR_FLAG.exists() else "[ ]"
+    lines = [f" {'>' if index == menu.selected else ' '} {index + 1:>{len(str(count))}}) {row}"
+             for index, row in enumerate(menu.rows)]
+    if not count:
+        lines.append("   No account yet: a adds one.")
+    lines += ["", f" {'>' if menu.selected == count else ' '} {auto} Switch automatically to the first account with room",
+              f"     {'>' if menu.selected == count + 1 else ' '} {five} Switch at the 5-hour limit too", ""]
+    if menu.selected < count:
+        lines += ["   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it",
+                  "   a: add an account    r: rename it    d: delete it    q: quit"]
+    else:
+        lines += ["   Enter or Space: turn it on or off    Up/Down: choose", "   a: add an account    q: quit"]
+    mine = menu.selected if count else menu.selected + 1
+    if menu.selected >= count:
+        mine += 1
+    if not menu.fancy:
+        print("\n".join(lines))
+        return
+    drawn = []
+    # Over the block before, unless it went past the top of the screen.
+    if 0 < menu.drawn == len(lines) and menu.drawn < height:
+        drawn.append(f"\x1b[{menu.drawn}A")
+    drawn.append("\x1b[?25l\x1b[?7l")
+    for index, line in enumerate(lines):
+        if len(line) >= width:
+            line = line[:width - 1]
+        drawn.append(f"\r\x1b[K\x1b[7m{line}\x1b[27m\n" if index == mine else f"\r\x1b[K{line}\n")
+    drawn.append("\x1b[?7h")
+    sys.stdout.write("".join(drawn))
+    sys.stdout.flush()
+    menu.drawn = len(lines)
+
+
+def menu_leave(menu):
+    """Leaves the block as it's drawn, with the cursor below it, shown again, for what follows to print as lines."""
+    if menu.fancy:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+
+
+def menu_number(menu, key):
+    """A number typed goes to that row. With 10 accounts or more, a second digit right after it makes a number of two,
+    and any other key is put back."""
+    number, count = int(key), len(menu.files)
+    if count >= 10 and number * 10 <= count:
+        with keys_mode():
+            following = console_key(1) if WINDOWS else terminal_char(1)
+        if following:
+            if len(following) == 1 and following in "0123456789" and number * 10 + int(following) <= count:
+                number = number * 10 + int(following)
+            else:
+                menu.pending.append(following)
+    if number <= count:
+        menu.selected = number - 1
+
+
+def menu_move(menu, step):
+    """Moves the account chosen one place up, STEP -1, or down, 1, and keeps the order the list shows now as an order of
+    your own. Automatic switching goes by it when the prompt ends, not at each move."""
+    other = menu.selected + step
+    if not menu.selected < len(menu.files) or not 0 <= other < len(menu.files):
+        return
+    files, rows = menu.files, menu.rows
+    files[menu.selected], files[other] = files[other], files[menu.selected]
+    rows[menu.selected], rows[other] = rows[other], rows[menu.selected]
+    menu.selected = other
+    try:
+        lock_store()
+        save_order(files)
+    except SystemExit as error:
+        if error.code == 143:
+            raise
+    except OSError as error:
+        warn(str(error))
+    finally:
+        unlock_store()
+    menu.moved = True
+
+
+def cmd_prompt():
+    """The prompt: the accounts in the order automatic switching takes them, and a checkbox for it and one for the
+    5-hour limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt,
+    or turns a checkbox on or off, as Space does. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in
+    the order. a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it. On Windows the
+    keys come from the console and its virtual terminal processing draws the block, where TERM is seldom set."""
+    global MENU_SHOWN
+    menu = types.SimpleNamespace(files=[], rows=[], live=None, selected=0, chosen="", drawn=0, moved=False,
+                                 fancy=False, pending=[])
+    if WINDOWS:
+        menu.fancy = os.environ.get("TERM") != "dumb" and console_escapes()
+    else:
+        menu.fancy = (os.environ.get("TERM") or "dumb") != "dumb"
+    MENU_SHOWN = MENU_SHOWN or menu.fancy
+    refresh = True
+    while True:
+        if refresh:
+            menu_refresh(menu)
+            refresh = False
+        menu_draw(menu)
+        key = read_key(menu)
+        if key is None:
+            menu_leave(menu)
+            print()
+            break
+        count = len(menu.files)
+        if key in ("\x1b[A", "\x1bOA", "k"):
+            menu.selected = max(0, menu.selected - 1)
+        elif key in ("\x1b[B", "\x1bOB", "j"):
+            if menu.selected <= count:
+                menu.selected += 1
+        elif key in ("\x1b[H", "\x1bOH", "\x1b[1~"):
+            menu.selected = 0
+        elif key in ("\x1b[F", "\x1bOF", "\x1b[4~"):
+            menu.selected = count + 1
+        elif len(key) == 1 and key in "123456789":
+            menu_number(menu, key)
+        elif key in ("\x1b[1;2A", "\x1b[1;3A", "\x1b[1;5A", "\x1b\x1b[A", "\x1b[a", "+"):
+            menu_move(menu, -1)
+        elif key in ("\x1b[1;2B", "\x1b[1;3B", "\x1b[1;5B", "\x1b\x1b[B", "\x1b[b", "-"):
+            menu_move(menu, 1)
+        elif key in ("\r", "\n", " "):
+            if menu.selected < count:
+                # Space switches nothing: it's too easy to hit.
+                if key == " ":
+                    continue
+                menu_leave(menu)
+                lock_store()
+                switch_to(menu.files[menu.selected])
+                hold_account(menu.files[menu.selected])
+                return
+            menu_leave(menu)
+            if menu.selected == count:
+                menu.chosen = "auto"
+                run([sys.executable, "-I", str(SELF), "auto", "off" if auto_on() else "on"])
+            else:
+                menu.chosen = "5-hour"
+                run([sys.executable, "-I", str(SELF), "auto", "5-hour", "off" if FIVE_HOUR_FLAG.exists() else "on"])
+            refresh = True
+        elif key in ("a", "A"):
+            menu_leave(menu)
+            if menu.selected < count:
+                menu.chosen = menu.files[menu.selected]
+            prompt_add()
+            refresh = True
+        elif key in ("r", "R"):
+            if menu.selected >= count:
+                continue
+            menu_leave(menu)
+            menu.chosen = menu.files[menu.selected]
+            prompt_rename(menu.chosen)
+            refresh = True
+        elif key in ("d", "D"):
+            if menu.selected >= count and count:
+                continue
+            menu_leave(menu)
+            if not count:
+                print("There is no account to delete.")
+            else:
+                prompt_delete(menu.files[menu.selected])
+            refresh = True
+        elif key in ("q", "Q", "\x1b", "\x04"):
+            menu_leave(menu)
+            break
+    # Automatic switching goes by the order once it's set, not at each move, each of which could restart Desktop.
+    if menu.moved and auto_on():
+        lock_store()
+        print(f"Automatic switching takes the first account with room in your order now: "
+              f"{order_names(ordered_accounts())}.")
+        route_and_say()
 
 
 def main(arguments):
@@ -2668,6 +3234,8 @@ def main(arguments):
         if len(arguments) != 2:
             die("Usage: claude-switch delete NAME")
         delete_account(require_account(arguments[1]))
+    elif first == "order":
+        cmd_order(arguments[1:])
     elif first == "auto":
         cmd_auto(arguments[1:])
     elif first == "watch":
@@ -2685,9 +3253,15 @@ def main(arguments):
 
 
 def cleanup():
-    """Keeps a login already rotated, frees the locks, drops what a cut run left, and puts claude.ai in Chrome back
-    on the live account when a sign-in took it away."""
+    """Shows the cursor the prompt hid, keeps a login already rotated, frees the locks, drops what a cut run left, and
+    puts claude.ai in Chrome back on the live account when a sign-in took it away."""
     global STUB, SIGNIN
+    if MENU_SHOWN:
+        with contextlib.suppress(Exception):
+            sys.stdout.write("\x1b[?25h\x1b[?7h")
+            sys.stdout.flush()
+    # The escape sequences above still drew: the console goes back to the mode it had after them.
+    restore_console()
     if STUB is not None:
         with contextlib.suppress(Exception):
             finish_stub(STUB)

@@ -115,10 +115,19 @@ try {
     Check 'key import: nothing of ours for the new name' (-not (Offers-Ours (Complete 'claude-switch key import ')))
     # Automatic switching.
     Check 'first word: auto' ($first -contains 'auto')
-    Check 'auto: on, off and order' (((Complete 'claude-switch auto ') -join ',') -eq 'on,off,order')
+    Check 'auto: on, off, order and 5-hour' (((Complete 'claude-switch auto ') -join ',') -eq 'on,off,order,5-hour')
     Check 'auto on: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch auto on ')))
     Check 'auto order: the kinds of account' (((Complete 'claude-switch auto order ') -join ',') -eq 'ultra,max,key')
     Check 'auto order: the next kind' (((Complete 'claude-switch auto order max u') -join ',') -eq 'ultra')
+    Check 'auto 5-hour: on and off' (((Complete 'claude-switch auto 5-hour ') -join ',') -eq 'on,off')
+    Check 'auto 5-hour on: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch auto 5-hour on ')))
+    # An order of your own takes accounts, as many as it is given.
+    Check 'first word: order' ($first -contains 'order')
+    $order = Complete 'claude-switch order '
+    Check 'order: every account, the keys too' (($order -contains 'work') -and ($order -contains 'gw') -and
+        ($order -contains 'other@example.net'))
+    $after = Complete 'claude-switch order work '
+    Check 'order: every account after another' (($after -contains 'lucas@example.com') -and ($after -contains 'gw'))
     # A profile may turn on Set-StrictMode, where reading a property an object lacks throws.
     Set-StrictMode -Version Latest
     try {
