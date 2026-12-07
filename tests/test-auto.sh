@@ -642,17 +642,27 @@ check "list: a 5-hour limit used up, and until when" \
     'grep -E "^  m@example.com " "$T/out" | grep -q " 5-hour limit until $(at_time "$WINDOW_ENDS")$"'
 "$SCRIPT" auto > "$T/out" 2>&1
 check "auto: the 5-hour limit counts" 'grep -qx "The 5-hour limit counts too: an account that used up its 5 hours waits until they reset." "$T/out"'
+# While the 5-hour limit counts, a switch typed by hand doesn't hold: the 5 hours of the plans that have them steer.
+"$SCRIPT" ultra2 > "$T/out" 2>&1
+check "5-hour limit: a switch by hand doesn't hold, and says so" '[ ! -e "$STORE/.hold" ] && marked ultra2 \
+    && grep -qx "Automatic switching is on: at its next check it goes to the best account with room, which may be another one." "$T/out"'
 before=$(requests)
 jq '.at = (.at - 300000)' "$STORE/.usage/$M.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$M.json"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: stays off the account until its 5 hours reset, without reading it" \
     'marked ultra2 && [ ! -s "$T/out" ] && ! tail -n +$((before + 1)) "$T/requests" | grep -q M5-token'
+# A hold left from before the 5 hours counted, on the Ultra, which has no 5-hour limit: it kept the machine there long
+# after the 5 hours of the Max before it came back, until the week of the Ultra would run out (07/12/2026).
+printf '%s.json\n' "$V" > "$STORE/.hold"
+"$SCRIPT" auto > "$T/out" 2>&1
+check "5-hour limit: auto says nothing of a hold" '! grep -q "chosen by hand" "$T/out"'
 answer /api/oauth/usage M5-token 200 "$(windowed 41 $(($(now) + 3 * DAY)) 0 $(($(now) + 5 * 3600000)))"
 jq --argjson past $(($(now) - 1000)) '.window.resets = $past | .at = $past - 1000' "$STORE/.usage/$M.json" > "$T/r" \
     && mv "$T/r" "$STORE/.usage/$M.json"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: back to the first in your order once its 5 hours reset" \
     'marked m@example.com && grep -q "^Switched to m@example.com: " "$T/out"'
+check "watch: a hold goes while the 5-hour limit counts" '[ ! -e "$STORE/.hold" ]'
 "$SCRIPT" auto 5-hour off > "$T/out" 2>&1
 check "auto 5-hour off: the flag goes" '[ ! -e "$STORE/.auto-5-hour" ] && grep -qx "Only the weekly limit counts now." "$T/out"'
 "$SCRIPT" auto 5-hour maybe > "$T/out" 2>&1; rc=$?

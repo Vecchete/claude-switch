@@ -86,6 +86,12 @@ A switch you type, `claude-switch NAME` or a number in the prompt, stays while a
 account has room. Once it runs out, automatic switching takes over again. `claude-switch auto on` lets go of it
 too.
 
+While the 5-hour limit counts, a switch you type doesn't stay. The 5 hours of Max, Pro and the other plans steer
+then. The machine goes to the account you chose, and at its next check, within 5 minutes, automatic switching goes
+to the first account with room again. So it goes back to a plan as soon as its 5 hours are back, where a switch that
+stayed on an Ultra account, which has no 5-hour limit, would keep the machine there until its week ran out. To keep
+an account, move it up in your order.
+
 ### An account you add
 
 Adding an account, with `claude-switch login`, `claude-switch key add` or `a` in the prompt, doesn't switch to
@@ -237,7 +243,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.auto-5-hour` | There while the 5-hour limit counts |
 | `.usage/<account>.json` | The last reading of an account |
 | `.usage/<account>.refused.json` | Until when the account waits after a session met its limit |
-| `.hold` | The account a switch you typed holds |
+| `.hold` | The account a switch you typed holds, while the 5-hour limit doesn't count |
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
 | `.auto.log` | What the automatic switches did, cut to its last 2000 lines once it passes 1 MB |

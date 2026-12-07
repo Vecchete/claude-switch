@@ -381,8 +381,15 @@ MUTANTS = [
     ("auto-desktop-session-woken", "switch", "auto",
      '    if [ -x "$DESKTOP_HELPER" ] && "$DESKTOP_HELPER" inside 9>&- 2>/dev/null; then\n', "    if false; then\n"),
     # Automatic switching, from claude-switch.
-    ("auto-hold-ignored", "switch", "auto", '    if [ -f "$HOLD" ]; then\n        hold=$STORE/$(head -n 1 "$HOLD")\n',
-     '    if false; then\n        hold=$STORE/$(head -n 1 "$HOLD")\n'),
+    ("auto-hold-ignored", "switch", "auto", '    hold=$(held_file || true)\n', '    hold=""\n'),
+    # A switch by hand holds only while the 5-hour limit doesn't count: a hold on the Ultra kept the machine there long
+    # after the 5 hours of the Max came back (07/12/2026).
+    ("hold-while-five-hour-counts", "switch", "auto", '    if [ -f "$FIVE_HOUR_FLAG" ]; then\n        rm -f "$HOLD"\n',
+     '    if false; then\n        rm -f "$HOLD"\n'),
+    ("hold-from-before-kept", "switch", "auto",
+     '    [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"\n    hold=$(held_file || true)\n', '    hold=$(held_file || true)\n'),
+    ("held-whatever-the-five-hour-limit", "switch", "auto",
+     '    auto_on && [ ! -f "$FIVE_HOUR_FLAG" ] && [ -f "$HOLD" ] || return 1\n', '    auto_on && [ -f "$HOLD" ] || return 1\n'),
     ("auto-hold-outlives-its-room", "switch", "auto",
      '    [ -z "$hold" ] || [ "$best" = "$hold" ] || rm -f "$HOLD"\n', "    true\n"),
     ("auto-watch-without-session", "switch", "auto",

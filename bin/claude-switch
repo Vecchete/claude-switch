@@ -211,7 +211,8 @@ then another plan, unless claude-switch auto order says otherwise, and between a
 kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
 claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand stays while automatic switching is on, until that account
-runs out.
+runs out. While the 5-hour limit counts, it doesn't stay: the next check goes to the best account
+with room, so back to a plan as soon as its 5 hours are back.
 
 Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
 account ranks with the others, after them in an order of your own: added without --switch, the
@@ -1483,11 +1484,28 @@ auto_on() {
     [ -f "$AUTO_FLAG" ]
 }
 
-# A switch typed by hand holds its account while automatic switching is on, until that account runs out.
+# A switch typed by hand holds its account while automatic switching is on, until that account runs out. Not while the
+# 5-hour limit counts: the 5 hours of the plans that have them steer then, and a hold on an account without them, an
+# Ultra, would keep the machine there long after the 5 hours of the account before it came back.
 # FILE
 hold_account() {
     auto_on || return 0
-    printf '%s\n' "${1##*/}" > "$HOLD"
+    if [ -f "$FIVE_HOUR_FLAG" ]; then
+        rm -f "$HOLD"
+        printf 'Automatic switching is on: at its next check it goes to the best account with room, which may be another one.\n'
+    else
+        printf '%s\n' "${1##*/}" > "$HOLD"
+    fi
+}
+
+# The account a switch typed by hand holds, while automatic switching is on and the 5-hour limit doesn't count. Fails
+# when none does.
+held_file() {
+    local file
+    auto_on && [ ! -f "$FIVE_HOUR_FLAG" ] && [ -f "$HOLD" ] || return 1
+    file=$STORE/$(head -n 1 "$HOLD")
+    [ -f "$file" ] || return 1
+    printf '%s\n' "$file"
 }
 
 # A desktop notification of an automatic switch, when notify-send is there. TITLE BODY
@@ -1776,8 +1794,7 @@ auto_status() {
         printf 'Only the weekly limit counts: claude-switch auto 5-hour on counts the 5-hour limit too.\n'
     fi
     hook_in_settings || warn "~/.claude/settings.json lost the hook that moves a session on: claude-switch auto on puts it back."
-    held=$STORE/$(head -n 1 "$HOLD" 2>/dev/null || true)
-    if [ -f "$HOLD" ] && [ -f "$held" ]; then
+    if held=$(held_file); then
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
     fi
@@ -1824,10 +1841,9 @@ route() {
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
     "$USAGE_HELPER" read --max-age 240 --timeout 10 $(window_flag) "$STORE"/*.json 2>/dev/null || true
-    if [ -f "$HOLD" ]; then
-        hold=$STORE/$(head -n 1 "$HOLD")
-        [ -f "$hold" ] || hold=""
-    fi
+    # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
+    [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
+    hold=$(held_file || true)
     if ! best=$("$USAGE_HELPER" best ${hold:+--hold "$hold"} ${active:+--active "$active"} \
         --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json); then
         nothing_left
@@ -1873,7 +1889,7 @@ route_and_say() {
         if [ -n "$ROUTED_HELD" ]; then
             printf 'It stays on %s while Remote Control is on in %s, where a switch would take it for good.\n' \
                 "$LABEL" "$ROUTED_HELD"
-        elif [ -f "$HOLD" ] && [ "$STORE/$(head -n 1 "$HOLD")" = "$active" ]; then
+        elif [ "$(held_file || true)" = "$active" ]; then
             printf 'It stays on %s, chosen by hand, until it runs out.\n' "$LABEL"
         else
             printf 'It stays on %s, the best account with room.\n' "$LABEL"
@@ -2145,12 +2161,10 @@ read_key() {
 # name, the email or the URL of a key, the plan, until when its sign-in lasts, what it has left, and whether it's the
 # active one, chosen by hand while automatic switching is on.
 menu_rows() {
-    local file index column held="" text pad line count room total
+    local file index column held text pad line count room total
     local cells=() widths=(0 0 0 0 0 0)
     ROWS=()
-    if auto_on && [ -f "$HOLD" ]; then
-        held=$STORE/$(head -n 1 "$HOLD")
-    fi
+    held=$(held_file || true)
     for file in ${files[@]+"${files[@]}"}; do
         read_account "$file"
         cells+=("$LABEL")

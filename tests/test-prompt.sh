@@ -353,6 +353,11 @@ drive "$KEYS" '\e[F' "$KEYS" ' ' "$KEYS" q
 check "Space on the second checkbox: the 5-hour limit counts" \
     '[ -f "$STORE/.auto-5-hour" ] && plain | grep -q "^The 5-hour limit counts now" \
     && plain | grep -qx "     > \[x\] Switch at the 5-hour limit too"'
+# While the 5-hour limit counts, a switch from the list doesn't hold either.
+drive "$KEYS" 3 "$KEYS" '\n'
+check "a switch from the list while the 5-hour limit counts: no hold, and said" \
+    '[ "$(env_token)" = G-secret ] && [ ! -e "$STORE/.hold" ] \
+    && plain | grep -qx "Automatic switching is on: at its next check it goes to the best account with room, which may be another one."'
 drive "$KEYS" '\e[F' "$KEYS" '\n' "$KEYS" q
 check "Enter on the second checkbox again: only the week counts" '[ ! -e "$STORE/.auto-5-hour" ]'
 # Moves with automatic switching on: it goes by the new order once, as the prompt ends.
