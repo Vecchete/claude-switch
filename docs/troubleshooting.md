@@ -28,6 +28,10 @@ The server refused to refresh that account, or its sign-in ended. Sign in again:
 claude-switch login NAME
 ```
 
+Without automatic switching the machine stays on its account, unless `--switch` puts it on NAME. With
+automatic switching on, NAME is ranked with the others as soon as its login is renewed, and the machine goes
+to it when it comes first.
+
 ### `Several accounts match NAME.`
 
 That name or email belongs to more than one saved account, the same email in two organizations for

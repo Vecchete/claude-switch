@@ -678,6 +678,24 @@ check "auto order KIND: your order goes, and the kinds rank again at once" \
     && grep -qx "Automatic switching ranks the accounts by kind again, in this order now: Ultra subscriptions, then API and gateway keys, then Max and the other plans." "$T/out"'
 "$SCRIPT" order > "$T/out" 2>&1
 check "order: by kind again" 'grep -q "in this order, by kind: ultra2, then gw6, then m@example.com.$" "$T/out"'
+
+# An account signed in again comes back among those automatic switching takes at once, as one added does: here the Max
+# in use used up its week while the Ultra was signed out, and the key spent its budget.
+"$SCRIPT" m@example.com > /dev/null 2>&1
+rm -f "$STORE/.hold"
+jq '.dead = "07/12/2026"' "$STORE/$V.json" > "$T/v" && mv "$T/v" "$STORE/$V.json"
+answer /api/oauth/usage M5-token 200 "$(windowed 100 $(($(now) + 3 * DAY)) 0 $(($(now) + 5 * 3600000)))"
+answer /key/info G6-secret 200 "$(budget 25.0 $(($(now) + DAY)))"
+stale "$M"
+stale key_gw6
+"$SCRIPT" watch > /dev/null 2>&1
+check "a login renewed: no account with room before" 'marked m@example.com'
+answer /api/oauth/usage V2-access 200 "$(week 20 $(($(now) + 2 * DAY)))"
+STUB_EMAIL=v@example.com STUB_TOKEN=V2 STUB_ORG=org-v-0000 "$SCRIPT" login > "$T/out" 2>&1; rc=$?
+check "a login renewed: ranked with the others at once" '[ "$rc" -eq 0 ] \
+    && grep -qx "ultra2 was already here, its login is renewed. Automatic switching ranks it with the others:" "$T/out"'
+check "a login renewed: the machine goes to it when it comes first" \
+    'marked ultra2 && grep -q "^Switched to ultra2: " "$T/out"'
 close_session
 
 printf '%d passed, %d failed\n' "$passes" "$fails"

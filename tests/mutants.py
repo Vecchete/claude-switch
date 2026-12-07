@@ -729,6 +729,13 @@ MUTANTS = [
      '("weekly", reading.get("weekly")), ("5-hour", reading.get("window"))', '("weekly", reading.get("weekly")),'),
     ("usage-files-readable", "usage", "usage", "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)",
      "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)"),
+    # An account signed in again is ranked with the others at once, as one added is: on 2026-12-07 the machine stayed on
+    # an account at its limit after the other one was signed in again, until a switch by hand.
+    ("auto-renewed-login-unranked", "switch", "auto",
+     "        elif auto_on; then\n"
+     "            # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe\n"
+     "            # the best one now: the account in use can have met its limit meanwhile.\n"
+     '            after_adding "$file" "" "$LABEL was already here, its login is renewed."\n', ""),
     # The credit of an Anthropic API key, which nothing gives out.
     ("api-key-note-missing", "switch", "auto", '    note_unreadable\n    remind_unkept_key\n    [ -z "$live" ] || remind_overrides "$live"\n'
      "    remind_signins\n}\n", '    remind_unkept_key\n    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n}\n'),

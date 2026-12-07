@@ -293,9 +293,9 @@ From then on, the machine stays on the best account that has room left:
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better
   one once its limit resets.
 - A switch you type stays while its account has room.
-- An account you add is ranked with the others at once, and the machine goes to it when it comes first.
-  Added with `--switch`, the machine goes to it right away, and the next check moves on when another account
-  comes first.
+- An account you add, or sign in again once it was signed out, is ranked with the others at once, and the
+  machine goes to it when it comes first. Added with `--switch`, the machine goes to it right away, and the
+  next check moves on when another account comes first.
 - An automatic switch between two claude.ai accounts restarts Claude Desktop without asking.
 
 `claude-switch auto off` takes the hook and the timer out again. [docs/auto.md](docs/auto.md) has the

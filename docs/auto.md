@@ -94,6 +94,11 @@ goes to it when it comes first. Added with `--switch`, or with yes to `Switch to
 prompt, the machine goes to it right away, and nothing holds it there, not even an account a switch by hand
 held before: the next check moves the machine on when another account comes first.
 
+The same goes for an account you sign in again with `claude-switch login NAME`, once its sign-in ended or was
+refused: automatic switching couldn't take it while it was signed out, and the account in use may have met its
+limit meanwhile. So it's read and ranked with the others as soon as its login is renewed, and the machine
+goes to it when it comes first, without waiting for the next check or for a switch by hand.
+
 ## When it switches
 
 Two things move the machine:

@@ -186,7 +186,9 @@ Usage:
                                          unless --switch puts the machine on the new one. With ACCOUNT,
                                          a name or an email already here, it renews that one: claude.ai
                                          in Chrome goes to it first and the sign-in page asks for its
-                                         email. OPTIONS go to claude auth login.
+                                         email. With automatic switching on, an account added or renewed
+                                         is ranked with the others at once. OPTIONS go to claude auth
+                                         login.
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
   claude-switch key add NAME [--switch] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
@@ -1602,6 +1604,10 @@ def cmd_login(arguments):
         renewed = f"{account.label} was already here, its login is renewed."
         if switch:
             after_adding(file, True, renewed)
+        elif auto_on():
+            # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe
+            # the best one now: the account in use can have met its limit meanwhile.
+            after_adding(file, False, renewed)
         else:
             print(renewed)
         return
