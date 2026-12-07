@@ -180,8 +180,9 @@ def remote_checks(m, sessions):
     (bin_folder / "tmux").chmod(0o755)
     service = RootService(m.home.parent / "remote.sock", sessions)
     threading.Thread(target=service.serve_forever, daemon=True).start()
+    # The keys go one session after the other, each with its pauses: under load the last try of a session comes late.
     env = {**m.env, "PATH": f"{bin_folder}:{m.env['PATH']}", "FAKE_TMUX": str(fake), "CLAUDE_SWITCH_REMOTE_DROP": "3",
-           "CLAUDE_SWITCH_REMOTE_BACK": "2", "CLAUDE_SWITCH_REMOTE_WAIT": "12", "CLAUDE_SWITCH_REMOTE_SETTLE": "1",
+           "CLAUDE_SWITCH_REMOTE_BACK": "2", "CLAUDE_SWITCH_REMOTE_WAIT": "20", "CLAUDE_SWITCH_REMOTE_SETTLE": "1",
            "CLAUDE_SWITCH_REMOTE_OFF": "1", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote.sock")}
     keybindings = m.home / ".claude" / "keybindings.json"
     message = m.home / ".claude" / "skills" / "after-switch" / "SKILL.md"
@@ -196,13 +197,14 @@ def remote_checks(m, sessions):
         return result.returncode, result.stdout
 
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
-             "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved")
+             "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved",
+             "grinding", "asking")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
-    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching")
+    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -233,26 +235,31 @@ def remote_checks(m, sessions):
         records[name].write_text(json.dumps(record))
 
     def restore(**changes):
-        """Runs a restore to its end, the busy session idle after a moment: what a second one at once got, and what
-        came of each session."""
+        """Runs a restore to its end, the permission prompt a session waits on answered after a moment: what a second
+        one at once got, and what came of each session."""
         first = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env={**env, **changes},
                                  stdout=subprocess.PIPE, text=True)
         time.sleep(2.5)
         rc, _ = run("restore", **changes)
-        if records["busy"].exists():
-            update("busy", status="idle")
+        if records["asking"].exists():
+            update("asking", status="busy", waitingFor=None)
         out, _ = first.communicate(timeout=90)
         return rc, out, dict(reversed(line.split("\t")) for line in out.splitlines())
 
     def sent():
-        """The keys sent to each pane, in order, when each went, and the status of its session each time."""
+        """The keys sent to each pane, in order, when each went, and each key with its pane and the status of its
+        session then."""
         log = [json.loads(line) for line in (fake / "log").read_text().splitlines()] if (fake / "log").exists() else []
         keys, times = {}, {}
         for entry in log:
             if entry["args"][0] == "send-keys":
                 keys.setdefault(entry["args"][2], []).append(entry["args"][3:])
                 times.setdefault(entry["args"][2], []).append(entry["at"])
-        return keys, times, [entry["status"] for entry in log if entry["args"][0] == "send-keys"]
+        return keys, times, [(entry["args"][2], entry["args"][3:], entry["status"]) for entry in log
+                             if entry["args"][0] == "send-keys"]
+
+    def statuses_in(pane, statuses):
+        return [status for where, _, status in statuses if where == pane]
 
     def asked(name):
         """The letters the root service was asked to press in the session NAME, and when."""
@@ -300,7 +307,14 @@ def remote_checks(m, sessions):
         session("monitoring", "%17", status="shell")
         session("unmoved", "%18", status="shell", listens=False)
         session("watching", status="shell")
-        service.reconnects.update((pids["terminal"], pids["watching"]))
+        # Busy with a turn, where Claude Code runs /remote-control at once and the turn goes on: a turn of 16 minutes
+        # kept Remote Control off after the switch of 2026-12-07, until the 15 minutes restore waited ran out.
+        session("grinding", "%19", status="busy", reconnects=False)
+        session("rushing", status="busy")
+        # A permission prompt has the keys until it's answered.
+        session("asking", "%20", status="waiting")
+        update("asking", waitingFor="permission prompt")
+        service.reconnects.update((pids["terminal"], pids["watching"], pids["rushing"]))
         service.listens.update((pids["terminal"], pids["plain"], pids["watching"]))
         (fake / "panes.json").write_text(json.dumps(panes))
         rc, _ = run("save")
@@ -323,10 +337,10 @@ def remote_checks(m, sessions):
               rc == 0 and sorted(out.split()) == ["elsewhere", "other"])
         rc, out = run("held", CLAUDE_SWITCH_REMOTE_SOCKET=str(m.home.parent / "none.sock"))
         check("remote held: outside tmux without the root service", rc == 0
-              and sorted(out.split()) == ["elsewhere", "frozen", "other", "terminal", "watching"])
+              and sorted(out.split()) == ["elsewhere", "frozen", "other", "rushing", "terminal", "watching"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
         for name in ("idle", "busy", "typing", "elsewhere", "scrolled", "other", "stuck", "terminal", "frozen", "deaf",
-                     "monitoring", "unmoved", "watching"):
+                     "monitoring", "unmoved", "watching", "grinding", "rushing", "asking"):
             update(name, bridgeSessionId=None)
         # Another switch before they're back: the sessions that wait stay as they were, a session with Remote Control
         # on starts again.
@@ -350,7 +364,16 @@ def remote_checks(m, sessions):
         check("remote restore: a session nothing can reach is said first", out.splitlines()[0] == "lost\telsewhere")
         keys, times, statuses = sent()
         check("remote restore: Ctrl+X Ctrl+Q at the prompt of each pane, with text typed or not, then Ctrl+X Ctrl+R",
-              all(keys.get(pane) == pressed + told for pane in ("%1", "%2", "%3")))
+              all(keys.get(pane) == pressed + told for pane in ("%1", "%3")))
+        check("remote restore: Ctrl+X Ctrl+Q in a busy session, its turn going on, and no /after-switch there",
+              outcomes.get("busy") == "back" and keys.get("%2") == pressed
+              and statuses_in("%2", statuses) == ["busy", "busy"])
+        check("remote restore: in a busy session where the key didn't take, the key again, never text and Enter",
+              outcomes.get("grinding") == "lost" and keys.get("%19") == pressed * 3
+              and set(statuses_in("%19", statuses)) == {"busy"})
+        check("remote restore: nothing while a permission prompt waits, the key once it's answered",
+              outcomes.get("asking") == "back" and keys.get("%20") == pressed
+              and statuses_in("%20", statuses) == ["busy", "busy"])
         check("remote restore: both keys where a command of the session runs in the background",
               keys.get("%17") == pressed + told)
         check("remote restore: /after-switch again where it didn't take there, 3 times in all",
@@ -365,8 +388,10 @@ def remote_checks(m, sessions):
               keys.get("%11") == pressed + told * 3)
         check("remote restore: the next /after-switch once the last had time to take",
               again(times.get("%11", [])[3::2], 1.9))
-        check("remote restore: only in a session at its prompt",
-              statuses and all(status in ("idle", "shell") for status in statuses))
+        check("remote restore: no key in a session that waits on a dialog",
+              statuses and all(status != "waiting" for _, _, status in statuses))
+        check("remote restore: text typed, Enter and /after-switch only at a prompt",
+              all(status in ("idle", "shell") for _, key, status in statuses if key not in (["C-x"], ["C-q"])))
         start = start_of(pids["terminal"])
         check("remote restore: outside tmux the root service presses both keys, for the session that started then",
               [(request[1], request[4]) for request in service.requests if request[0] == pids["terminal"]]
@@ -383,8 +408,13 @@ def remote_checks(m, sessions):
               and again([moment for _, moment in asked("unheard")], 1.9))
         check("remote restore: outside tmux both keys where a command of the session runs in the background",
               [letter for letter, _ in asked("watching")] == ["q", "r"])
-        check("remote restore: the root service only for a session at its prompt",
-              all(request[2] in ("idle", "shell") for request in service.requests))
+        check("remote restore: outside tmux the key in a busy session too, and no /after-switch there",
+              outcomes.get("rushing") == "back"
+              and [(request[4], request[2]) for request in service.requests if request[0] == pids["rushing"]]
+              == [("q", "busy")])
+        check("remote restore: the root service never for a session that waits on a dialog, /after-switch at a prompt",
+              all(request[2] in (("idle", "shell", "busy") if request[4] == "q" else ("idle", "shell"))
+                  for request in service.requests))
         check("remote restore: nothing left", not (m.store / ".remote.json").exists())
         rc, out = run("held")
         check("remote held: none once those sessions have it off", rc == 1 and out == "")

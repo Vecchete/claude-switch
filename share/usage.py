@@ -37,14 +37,14 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
                                           skill of Claude Code, when it isn't there
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
-                                          Remote Control there and turned it off, and the session waits at its
-                                          prompt, idle or with a command of its own running in the background: press
-                                          Ctrl+X Ctrl+Q at its prompt in its tmux pane, or have the
-                                          claude-switch-remote service press it outside tmux. In tmux, Escape closes
-                                          the dialog of Remote Control the key opened anyway. Then press Ctrl+X Ctrl+R
-                                          the same way in every session, so it shows its last reply again. Prints
-                                          back, lost or told, a tab and the name of each session, exit 1 when another
-                                          restore runs
+                                          Remote Control there and turned it off, and the session takes keys: at its
+                                          prompt, idle or with a command of its own running in the background, or
+                                          busy with a turn, which goes on. Press Ctrl+X Ctrl+Q at its prompt in its
+                                          tmux pane, or have the claude-switch-remote service press it outside tmux.
+                                          In tmux, Escape closes the dialog of Remote Control the key opened anyway.
+                                          Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
+                                          shows its last reply again. Prints back, lost or told, a tab and the name of
+                                          each session, exit 1 when another restore runs
     usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, one name a line, exit 1 when there are none
 """
@@ -101,6 +101,10 @@ DIALOG = "Remote Control isn't connected."
 # The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
 # it started in the background runs, a Monitor or a background Bash.
 AT_PROMPT = ("idle", "shell")
+# The statuses of a session that takes the key of /remote-control: at its prompt, or busy with a turn, where Claude
+# Code runs /remote-control at once and the turn goes on. A session that waits on a dialog, a permission prompt for
+# one, has its keys there.
+TAKES_KEY = AT_PROMPT + ("busy",)
 # The prompt of Claude Code, where the cursor waits when nothing is typed.
 PROMPTS = (chr(0x276F), ">")
 # The keys that run /remote-control and /after-switch in the Chat context of Claude Code, whatever is typed at the
@@ -912,16 +916,16 @@ def press_from_root(pid, start, chord=CHORD):
     return answer.strip() != b""
 
 
-def press(entry, tries):
+def press(entry, tries, typing):
     """Runs /remote-control in the session of ENTRY: presses the key in its tmux pane at the prompt, or has the root
-    service press it outside tmux. /remote-control is typed at an empty prompt instead when the key isn't bound, or
-    when it didn't take. True when it pressed or typed."""
+    service press it outside tmux. With TYPING, /remote-control is typed at an empty prompt instead when the key isn't
+    bound, or when it didn't take. True when it pressed or typed."""
     pane = entry.get("pane")
     if not pane:
         return press_from_root(entry.get("pid"), entry.get("start"))
     bound = key_bindings()[CHORD] == "bound"
     where = prompt_of(pane, entry.get("pid"))
-    if where == "empty" and (tries or not bound):
+    if typing and where == "empty" and (tries or not bound):
         return type_remote_control(pane)
     return bound and where is not None and press_chord(pane)
 
@@ -1016,7 +1020,10 @@ def remote_control_step(entry, session, now):
         return "lost"
     if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
         return None
-    if session.get("status") in AT_PROMPT and press(entry, tries):
+    status = session.get("status")
+    # Text and Enter only at the prompt: a busy session can open a permission prompt meanwhile, which an Enter would
+    # answer. The key does nothing there.
+    if status in TAKES_KEY and press(entry, tries, status in AT_PROMPT):
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1
     return None

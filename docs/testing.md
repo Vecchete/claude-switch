@@ -153,6 +153,10 @@ real services and apps:
   isn't connected.` instead, and the session waits on it, with `status` at `waiting` and `waitingFor` at
   `dialog open` in its record. Esc closes it as its `Continue` does. The key then turned Remote Control on,
   in a session whose dialog had stayed open for 26 minutes. 2.1.334 keeps the 10 seconds and the dialog.
+- Claude Code 2.1.337: `Ctrl+X Ctrl+Q` pressed in a session busy with a turn for 17 minutes turned Remote
+  Control on within a second, and the turn went on, its record still at `busy`: `/remote-control` is a
+  command Claude Code runs at once, mid-turn too. A session that waits on a permission prompt records
+  `waiting`, with `waitingFor` at `permission prompt`.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+r` bound to `command:<name>` runs a skill of
   `~/.claude/skills` with `disable-model-invocation: true`, written after the session started, as a prompt
   typed at the prompt, and leaves the text at the prompt as it was. The record of the session in

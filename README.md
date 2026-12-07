@@ -350,10 +350,10 @@ and says how to report a problem.
   an automatic switch without asking. The first Remote Control session of an account in Chrome or in
   Desktop asks for one sign-in.
 - A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
-  back once each waits at its prompt, in tmux, and outside tmux with the claude-switch-remote service,
-  and names the others. While one it can't reach has Remote Control on, automatic switching doesn't go to
-  a better claude.ai account until the one in use runs out. A phone or another browser shows the sessions
-  once it's signed in to the new account.
+  back in each, at its prompt or in the middle of a turn, in tmux, and outside tmux with the
+  claude-switch-remote service, and names the others. While one it can't reach has Remote Control on,
+  automatic switching doesn't go to a better claude.ai account until the one in use runs out. A phone or
+  another browser shows the sessions once it's signed in to the new account.
 - After that switch, every running session it can reach gets `/after-switch`, which asks for its last
   reply again: one turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again)
   says how to change its words or turn it off.

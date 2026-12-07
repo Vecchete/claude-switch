@@ -67,14 +67,16 @@ your own bindings, and `Ctrl+X Ctrl+R` to [`/after-switch`](#the-last-reply-agai
 file again by itself, in the sessions already open too. A key runs its command at the prompt and leaves
 what you typed there as it is, and it does nothing in a dialog. After the switch, `claude-switch remote`
 runs in the background and presses `Ctrl+X Ctrl+Q` in each session that had Remote Control, once Claude
-Code dropped it there and turned it off, and the session waits at its prompt: idle, or with a command of
-its own running in the background, a Monitor or a background Bash, which its record in
-`~/.claude/sessions` shows as `shell`. Claude Code keeps Remote Control on for 10 seconds after it dropped
-it, and until then `/remote-control` opens a dialog that says `Remote Control isn't connected.` instead,
-so the key goes 15 seconds after the drop:
+Code dropped it there and turned it off. The session can be at its prompt, idle or with a command of its
+own running in the background, a Monitor or a background Bash, which its record in `~/.claude/sessions`
+shows as `shell`, or busy with a turn: `/remote-control` runs there at once, and the turn goes on. A
+session that waits on a dialog, a permission prompt for one, gets the key once you answered it. Claude
+Code keeps Remote Control on for 10 seconds after it dropped it, and until then `/remote-control` opens a
+dialog that says `Remote Control isn't connected.` instead, so the key goes 15 seconds after the drop:
 
-- In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a busy
-  session, a pane scrolled back in copy mode, or a pane that runs another program.
+- In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a pane
+  scrolled back in copy mode or in a pane that runs another program, and in a busy session it presses the
+  key alone, never `/remote-control` typed: its Enter could land in a permission prompt the turn opens.
 - Outside tmux, in another terminal, over SSH or in the terminal of VS Code, only root can press a key.
   The [claude-switch-remote service](#the-claude-switch-remote-service) does it, once you install it.
 
@@ -82,13 +84,14 @@ When the key didn't take, a dialog was open for instance, it tries again a littl
 In tmux, when the key opened that dialog anyway, it closes it with Esc, as its `Continue` does, and tries
 again 15 seconds later. A notification says when Remote Control is back, and under which account. It
 names the sessions it couldn't bring back, so you can run `/remote-control` in them yourself: one where
-the key never took, one that stayed busy for 15 minutes, and one nothing can reach, a session of Desktop
-or of an IDE, or one outside tmux without the service.
+the key never took, one that waited on a dialog for 15 minutes after the switch, and one nothing can
+reach, a session of Desktop or of an IDE, or one outside tmux without the service.
 
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
-It then types `/remote-control` in tmux at an empty prompt only, and nothing reaches the sessions outside
-tmux. The same goes for `Ctrl+R` and `Ctrl+X Ctrl+R`, and without its key `/after-switch` goes nowhere. A
-`keybindings.json` Claude Code can't read stays as it is, with neither key.
+It then types `/remote-control` in tmux at the empty prompt of a session that waits there only, and
+nothing reaches the sessions outside tmux. The same goes for `Ctrl+R` and `Ctrl+X Ctrl+R`, and without
+its key `/after-switch` goes nowhere. A `keybindings.json` Claude Code can't read stays as it is, with
+neither key.
 
 While a session nothing can reach has Remote Control on, [automatic switching](auto.md) doesn't go to a
 better claude.ai account as long as the account in use has room. It stays, says so in a notification once
@@ -115,10 +118,10 @@ session that didn't have it, it presses `Ctrl+X Ctrl+R` the same way as the othe
 > to repeat yet, say so in one line.
 
 Each session gets it once, and it takes a turn there, on the account the machine moved to. It goes
-nowhere Remote Control didn't come back, and not to a session that started a turn meanwhile, from the app
-or at its prompt, since what that session does shows as it happens. When the key didn't take, it tries
-again a little later, 3 times in all. A session nothing can reach, of Desktop or of an IDE, or outside
-tmux without the service, doesn't get it.
+nowhere Remote Control didn't come back, and not to a session busy with a turn when Remote Control came
+back, or that started one meanwhile, from the app or at its prompt, since what that session does shows as
+it happens. When the key didn't take, it tries again a little later, 3 times in all. A session nothing
+can reach, of Desktop or of an IDE, or outside tmux without the service, doesn't get it.
 
 Change the words of that file as you like: claude-switch writes it only when it isn't there. To turn
 `/after-switch` off, bind `ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`.

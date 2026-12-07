@@ -217,7 +217,7 @@ machine goes to it at once when it comes first, and added with --switch, the nex
 machine on when another account comes first.
 
 A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
-back in each once it waits idle: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
+back in each, at its prompt or mid-turn: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
 ~/.claude/keybindings.json, in the tmux pane of the session, or has the claude-switch-remote service
 press it outside tmux. That service runs as root, and sudo ./install.sh --root installs it. Then it
 presses Ctrl+X Ctrl+R the same way in every running session, bound to /after-switch, a skill it writes
@@ -1064,8 +1064,8 @@ remote_follow() {
     setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 9>&- || true
 }
 
-# Runs /remote-control in each session remote_save remembered with it, once it dropped Remote Control and waits idle,
-# and /after-switch in every one, then says where Remote Control is back and where it isn't.
+# Runs /remote-control in each session remote_save remembered with it, once it dropped Remote Control, at its prompt
+# or mid-turn, and /after-switch in every one, then says where Remote Control is back and where it isn't.
 cmd_remote() {
     local outcome name back=0 lost=() names
     [ $# -eq 0 ] || die "Usage: claude-switch remote"
