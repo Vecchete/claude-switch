@@ -660,6 +660,18 @@ MUTANTS = [
     ("full-account-not-read-again", "usage", "auto", "        jobs.append((file, account, previous))\n",
      "        if full_until(previous, now, arguments.five_hour):\n            continue\n"
      "        jobs.append((file, account, previous))\n"),
+    # The refusal a limit caused ends once a reading taken after it shows no limit reached, and only that refusal.
+    ("limit-refusal-never-lifted", "usage", "auto",
+     "            and binding_limit(reading, now) is None):\n        refusal_path(file).unlink(missing_ok=True)\n",
+     "            and binding_limit(reading, now) is None):\n        pass\n"),
+    ("limit-refusal-lifted-while-shown", "usage", "auto", "            and binding_limit(reading, now) is None):\n",
+     "            and True):\n"),
+    ("refusal-lifted-without-a-limit", "usage", "auto", '    if (refusal and refusal.get("limit") and (refusal.get("at")',
+     '    if (refusal and (refusal.get("at")'),
+    ("refusal-lifted-by-an-older-reading", "usage", "auto",
+     'refusal.get("limit") and (refusal.get("at") or 0) < (reading.get("at") or 0)\n', 'refusal.get("limit")\n'),
+    ("limit-refusal-unmarked", "usage", "auto", "            (text, until), shown = binding, True\n",
+     "            text, until = binding\n"),
     ("remote-held-said-each-time", "switch", "auto", '        notify_once("remote-held", f"It stays on {staying}",\n',
      '        notify(f"It stays on {staying}",\n'),
     ("remote-held-unsaid-by-auto", "switch", "auto", '        if waiting:\n            print(f"It waits to go there',

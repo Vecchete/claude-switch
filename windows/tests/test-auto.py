@@ -514,6 +514,28 @@ try:
     check("hook: a log past 1 MB keeps its last lines", sum(
         line.startswith("0") for line in (store / ".auto.log").read_text(encoding="utf-8").splitlines()) == 2000)
     check("hook: a wake counted", len((store / ".woken" / "s1").read_text(encoding="utf-8").split()) == 1)
+    # The Reset of claude.ai gives the week back before its time: a reading taken after the refusal that shows no limit
+    # reached ends it, and only the refusal of a limit a reading showed.
+    hooked = usage_file(U, refused=True).read_bytes()
+    change_reading(U, at=now() - 400000)
+    run("list")
+    check("hook: a reading that still shows the limit keeps the refusal", refused(U))
+    Server.answers[("/api/oauth/usage", "U-token")] = (200, week(0, now() + 7 * DAY))
+    write(usage_file(U, refused=True), dict(json.loads(hooked), at=now() + 60000))
+    change_reading(U, at=now() - 400000)
+    run("list")
+    check("hook: a reading taken before the refusal keeps it", refused(U))
+    write(usage_file(U, refused=True), dict(json.loads(hooked), limit=False))
+    change_reading(U, at=now() - 400000)
+    run("list")
+    check("hook: a refusal no reading showed stays its time", refused(U))
+    usage_file(U, refused=True).write_bytes(hooked)
+    change_reading(U, at=now() - 400000)
+    run("list")
+    check("hook: a Reset ends the refusal its limit caused", not refused(U))
+    usage_file(U, refused=True).write_bytes(hooked)
+    Server.answers[("/api/oauth/usage", "U-token")] = (200, week(100, now() + 2 * DAY))
+    change_reading(U, weekly={"used": 100.0, "resets": now() + 2 * DAY})
 
     # A second session failed before that switch: it only has to send its request again.
     transcript = root / "transcript.jsonl"

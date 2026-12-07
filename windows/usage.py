@@ -431,6 +431,12 @@ def read_one(file, account, previous, timeout):
     except Exception as error:
         reading.update(error=failure(error), errorAt=now)
     write_private(reading_path(file), reading)
+    # The Reset of claude.ai gives the room back before the limit's time: a reading taken after the refusal a limit
+    # caused that shows no limit reached ends it.
+    refusal = load(refusal_path(file))
+    if (refusal and refusal.get("limit") and (refusal.get("at") or 0) < (reading.get("at") or 0)
+            and binding_limit(reading, now) is None):
+        refusal_path(file).unlink(missing_ok=True)
 
 
 def latest(file, account):
@@ -670,13 +676,15 @@ def command_refuse(arguments):
         return 2
     now = now_ms()
     text, until = "hit a usage limit", now + HOLDS["limit"]
+    # A limit the reading shows: a reading that shows it no more ends the refusal.
+    shown = False
     if reason == "rate_limit" and is_key(account):
         text, until = "hit a rate limit", now + HOLDS["rate"]
     elif reason == "rate_limit":
         read_one(file, account, latest(file, account), arguments.timeout)
         binding = binding_limit(load(reading_path(file)) or {}, now)
         if binding:
-            text, until = binding
+            (text, until), shown = binding, True
     elif reason == "billing_error":
         text, until = "ran out of credit", now + HOLDS["credit"]
     elif reason == "budget":
@@ -691,7 +699,7 @@ def command_refuse(arguments):
     else:
         print(f"{reason} is not a reason this knows.", file=sys.stderr)
         return 2
-    write_private(refusal_path(file), {"until": until, "reason": reason, "phrase": text, "at": now})
+    write_private(refusal_path(file), {"until": until, "reason": reason, "phrase": text, "at": now, "limit": shown})
     print(phrase(text, until))
     return 0
 
