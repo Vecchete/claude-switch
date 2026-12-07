@@ -5,7 +5,7 @@ few things were never run there for real yet, see [Status](#status) and
 [Not verified yet](#not-verified-yet).
 
 The port follows `bin/claude-switch`, `share/chrome-host.py`, `share/desktop.py` and `share/usage.py` as of
-commit c0ea289, [gateway keys](../docs/gateway-keys.md), [automatic switching](../docs/auto.md), an order of
+commit dc91b1e, [gateway keys](../docs/gateway-keys.md), [automatic switching](../docs/auto.md), an order of
 your own, the 5-hour limit and the list of the accounts driven by the arrow keys included. When the Linux
 version changes, the port changes with it: `windows/tests/run.sh` says on Linux whether it still behaves the
 same, and `windows\tests\run.ps1` checks on Windows what only Windows does. The service `claude-switch-remote`
@@ -31,7 +31,7 @@ per account, which go over to the next account.
 | Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. Never quit or switched for real |
-| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early and a session whose record says `shell` included, and Claude Code 2.1.302 took an Enter written the same way in its own console. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
+| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt or a turn under way included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early, a session whose record says `shell` and one at a permission prompt included, and Claude Code 2.1.302 took an Enter written the same way in its own console. A session given a name keeps it: `/remote-control NAME` at an empty prompt, a rename on claude.ai through a stand-in endpoint otherwise. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Ran from Task Scheduler with result 0, and wrote its log |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
 | Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9 |
@@ -157,17 +157,19 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   it and has no copy mode for keys to go to, so those two checks of Linux have nothing to check there.
 - As on Linux, the key goes 15 seconds after the drop: Claude Code keeps Remote Control on for 10 seconds
   after it dropped it, and until then `/remote-control` opens the dialog `Remote Control isn't connected.`
-  instead. A session counts as waiting at its prompt when its record says `idle`, or `shell`, which Claude
-  Code records while a command of its own runs in the background, a Monitor for one. The port waits for one
-  of those two, where Linux also presses the key alone in a session whose record says `busy`, as Claude Code
-  runs `/remote-control` at once in the middle of a turn. A session also comes back under a name Claude Code
-  makes up in the port, where Linux keeps the name the session was given: it types `/remote-control NAME` in
-  tmux, and renames the session on claude.ai elsewhere. And the port gives a session up 15 minutes after the
-  switch, where Linux waits as long as the session waits on you, at a permission prompt or a question, and
-  presses the key once you answered. When the key opened that dialog anyway, Esc closes it in the console of
-  the session, once a try, where Linux sends it in tmux: `usage.py remote console` reads the lines of the
-  window of the console, and Esc goes only when the record says the session waits on a dialog and one of
-  those lines is the one of that dialog.
+  instead. A session takes the key when its record says `idle`, or `shell`, which Claude Code records while
+  a command of its own runs in the background, a Monitor for one, or `busy`: Claude Code runs
+  `/remote-control` at once in the middle of a turn, and the turn goes on. Text and Enter go only at a
+  prompt, never in a busy session, where a permission prompt opened meanwhile would take the Enter. A
+  session given a name, with `--name` or `/rename`, keeps it: at an empty prompt `/remote-control NAME` is
+  typed in its console, as Linux types it in tmux. A busy session, one with text at its prompt, and one whose
+  name holds a character that can't be typed are renamed on claude.ai once Remote Control is back, with the
+  login of the account the machine is on. On Windows that also takes a name with a character past U+FFFF,
+  since a key in a console carries one UTF-16 unit. A session that waits on you, at a permission prompt or
+  a question, is waited for as long as it waits, and gets the key once you answered. When the key opened
+  that dialog anyway, Esc closes it in the console of the session, once a try, where Linux sends it in
+  tmux: `usage.py remote console` reads the lines of the window of the console, and Esc goes only when the
+  record says the session waits on a dialog and one of those lines is the one of that dialog.
 - The list `claude-switch` opens reads each key from the console as it's pressed, with
   `ReadConsoleInputW`, and makes of it the sequence a terminal sends, so Shift, Alt and Ctrl with the arrows
   move the account chosen in Windows Terminal and in the console of Windows alike. A console that another

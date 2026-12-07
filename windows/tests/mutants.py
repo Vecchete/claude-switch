@@ -559,6 +559,13 @@ MUTANTS = [
      "    HOOK_ERR = sys.stderr\n    LOGGING = open(AUTO_LOG, \"a\", encoding=\"utf-8\", errors=\"replace\", buffering=1)\n"
      "    trim_log()\n"),
     ("auto-hook-program-unknown", "switch", "auto", "for part in [command, *arguments]", "for part in arguments"),
+    # An account signed in again is ranked with the others at once, as one added is: on 2026-12-07 the machine stayed on
+    # an account at its limit after the other one was signed in again, until a switch by hand.
+    ("auto-renewed-login-unranked", "switch", "auto",
+     "        elif auto_on():\n"
+     "            # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe\n"
+     "            # the best one now: the account in use can have met its limit meanwhile.\n"
+     "            after_adding(file, False, renewed)\n", ""),
     # What only Windows does in usage.py.
     ("usage-session-by-pid-alone", "usage", "auto",
      "    if running is not None and (started is None or running == str(started)):\n", "    if running is not None:\n"),
@@ -610,13 +617,65 @@ MUTANTS = [
      "        return pane is not None\n"),
     ("remote-held-outside-a-terminal-unsaid", "usage", "auto",
      'if not in_its_pane(session) and not through_root(session, ("bound", "free"))]', "if False]"),
-    ("remote-types-while-busy", "usage", "auto",
-     '    if session.get("status") in AT_PROMPT and press(entry, tries):\n', "    if press(entry, tries):\n"),
+    ("remote-keys-into-a-dialog", "usage", "auto",
+     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
+     "    done = press(entry, tries, status in AT_PROMPT, title_of(session))\n"),
     # Claude Code records shell, not idle, for a session at its prompt while a command of its own runs in the
     # background: a Monitor kept Remote Control off in such a session after the switch of 2026-12-04.
     ("remote-waits-for-idle-alone", "usage", "auto",
-     '    if session.get("status") in AT_PROMPT and press(entry, tries):\n',
-     '    if session.get("status") == "idle" and press(entry, tries):\n'),
+     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
+     '    done = status == "idle" and press(entry, tries, status in AT_PROMPT, title_of(session))\n'),
+    # A busy session takes the key, and its turn goes on: two sessions busy for a quarter of an hour kept Remote
+    # Control off after the switch of 2026-12-07, and one of them lost it for good.
+    ("remote-waits-for-the-prompt", "usage", "auto", 'TAKES_KEY = AT_PROMPT + ("busy",)\n', "TAKES_KEY = AT_PROMPT\n"),
+    ("remote-types-while-busy", "usage", "auto",
+     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
+     "    done = status in TAKES_KEY and press(entry, tries, True, title_of(session))\n"),
+    # Remote Control keeps the name of a session after a switch only when /remote-control runs with it: the sessions
+    # named with --name came back under names Claude Code made up after the switch of 2026-12-07.
+    ("remote-name-not-kept", "usage", "auto",
+     '    if typing and where == "empty" and (tries or not bound or title):\n',
+     '    if typing and where == "empty" and (tries or not bound):\n'),
+    ("remote-name-left-out", "usage", "auto",
+     'send_keys(pane, pid, f"/remote-control {title}" if title else "/remote-control")',
+     'send_keys(pane, pid, "/remote-control")'),
+    ("remote-name-claude-code-made-kept", "usage", "auto",
+     '    return name if session.get("nameSource") == "user" and name.isprintable() else None\n',
+     "    return name if name.isprintable() else None\n"),
+    ("remote-name-typed-whatever-it-holds", "usage", "auto",
+     "    return name if name and TYPABLE_NAME.fullmatch(name) else None\n", "    return name\n"),
+    # A key in a console carries one UTF-16 unit, so remote console can't type a letter past U+FFFF: the session would
+    # wait for a key that never goes.
+    ("remote-name-past-the-plane-typed", "usage", "auto",
+     "    if WINDOWS and name and max(map(ord, name)) > 0xFFFF:\n        return None\n", ""),
+    ("remote-named-unnoticed", "usage", "auto", '        entry["named"] = done == "named"\n', ""),
+    # Elsewhere the session of Remote Control is renamed once it's back, through the endpoint Claude Code renames a
+    # session with, with the login of the account the machine is on.
+    ("remote-rename-left-out", "usage", "auto", '        entry["back"] = now\n        rename(entry, session)\n',
+     '        entry["back"] = now\n'),
+    ("remote-rename-over-a-typed-name", "usage", "auto", '    if entry.get("named") or not name or not isinstance(',
+     "    if not name or not isinstance("),
+    ("remote-rename-of-any-id", "usage", "auto", " or not BRIDGE_ID.fullmatch(bridge):\n", ":\n"),
+    ("remote-rename-without-a-login", "usage", "auto",
+     "    if not isinstance(token, str) or not token or not isinstance(organization, str) or not organization:\n"
+     "        return\n", ""),
+    ("remote-rename-outside-the-organization", "usage", "auto", ', "x-organization-uuid": organization})', "})"),
+    # No login of Claude Code holds its organization on Windows: it's the one of the account in ~/.claude.json.
+    ("remote-rename-without-the-organization-of-the-account", "usage", "auto",
+     '    organization = organization or ((load(CLAUDE_JSON) or {}).get("oauthAccount") or {}).get("organizationUuid")\n',
+     ""),
+    ("remote-rename-not-where-v1-is-retired", "usage", "auto",
+     "        if not retired(error):\n            return\n", "        return\n"),
+    # A session that waits on you, at a permission prompt or a question, is waited for as long as it waits, but not one
+    # that waits on a dialog of its own: a session left on a permission prompt was given up 15 minutes after the switch
+    # of 2026-12-07.
+    ("remote-asked-unnoticed", "usage", "auto", '        entry["asked"] = now\n', "        pass\n"),
+    ("remote-asked-ignored", "usage", "auto",
+     'now - max(entry.get("since", now), entry.get("asked") or 0) > REMOTE_WAIT * 1000:',
+     'now - entry.get("since", now) > REMOTE_WAIT * 1000:'),
+    ("remote-any-dialog-holds-the-wait", "usage", "auto",
+     '    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:\n',
+     '    if session.get("status") == "waiting":\n'),
     ("remote-types-over-text", "usage", "auto", '    if text in PROMPTS and x == len(text) + 1:\n        return "empty"\n',
      '    if True:\n        return "empty"\n'),
     ("remote-tries-at-once", "usage", "auto",
@@ -641,9 +700,7 @@ MUTANTS = [
     ("remote-console-screen-the-cursor-line-alone", "usage", "auto",
      "range(buffer.srWindow.Top, buffer.srWindow.Bottom + 1)",
      "range(buffer.dwCursorPosition.Y, buffer.dwCursorPosition.Y + 1)"),
-    ("remote-tries-without-end", "usage", "auto",
-     '    if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:\n',
-     '    if now - entry.get("since", now) > REMOTE_WAIT * 1000:\n'),
+    ("remote-tries-without-end", "usage", "auto", "    if tries >= REMOTE_TRIES or now - max(", "    if now - max("),
     ("remote-before-the-drop", "usage", "auto", '    if not entry.get("off"):\n', "    if False:\n"),
     ("remote-outside-a-console-said-late", "usage", "auto",
      '            return None if entry.get("pane") or through_root(session) else "lost"\n', "            return None\n"),
@@ -672,12 +729,14 @@ MUTANTS = [
      '                  newline=None) as handle:\n            handle.write(json.dumps(data, indent=2) + "\\n")\n'),
     ("remote-key-read-only-flag-copied", "usage", "auto", "        if not WINDOWS:\n            os.chmod(temporary, mode)\n",
      "        os.chmod(temporary, mode)\n"),
-    ("remote-key-pressed-unbound", "usage", "auto", "    return bound and where is not None and press_chord(pane, pid)\n",
-     "    return where is not None and press_chord(pane, pid)\n"),
-    ("remote-typed-before-the-key", "usage", "auto", '    if where == "empty" and (tries or not bound):\n',
-     '    if where == "empty":\n'),
-    ("remote-never-typed-once-the-key-fails", "usage", "auto", '    if where == "empty" and (tries or not bound):\n',
-     '    if where == "empty" and not bound:\n'),
+    ("remote-key-pressed-unbound", "usage", "auto",
+     '    return "pressed" if bound and where is not None and press_chord(pane, pid) else None\n',
+     '    return "pressed" if where is not None and press_chord(pane, pid) else None\n'),
+    ("remote-typed-before-the-key", "usage", "auto",
+     '    if typing and where == "empty" and (tries or not bound or title):\n', '    if typing and where == "empty":\n'),
+    ("remote-never-typed-once-the-key-fails", "usage", "auto",
+     '    if typing and where == "empty" and (tries or not bound or title):\n',
+     '    if typing and where == "empty" and (not bound or title):\n'),
     ("remote-chord-at-once", "usage", "auto", "    time.sleep(0.3)\n    return send_keys(pane, pid, key)\n",
      "    return send_keys(pane, pid, key)\n"),
     ("remote-chord-as-letters", "usage", "auto", "            keys = chr(ord(given.upper()) & 0x1F) if len(given) == 1",

@@ -39,12 +39,17 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
                                           skill of Claude Code, when it isn't there
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
-                                          Remote Control there and turned it off, and the session waits at its
-                                          prompt, idle or with a command of its own running in the background: press
-                                          Ctrl+X Ctrl+Q at its prompt, in its console on Windows and its tmux pane
-                                          elsewhere, or have the claude-switch-remote service press it outside tmux.
-                                          In a console or in tmux, Escape closes the dialog of Remote Control the key
-                                          opened anyway. Then press Ctrl+X Ctrl+R the same way in every session, so it
+                                          Remote Control there and turned it off, and the session takes keys: at its
+                                          prompt, idle or with a command of its own running in the background, or
+                                          busy with a turn, which goes on. Press Ctrl+X Ctrl+Q at its prompt, in its
+                                          console on Windows and its tmux pane elsewhere, or have the
+                                          claude-switch-remote service press it outside tmux. In a console or in
+                                          tmux, type /remote-control and its name instead at the empty prompt of a
+                                          session at its prompt that was given one, so Remote Control keeps it, and
+                                          close with Escape the dialog of Remote Control the key opened anyway.
+                                          Elsewhere rename a session that was given a name on claude.ai once Remote
+                                          Control is back, with the login of the account the machine is on.
+                                          Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
                                           shows its last reply again. Prints back, lost or told, a tab and the name of
                                           each session, exit 1 when another restore runs
     usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
@@ -62,6 +67,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import socket
 import stat
 import subprocess
@@ -80,8 +86,10 @@ HOME = pathlib.Path.home()
 STORE = HOME / ".claude-accounts"
 USAGE = STORE / ".usage"
 CLAUDE_JSON = HOME / ".claude.json"
+CREDENTIALS = HOME / ".claude" / ".credentials.json"
 SESSIONS = HOME / ".claude" / "sessions"
-# Where the usage of a claude.ai account is read. Never ANTHROPIC_BASE_URL: a gateway must not get a login.
+# Where the usage of a claude.ai account is read, and a session of Remote Control renamed. Never ANTHROPIC_BASE_URL: a
+# gateway must not get a login.
 ANTHROPIC = (os.environ.get("CLAUDE_SWITCH_ANTHROPIC_URL") or "https://api.anthropic.com").rstrip("/")
 AGENT = "claude-switch"
 KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
@@ -97,8 +105,9 @@ HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
 # In seconds: how long a session has to drop Remote Control after the switch, which Claude Code does within seconds,
-# how long it has to be back once /remote-control was run, and how long a session is waited for at its prompt. It's
-# run 3 times at most: a dialog can be open when the key is pressed outside tmux, where nothing shows it.
+# how long it has to be back once /remote-control was run, and how long a session is waited for to take the key, the
+# time it waits on you aside. It's run 3 times at most: a dialog can be open when the key is pressed outside tmux,
+# where nothing shows it.
 REMOTE_DROP = float(os.environ.get("CLAUDE_SWITCH_REMOTE_DROP") or 60)
 REMOTE_BACK = float(os.environ.get("CLAUDE_SWITCH_REMOTE_BACK") or 30)
 REMOTE_WAIT = float(os.environ.get("CLAUDE_SWITCH_REMOTE_WAIT") or 900)
@@ -109,9 +118,21 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
 DIALOG = "Remote Control isn't connected."
+# What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
+# opens too early for one. Anything else, a permission prompt or a question, waits on you.
+OPEN_DIALOG = "dialog open"
 # The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
 # it started in the background runs, a Monitor or a background Bash.
 AT_PROMPT = ("idle", "shell")
+# A name typed after /remote-control: letters, digits, spaces and - _ . alone. Another character could open a
+# completion at the prompt, which Enter would take, or end the command of tmux that types it, as a ; at its end does.
+TYPABLE_NAME = re.compile(r"[\w .-]{1,100}")
+# The id Claude Code records for the session of Remote Control, which goes in the path of a rename.
+BRIDGE_ID = re.compile(r"session_[A-Za-z0-9]{1,100}")
+# The statuses of a session that takes the key of /remote-control: at its prompt, or busy with a turn, where Claude
+# Code runs /remote-control at once and the turn goes on. A session that waits on a dialog, a permission prompt for
+# one, has its keys there.
+TAKES_KEY = AT_PROMPT + ("busy",)
 # The prompt of Claude Code, where the cursor waits when nothing is typed.
 PROMPTS = (chr(0x276F), ">")
 # The keys that run /remote-control and /after-switch in the Chat context of Claude Code, whatever is typed at the
@@ -854,6 +875,23 @@ def name_of(session):
     return str(session.get("name") or session.get("cwd") or session.get("pid"))
 
 
+def given_name(session):
+    """The name SESSION was given, with --name or /rename, None for one Claude Code made."""
+    name = str(session.get("name") or "").strip()
+    return name if session.get("nameSource") == "user" and name.isprintable() else None
+
+
+def title_of(session):
+    """The name SESSION was given, for /remote-control to start Remote Control under: after a switch to another
+    account Claude Code takes the conversation for one of another sign-in, and gives Remote Control a name of its own
+    otherwise. None for a name Claude Code made, or one that can't be typed: on Windows one with a character past
+    U+FFFF either, since a key in a console carries one UTF-16 unit."""
+    name = given_name(session)
+    if WINDOWS and name and max(map(ord, name)) > 0xFFFF:
+        return None
+    return name if name and TYPABLE_NAME.fullmatch(name) else None
+
+
 def in_its_pane(session):
     """True when the tmux pane of SESSION is there and runs its Claude Code. On Windows when its console can be read
     from here, which an elevated terminal's can't."""
@@ -891,8 +929,8 @@ def send_keys(pane, pid, text):
     return tmux("send-keys", "-t", pane, *([text] if key else ["-l", text])) is not None
 
 
-def type_remote_control(pane, pid):
-    if not send_keys(pane, pid, "/remote-control"):
+def type_remote_control(pane, pid, title=None):
+    if not send_keys(pane, pid, f"/remote-control {title}" if title else "/remote-control"):
         return False
     # Text and Enter that arrive together read as a paste, which Claude Code doesn't send.
     time.sleep(0.5)
@@ -1028,18 +1066,71 @@ def press_from_root(pid, start, chord=CHORD):
     return answer.strip() != b""
 
 
-def press(entry, tries):
+def press(entry, tries, typing, title=None):
     """Runs /remote-control in the session of ENTRY: presses the key at its prompt, in its console on Windows and its
-    tmux pane elsewhere, or has the root service press it outside tmux. /remote-control is typed at an empty prompt
-    instead when the key isn't bound, or when it didn't take. True when it pressed or typed."""
+    tmux pane elsewhere, or has the root service press it outside tmux. With TYPING, /remote-control is typed at an
+    empty prompt instead, followed by TITLE, the name the session was given, when there's one to keep, when the key
+    isn't bound, or when it didn't take. Returns what it did: named when it typed TITLE, typed or pressed, None when
+    nothing."""
     pane, pid = entry.get("pane"), entry.get("pid")
     if not pane:
-        return press_from_root(pid, entry.get("start"))
+        return "pressed" if press_from_root(pid, entry.get("start")) else None
     bound = key_bindings()[CHORD] == "bound"
     where = prompt_of(pane, pid)
-    if where == "empty" and (tries or not bound):
-        return type_remote_control(pane, pid)
-    return bound and where is not None and press_chord(pane, pid)
+    if typing and where == "empty" and (tries or not bound or title):
+        return ("named" if title else "typed") if type_remote_control(pane, pid, title) else None
+    return "pressed" if bound and where is not None and press_chord(pane, pid) else None
+
+
+def send_json(url, method, body, headers, timeout=10):
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method=method,
+                                     headers={"User-Agent": AGENT, "Accept": "application/json",
+                                              "Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(1_000_000)
+
+
+def retired(error):
+    """True when ERROR is the answer of the Anthropic API where /v1/sessions is retired."""
+    try:
+        data = json.loads(error.read(100_000))
+    except Exception:
+        return False
+    problem = data.get("error") if isinstance(data, dict) else None
+    return 400 <= error.code < 500 and isinstance(problem, dict) and problem.get("reason") == "sessions_v1_retired"
+
+
+def rename(entry, session):
+    """Gives the session of Remote Control the name SESSION was given, once Remote Control is back there, when
+    /remote-control didn't carry it: outside tmux, in a busy session, with text at the prompt, on Windows also outside
+    a console or with a name its keys can't carry. It goes through the endpoint Claude Code renames a session with,
+    with the login of the account the machine is on, which only goes to the Anthropic API. Nothing changes when it
+    can't: Remote Control keeps the name Claude Code gave it."""
+    name = given_name(session)
+    bridge = session.get("bridgeSessionId")
+    if entry.get("named") or not name or not isinstance(bridge, str) or not BRIDGE_ID.fullmatch(bridge):
+        return
+    login = (load(CREDENTIALS) or {}).get("claudeAiOauth") or {}
+    token, organization = login.get("accessToken"), login.get("organizationUuid")
+    # Claude Code keeps the organization with the account, in ~/.claude.json: no login of it holds one on Windows.
+    organization = organization or ((load(CLAUDE_JSON) or {}).get("oauthAccount") or {}).get("organizationUuid")
+    if not isinstance(token, str) or not token or not isinstance(organization, str) or not organization:
+        return
+    headers = {"Authorization": f"Bearer {token}", "anthropic-version": "2023-06-01"}
+    try:
+        send_json(f"{ANTHROPIC}/v1/sessions/{bridge}", "PATCH", {"title": name},
+                  {**headers, "anthropic-beta": "ccr-byoc-2025-07-29", "x-organization-uuid": organization})
+        return
+    except urllib.error.HTTPError as error:
+        if not retired(error):
+            return
+    except Exception:
+        return
+    # Where /v1/sessions is retired, Claude Code renames on /v1/code/sessions, where the session is cse_.
+    try:
+        send_json(f"{ANTHROPIC}/v1/code/sessions/cse_{bridge[len('session_'):]}", "PUT", {"title": name}, headers)
+    except Exception:
+        pass
 
 
 def tell(entry):
@@ -1118,6 +1209,7 @@ def remote_step(entry, now):
         if outcome != "back":
             return outcome
         entry["back"] = now
+        rename(entry, session)
         return None
     return tell_step(entry, session, now)
 
@@ -1147,13 +1239,21 @@ def remote_control_step(entry, session, now):
             entry["typed"] = None
             entry["dropped"] = now_ms()
         return None
-    if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:
+    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:
+        # It waits on you, for as long as you're away maybe: the wait starts again once you answered.
+        entry["asked"] = now
+    if tries >= REMOTE_TRIES or now - max(entry.get("since", now), entry.get("asked") or 0) > REMOTE_WAIT * 1000:
         return "lost"
     if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
         return None
-    if session.get("status") in AT_PROMPT and press(entry, tries):
+    status = session.get("status")
+    # Text and Enter only at the prompt: a busy session can open a permission prompt meanwhile, which an Enter would
+    # answer. The key does nothing there.
+    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))
+    if done:
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1
+        entry["named"] = done == "named"
     return None
 
 

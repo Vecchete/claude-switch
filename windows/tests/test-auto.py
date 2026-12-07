@@ -90,9 +90,29 @@ def user_sid():
 
 
 class Server(http.server.BaseHTTPRequestHandler):
-    """The usage endpoint and the gateways: what ANSWERS holds for a path and a token, 404 otherwise. Logs each request."""
+    """The usage endpoint and the gateways: what ANSWERS holds for a path and a token, 404 otherwise. Logs each request.
+    A PATCH or a PUT, which renames a session of Remote Control, goes in WRITES and is answered 200, but a PATCH of a
+    title of RETIRED, which is answered as where /v1/sessions is retired."""
     answers = {}
     requests = []
+    writes = []
+    retired = set()
+
+    def write_session(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        Server.writes.append({"method": self.command, "path": self.path, "title": body.get("title"),
+                              "headers": {name.lower(): value for name, value in self.headers.items()}})
+        status, answer = 200, {}
+        if self.command == "PATCH" and body.get("title") in Server.retired:
+            status, answer = 400, {"error": {"type": "invalid_request_error", "reason": "sessions_v1_retired"}}
+        payload = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_PATCH = do_PUT = write_session
 
     def do_GET(self):
         token = self.headers.get("Authorization", "")[len("Bearer "):]
@@ -770,13 +790,14 @@ try:
         put(path, dict(read(path), **fields))
 
     def start_session(name, status="idle", typed="", entrypoint="cli", bridge=True, stuck=False, deaf=False,
-                      console=True, asks="", stubborn=False, quoting=False):
+                      console=True, asks="", stubborn=False, quoting=False, back_as=None):
         """A stand-in session of a terminal in a console of its own with no window, or with no console at all, and the
-        path of its record."""
+        path of its record. BACK_AS is the bridgeSessionId it records once Remote Control is back."""
         options = ["--status", status, "--entrypoint", entrypoint, *(["--typed", typed] if typed else []),
                    *([] if bridge else ["--no-bridge"]), *(["--stuck"] if stuck else []), *(["--deaf"] if deaf else []),
                    *([] if console else ["--no-console"]), *(["--asks", asks] if asks else []),
-                   *(["--stubborn"] if stubborn else []), *(["--quoting"] if quoting else [])]
+                   *(["--stubborn"] if stubborn else []), *(["--quoting"] if quoting else []),
+                   *(["--bridge", back_as] if back_as else [])]
         process = subprocess.Popen([sys.executable, "-I", str(HERE / "fake-session.py"), str(sessions), name,
                                     str(state / f"keys-{name}"), *options], env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -817,7 +838,13 @@ try:
             ("working", {"bridge": False, "status": "busy"}),
             ("nowhere", {"bridge": False, "entrypoint": "claude-desktop"}),
             ("unread", {"bridge": False, "console": False}), ("monitoring", {"status": "shell"}),
-            ("unmoved", {"status": "shell", "deaf": True}))}
+            ("unmoved", {"status": "shell", "deaf": True}),
+            # Busy with a turn, where Claude Code runs /remote-control at once and the turn goes on: a turn of 16
+            # minutes kept Remote Control off after the switch of 2026-12-07, until the 15 minutes restore waited ran
+            # out.
+            ("grinding", {"status": "busy", "stuck": True}), ("asking", {"status": "waiting"}))}
+        # A permission prompt has the keys until it's answered.
+        update(records["asking"], waitingFor="permission prompt")
         check("remote, Windows: the stand-in sessions run", all(path.exists() for path in records.values()))
         # Started as console() in usage.py starts it, with no console of its own to leave.
         x, _, line = subprocess.run([sys.executable, "-I", str(share / "usage.py"), "remote", "console",
@@ -837,6 +864,7 @@ try:
                                encoding="utf-8")
         # The switches above wrote /after-switch already.
         message.unlink(missing_ok=True)
+        Server.writes.clear()
         result = remote("save", **timing)
         saved = read(store / ".remote.json")["sessions"] if (store / ".remote.json").exists() else []
         # The record of the session of this run, which the watch needed, is there too: busy, with no console.
@@ -863,7 +891,8 @@ try:
         check("remote held: Remote Control a switch would take for good, outside a terminal or its console unread",
               result.returncode == 0 and sorted(result.stdout.split()) == ["elsewhere", "noconsole"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
-        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole", "deaf", "monitoring", "unmoved"):
+        for name in ("idle", "busy", "typing", "elsewhere", "stuck", "noconsole", "deaf", "monitoring", "unmoved",
+                     "grinding", "asking"):
             update(records[name], bridgeSessionId=None)
         # Another switch before they're back: the sessions that wait stay as they were, a session with Remote Control
         # on starts again.
@@ -879,8 +908,9 @@ try:
                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         time.sleep(2.5)
         check("remote restore: one at a time", remote("restore", **timing).returncode == 1)
-        # The busy session stays busy until the restore pressed the key in the others and went past it once more, which
-        # it does in a step of its own, saved at its end, however slow the machine is.
+        # The permission prompt waits until the restore pressed the key in the others and went past it once more, which it
+        # does in a step of its own, saved at its end, however slow the machine is. Then it's answered, and the session
+        # goes on with its turn.
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not all(
                 any(entry["key"] == "\x11" for entry in keys_of(name)) for name in ("idle", "typing")):
@@ -894,7 +924,7 @@ try:
         mark = saved_at()
         while time.monotonic() < deadline and saved_at() == mark:
             time.sleep(0.1)
-        update(records["busy"], status="idle")
+        update(records["asking"], status="busy", waitingFor=None)
         said, _ = restore.communicate(timeout=120)
         outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
         check("remote restore: back where the key was pressed and took, with text typed at the prompt or not",
@@ -910,7 +940,17 @@ try:
         check("remote restore: a session of Desktop is said first", said.splitlines()[:1] == ["lost\telsewhere"])
         typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
         check("remote restore: Ctrl+X Ctrl+Q at the prompt of each console, with text typed or not, then Ctrl+X Ctrl+R",
-              all(typed[name] == "\x18\x11\x18\x12" for name in ("idle", "busy", "typing")))
+              all(typed[name] == "\x18\x11\x18\x12" for name in ("idle", "typing")))
+        check("remote restore: Ctrl+X Ctrl+Q in a busy session, its turn going on, and no /after-switch there",
+              outcomes.get("busy") == "back" and typed["busy"] == "\x18\x11"
+              and [entry["status"] for entry in keys_of("busy")] == ["busy", "busy"])
+        check("remote restore: in a busy session where the key didn't take, the key again, never text and Enter",
+              outcomes.get("grinding") == "lost" and typed["grinding"] == "\x18\x11" * 3
+              and {entry["status"] for entry in keys_of("grinding")} == {"busy"})
+        check("remote restore: nothing while a permission prompt waits, the key once it's answered",
+              outcomes.get("asking") == "back" and typed["asking"] == "\x18\x11"
+              and [entry["status"] for entry in keys_of("asking")] == ["busy", "busy"])
+        check("remote restore: no rename of a session that wasn't given a name", Server.writes == [])
         check("remote restore: both keys where a command of the session runs in the background",
               typed["monitoring"] == "\x18\x11\x18\x12")
         check("remote restore: /after-switch again where it didn't take there, 3 times in all",
@@ -923,13 +963,17 @@ try:
         check("remote restore: nothing in a session in use", typed["working"] == "")
         check("remote restore: nothing where there's no console to press it in, or it can't be read",
               not any(typed[name] for name in ("elsewhere", "keeps", "noconsole", "nowhere", "unread")))
-        check("remote restore: only in a session at its prompt",
-              all(entry["status"] in ("idle", "shell") for name in records for entry in keys_of(name)))
-        stuck, deaf = keys_of("stuck"), keys_of("deaf")
+        check("remote restore: no key in a session that waits on a dialog",
+              all(entry["status"] != "waiting" for name in records for entry in keys_of(name)))
+        check("remote restore: text typed, Enter and /after-switch only at a prompt",
+              all(entry["status"] in ("idle", "shell") for name in records for entry in keys_of(name)
+                  if entry["key"] not in ("\x18", "\x11")))
+        stuck, deaf, busy = keys_of("stuck"), keys_of("deaf"), keys_of("busy")
         check("remote restore: the second key of a chord a moment after Ctrl+X, Enter a moment after the text, so "
               "neither reads as a paste",
               all(len(keys_of(name)) == 4 and keys_of(name)[1]["at"] - keys_of(name)[0]["at"] >= 0.25
-                  and keys_of(name)[3]["at"] - keys_of(name)[2]["at"] >= 0.25 for name in ("idle", "busy", "typing"))
+                  and keys_of(name)[3]["at"] - keys_of(name)[2]["at"] >= 0.25 for name in ("idle", "typing"))
+              and len(busy) == 2 and busy[1]["at"] - busy[0]["at"] >= 0.25
               and len(stuck) == 34 and stuck[1]["at"] - stuck[0]["at"] >= 0.25
               and all(stuck[at]["at"] - stuck[at - 1]["at"] >= 0.4 for at in (17, 33)))
         check("remote restore: the next try once the last had time to take",
@@ -1067,6 +1111,121 @@ try:
               and "\x1b" not in typed["quoting"])
         check("remote restore: one Escape a try where the dialog stays",
               outcomes.get("stubborn") == "lost" and typed["stubborn"] == "\x18\x11\x1b")
+        for process in fixtures:
+            process.kill()
+            process.wait()
+        fixtures.clear()
+        for path in records.values():
+            path.unlink(missing_ok=True)
+
+        # A session given a name, with --name or /rename: after a switch Claude Code takes its conversation for one of
+        # another sign-in and names Remote Control itself, unless /remote-control runs with the name. At an empty prompt
+        # the name is typed in the console of the session. In a busy session, over text at the prompt, or for a name
+        # that can't be typed, the session of Remote Control is renamed once it's back instead, through the endpoint
+        # Claude Code renames a session with, with the login of the account the machine is on. Claude Code keeps no
+        # organization in that login on Windows: the one of the account in ~/.claude.json goes. Ctrl+X Ctrl+R is still
+        # the user's here.
+        kept = {path: path.read_bytes() for path in (credentials, config)}
+        write(credentials, {"claudeAiOauth": {"accessToken": "R-token", "refreshToken": "R-refresh",
+                                              "expiresAt": now() + 3600000}})
+        data = read(config)
+        data["oauthAccount"] = dict(data.get("oauthAccount") or {}, organizationUuid="org-live")
+        write(config, data)
+        Server.writes.clear()
+        Server.retired.add("roaming")
+        records = {name: start_session(name, **options) for name, options in (
+            ("titled", {}), ("drafting", {"typed": "fix the tests"}), ("hurrying", {"status": "busy"}),
+            ("garbled @home", {}),
+            # The id of the session of Remote Control goes in the path of the rename.
+            ("crooked", {"status": "busy", "back_as": "session_new/../../v1/x"}),
+            ("unnamed", {"status": "busy"}), ("roaming", {"status": "busy"}),
+            # A key in a console carries one UTF-16 unit, so a letter past U+FFFF can't be typed there.
+            ("\U0001d400stral", {}))}
+        for name, path in records.items():
+            if name != "unnamed":
+                update(path, nameSource="user")
+        remote("save", **timing)
+        for path in records.values():
+            update(path, bridgeSessionId=None)
+        said = remote("restore", **timing).stdout
+        outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
+        typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
+        renamed = [(entry["method"], entry["path"], entry["title"]) for entry in Server.writes]
+        check("remote restore: /remote-control and the name of the session typed at an empty prompt, no rename",
+              outcomes.get("titled") == "back" and typed["titled"] == "/remote-control titled\r"
+              and all(title != "titled" for _, _, title in renamed))
+        check("remote restore: the key, then a rename once back, where text is typed at the prompt",
+              outcomes.get("drafting") == "back" and typed["drafting"] == "\x18\x11"
+              and ("PATCH", "/v1/sessions/session_new", "drafting") in renamed)
+        check("remote restore: the key, then a rename once back, in a busy session",
+              outcomes.get("hurrying") == "back" and typed["hurrying"] == "\x18\x11"
+              and ("PATCH", "/v1/sessions/session_new", "hurrying") in renamed)
+        check("remote restore: the key, then a rename, where the name holds a character typing could trip on",
+              outcomes.get("garbled @home") == "back" and typed["garbled @home"] == "\x18\x11"
+              and ("PATCH", "/v1/sessions/session_new", "garbled @home") in renamed)
+        check("remote restore, Windows: the key, then a rename, where the name holds a letter past U+FFFF",
+              outcomes.get("\U0001d400stral") == "back" and typed["\U0001d400stral"] == "\x18\x11"
+              and ("PATCH", "/v1/sessions/session_new", "\U0001d400stral") in renamed)
+        check("remote restore: renamed on /v1/code/sessions where /v1/sessions is retired",
+              outcomes.get("roaming") == "back"
+              and [(method, path) for method, path, title in renamed if title == "roaming"]
+              == [("PATCH", "/v1/sessions/session_new"), ("PUT", "/v1/code/sessions/cse_new")])
+        check("remote restore: no rename of a session not given a name, nor where the id isn't one of a session",
+              outcomes.get("unnamed") == "back" and outcomes.get("crooked") == "back"
+              and sorted(title for _, _, title in renamed)
+              == sorted(["drafting", "garbled @home", "hurrying", "roaming", "roaming", "\U0001d400stral"]))
+        check("remote restore: renamed with the login of the account the machine is on, in the organization of its "
+              "account", renamed != [] and all(entry["headers"].get("authorization") == "Bearer R-token"
+                                                and entry["headers"].get("anthropic-version") == "2023-06-01"
+                                                for entry in Server.writes)
+              and all(entry["headers"].get("x-organization-uuid") == "org-live"
+                      and entry["headers"].get("anthropic-beta") == "ccr-byoc-2025-07-29"
+                      for entry in Server.writes if entry["method"] == "PATCH"))
+
+        # No access token of claude.ai on the machine, signed out say: nothing to rename with.
+        write(credentials, {"claudeAiOauth": {"refreshToken": "R-refresh"}})
+        Server.writes.clear()
+        update(records["hurrying"], bridgeSessionId="session_old")
+        remote("save", **timing)
+        update(records["hurrying"], bridgeSessionId=None)
+        said = remote("restore", **timing).stdout
+        outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
+        check("remote restore: no rename without an access token of claude.ai on the machine",
+              outcomes.get("hurrying") == "back" and Server.writes == [])
+        for process in fixtures:
+            process.kill()
+            process.wait()
+        fixtures.clear()
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        for path, content in kept.items():
+            path.write_bytes(content)
+        Server.retired.clear()
+
+        # A permission prompt or a question waits on you, as long as you're away maybe: no key goes meanwhile, and the
+        # wait for the session to take the key starts again once it's answered. A dialog of its own, one the key opened
+        # too early say, holds the wait no longer than the wait.
+        records = {name: start_session(name, status="waiting") for name in ("pondering", "lingering")}
+        update(records["pondering"], waitingFor="permission prompt")
+        update(records["lingering"], waitingFor="dialog open")
+        remote("save", **timing)
+        for path in records.values():
+            update(path, bridgeSessionId=None)
+        later = subprocess.Popen([sys.executable, "-I", str(share / "usage.py"), "remote", "restore"],
+                                 env=dict(env, **{**timing, "CLAUDE_SWITCH_REMOTE_WAIT": "4"}), stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                 creationflags=NO_WINDOW)
+        time.sleep(7)
+        update(records["pondering"], status="busy", waitingFor=None)
+        update(records["lingering"], status="idle", waitingFor=None)
+        said, _ = later.communicate(timeout=120)
+        outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
+        typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
+        check("remote restore: no key while a permission prompt waits past the wait, the key once it's answered",
+              outcomes.get("pondering") == "back" and typed["pondering"] == "\x18\x11"
+              and [entry["status"] for entry in keys_of("pondering")] == ["busy", "busy"])
+        check("remote restore: a dialog of the session's own holds the wait no longer than the wait",
+              outcomes.get("lingering") == "lost" and typed["lingering"] == "")
         for process in fixtures:
             process.kill()
             process.wait()
@@ -1242,6 +1401,40 @@ try:
     check("out of reach:going to a key doesn't wait", not marked("a@example.com")
           and re.search(r"^Switched to gw[0-9]*: ", result.stdout, re.MULTILINE) is not None)
     end_plain_session(plain)
+
+    def snapshot():
+        """The files of the accounts, their readings and what automatic switching keeps, to put back as they were."""
+        return {path: path.read_bytes() for path in kept_files() if path.is_file()}
+
+    def kept_files():
+        return [credentials, config, settings, *store.glob("*.json"), *(store / ".usage").glob("*.json"),
+                *(store / name for name in (".hold", ".auto", ".auto-order", ".auto-5-hour", ".order", ".switched",
+                                            ".notified"))]
+
+    def put_back(saved):
+        for path in kept_files():
+            if path not in saved:
+                path.unlink(missing_ok=True)
+        for path, content in saved.items():
+            path.write_bytes(content)
+
+    saved = snapshot()
+    # An account signed in again comes back among those automatic switching takes at once, as one added does: here an
+    # Ultra was signed out while the machine stayed on the Max.
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+    data = read(store / f"{U}.json")
+    data["dead"] = "07/12/2026"
+    write(store / f"{U}.json", data)
+    # A reading that says full is read again only once it's old: the one before this login is.
+    Server.answers[("/api/oauth/usage", "U3-access")] = (200, week(20, now() + 2 * DAY))
+    stale(U)
+    result = run("login", FAKE_EMAIL="u@example.com", FAKE_TOKEN="U3", FAKE_ACCOUNT="acct-u", FAKE_ORG="org-u-0000")
+    check("a login renewed: ranked with the others at once", result.returncode == 0 and "ultra was already here, its "
+          "login is renewed. Automatic switching ranks it with the others:" in result.stdout)
+    check("a login renewed: the machine goes to it when it comes first",
+          marked("ultra") and "Switched to ultra: " in result.stdout)
+    put_back(saved)
 
     # auto off: the hook and the watch go, the rest stays, with a hook whose program is the claude-switch.
     data = read(settings)

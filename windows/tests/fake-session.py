@@ -2,8 +2,9 @@
 """Stands in for a Claude Code session in a terminal, on Windows. Started in a console of its own with no window
 (CREATE_NO_WINDOW), it shows the prompt of Claude Code there with the cursor after it and TEXT typed at it, writes the
 record Claude Code keeps in SESSIONS, and logs in LOG each key it reads, with the status its record has at that moment
-and when it came. Enter after /remote-control, or Ctrl+X then Ctrl+Q within 3 seconds, sets bridgeSessionId in its
-record, as /remote-control and the key claude-switch binds to it do in Claude Code, unless --stuck. Ctrl+X then Ctrl+R
+and when it came. Enter after /remote-control, with a name after it or not, or Ctrl+X then Ctrl+Q within 3 seconds,
+sets bridgeSessionId in its record to BRIDGE, session_new by default, as /remote-control and the key claude-switch
+binds to it do in Claude Code, unless --stuck. Ctrl+X then Ctrl+R
 within 3 seconds sets statusUpdatedAt there, as the turn /after-switch starts does, unless --deaf. The keys leave TEXT
 as it is. With --no-console it is started with no console at all (DETACHED_PROCESS): it only writes its record and
 waits, a session of a terminal whose console nothing can read. Windows only.
@@ -14,7 +15,7 @@ session waits on it, its record says so, and the console shows it alone. Escape,
 and shows the prompt again, unless --stubborn. With --quoting the words of that dialog show above the prompt.
 
 Usage: fake-session.py SESSIONS NAME LOG [--status STATUS] [--typed TEXT] [--entrypoint NAME] [--no-bridge] [--stuck]
-                       [--deaf] [--no-console] [--asks TEXT] [--stubborn] [--quoting]
+                       [--deaf] [--no-console] [--asks TEXT] [--stubborn] [--quoting] [--bridge BRIDGE]
 """
 import argparse
 import ctypes
@@ -132,6 +133,7 @@ def main():
     parser.add_argument("--asks", default="")
     parser.add_argument("--stubborn", action="store_true")
     parser.add_argument("--quoting", action="store_true")
+    parser.add_argument("--bridge", default="session_new")
     arguments = parser.parse_args()
     record = pathlib.Path(arguments.sessions) / f"{os.getpid()}.json"
     prompt = chr(0x276F) + chr(0xA0) + arguments.typed
@@ -153,7 +155,7 @@ def main():
             put(record, dict(read(record), status="waiting", waitingFor="dialog open"))
             return True
         if not arguments.stuck:
-            put(record, dict(read(record), bridgeSessionId="session_new"))
+            put(record, dict(read(record), bridgeSessionId=arguments.bridge))
         return False
 
     typed, chord, dialog = "", None, False
@@ -186,7 +188,7 @@ def main():
             if key != "\r":
                 typed += key
                 continue
-            if typed == "/remote-control":
+            if typed == "/remote-control" or typed.startswith("/remote-control "):
                 dialog = remote_control()
             typed = ""
 
