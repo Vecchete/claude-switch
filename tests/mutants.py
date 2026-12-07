@@ -502,6 +502,16 @@ MUTANTS = [
      '                [ "$selected" -lt "$count" ] || [ "$count" -eq 0 ] || continue\n', ""),
     ("prompt-rename-another", "switch", "prompt", '                prompt_rename "$chosen"\n', '                prompt_rename "${files[0]}"\n'),
     ("prompt-switch-unheld", "switch", "prompt", '                    hold_account "${files[selected]}"\n', ""),
+    # The line of the list that lets go of the account a switch by hand holds.
+    ("prompt-let-go-unseen", "switch", "prompt", '    if [ -n "$held" ]; then\n        mark=" "\n',
+     '    if false; then\n        mark=" "\n'),
+    ("prompt-let-go-out-of-reach", "switch", "prompt", '        [ -z "$held" ] || last=$((count + 2))\n', ""),
+    ("prompt-let-go-keeps-the-hold", "switch", "prompt", '    rm -f "$HOLD"\n    read_account "$held"\n',
+     '    read_account "$held"\n'),
+    ("prompt-let-go-unrouted", "switch", "prompt",
+     "automatic switching takes over again.\\n' \"$LABEL\"\n    route_and_say\n",
+     "automatic switching takes over again.\\n' \"$LABEL\"\n"),
+    ("prompt-space-lets-go", "switch", "prompt", '                    [[ $KEY != " " ]] || continue\n', ""),
     # What each account has left, usage.py.
     ("usage-ultra-not-first", "usage", "usage", '    return "ultra" if no_window(account, reading) else "max"',
      '    return "max"'),

@@ -211,8 +211,8 @@ then another plan, unless claude-switch auto order says otherwise, and between a
 kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
 claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand stays while automatic switching is on, until that account
-runs out. While the 5-hour limit counts, it doesn't stay: the next check goes to the best account
-with room, so back to a plan as soon as its 5 hours are back.
+runs out or the list lets go of it. While the 5-hour limit counts, it doesn't stay: the next check
+goes to the best account with room, so back to a plan as soon as its 5 hours are back.
 
 Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
 account ranks with the others, after them in an order of your own: added without --switch, the
@@ -1508,6 +1508,16 @@ held_file() {
     printf '%s\n' "$file"
 }
 
+# Lets go of the account a switch typed by hand holds, and puts the machine on the best account with room.
+let_go() {
+    local held
+    held=$(held_file) || return 0
+    rm -f "$HOLD"
+    read_account "$held"
+    printf '%s no longer holds the machine: automatic switching takes over again.\n' "$LABEL"
+    route_and_say
+}
+
 # A desktop notification of an automatic switch, when notify-send is there. TITLE BODY
 notify() {
     command -v notify-send >/dev/null || return 0
@@ -2159,12 +2169,17 @@ read_key() {
 
 # Fills ROWS with the line of each account of FILES, without its number, in columns as wide as their longest value: the
 # name, the email or the URL of a key, the plan, until when its sign-in lasts, what it has left, and whether it's the
-# active one, chosen by hand while automatic switching is on.
+# active one, chosen by hand while automatic switching is on. HELD is the account a switch by hand holds, and
+# HELD_LABEL its name.
 menu_rows() {
-    local file index column held text pad line count room total
+    local file index column text pad line count room total
     local cells=() widths=(0 0 0 0 0 0)
-    ROWS=()
+    ROWS=() held_label=""
     held=$(held_file || true)
+    if [ -n "$held" ]; then
+        read_account "$held"
+        held_label=$LABEL
+    fi
     for file in ${files[@]+"${files[@]}"}; do
         read_account "$file"
         cells+=("$LABEL")
@@ -2289,10 +2304,18 @@ menu_draw() {
     lines+=("" " $mark $auto Switch automatically to the first account with room")
     mark=" "
     [ "$selected" -ne $((count + 1)) ] || mark=">"
-    lines+=("     $mark $five Switch at the 5-hour limit too" "")
+    lines+=("     $mark $five Switch at the 5-hour limit too")
+    if [ -n "$held" ]; then
+        mark=" "
+        [ "$selected" -ne $((count + 2)) ] || mark=">"
+        lines+=("     $mark Let go of $held_label, chosen by hand")
+    fi
+    lines+=("")
     if [ "$selected" -lt "$count" ]; then
         lines+=("   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it"
             "   a: add an account    r: rename it    d: delete it    q: quit")
+    elif [ "$selected" -eq $((count + 2)) ]; then
+        lines+=("   Enter: switch automatically again    Up/Down: choose" "   a: add an account    q: quit")
     else
         lines+=("   Enter or Space: turn it on or off    Up/Down: choose" "   a: add an account    q: quit")
     fi
@@ -2355,10 +2378,11 @@ menu_move() {
 
 # The prompt: the accounts in the order automatic switching takes them, and a checkbox for it and one for the 5-hour
 # limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt, or turns
-# a checkbox on or off, as Space does. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in the order.
-# a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it.
+# a checkbox on or off, as Space does. While a switch by hand holds an account, Enter on the line under the checkboxes
+# lets go of it. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in the order. a adds an account, r
+# renames the one chosen and d deletes it. q, Esc or Ctrl+D end it.
 cmd_prompt() {
-    local files=() live="" selected=0 chosen="" count refresh=yes
+    local files=() live="" selected=0 chosen="" count last refresh=yes held="" held_label=""
     PENDING=() DRAWN=0 MOVED="" FANCY=""
     [ "${TERM:-dumb}" = dumb ] || FANCY=yes MENU_SHOWN=yes
     while :; do
@@ -2373,11 +2397,14 @@ cmd_prompt() {
             break
         fi
         count=${#files[@]}
+        # The last line to choose: the second checkbox, or the line that lets go of a hold.
+        last=$((count + 1))
+        [ -z "$held" ] || last=$((count + 2))
         case $KEY in
             $'\e[A'|$'\eOA'|k) [ "$selected" -eq 0 ] || selected=$((selected - 1)) ;;
-            $'\e[B'|$'\eOB'|j) [ "$selected" -gt "$count" ] || selected=$((selected + 1)) ;;
+            $'\e[B'|$'\eOB'|j) [ "$selected" -ge "$last" ] || selected=$((selected + 1)) ;;
             $'\e[H'|$'\eOH'|$'\e[1~') selected=0 ;;
-            $'\e[F'|$'\eOF'|$'\e[4~') selected=$((count + 1)) ;;
+            $'\e[F'|$'\eOF'|$'\e[4~') selected=$last ;;
             [1-9]) menu_number ;;
             $'\e[1;2A'|$'\e[1;3A'|$'\e[1;5A'|$'\e\e[A'|$'\e[a'|+) menu_move -1 ;;
             $'\e[1;2B'|$'\e[1;3B'|$'\e[1;5B'|$'\e\e[B'|$'\e[b'|-) menu_move 1 ;;
@@ -2390,6 +2417,17 @@ cmd_prompt() {
                     switch_to "${files[selected]}"
                     hold_account "${files[selected]}"
                     return 0
+                fi
+                if [ "$selected" -eq $((count + 2)) ]; then
+                    # Space lets go of nothing either: the machine could switch.
+                    [[ $KEY != " " ]] || continue
+                    menu_leave
+                    chosen=""
+                    lock_store
+                    let_go
+                    unlock_store
+                    refresh=yes
+                    continue
                 fi
                 menu_leave
                 if [ "$selected" -eq "$count" ]; then

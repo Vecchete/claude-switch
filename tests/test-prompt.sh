@@ -377,6 +377,18 @@ check "an 80-column terminal: what is left and the active mark stay" \
     'rows first 4 | grep " gw " | grep -qE "[$]21.80 until .* active, chosen by hand$" && [ -z "$(plain | awk "length > 79")" ]'
 drive "$KEYS" '\e[1;2B' "$KEYS" q
 check "the prompt doesn't move the machine while a switch by hand holds it" '[ "$(env_token)" = G-secret ]'
+# A line under the checkboxes lets go of the account a switch by hand holds. Enter gives the machine back to automatic
+# switching, which goes to the first account with room. Space does nothing there, since it could switch.
+check "a switch by hand: a line under the checkboxes lets go of it" 'plain | grep -qx "       Let go of gw, chosen by hand"'
+drive "$KEYS" '\e[F' "$KEYS" ' ' "$KEYS" '!cp "$STORE/.hold" "$T/held"' "" '\n' "$KEYS" q
+check "End: the line that lets go, with its keys" \
+    'plain | grep -qx "     > Let go of gw, chosen by hand" && plain | grep -q "Enter: switch automatically again"'
+check "Space on it: nothing" '[ "$(cat "$T/held")" = key_gw.json ]'
+check "Enter on it: the hold goes, and the machine to the first account with room" \
+    '[ ! -e "$STORE/.hold" ] && marked a@example.com \
+    && plain | grep -qx "gw no longer holds the machine: automatic switching takes over again." \
+    && plain | grep -q "^Switched to a@example.com: "'
+check "let go: the line goes from the list" '! plain | tac | sed "/^Claude Code accounts$/q" | grep -q "Let go of"'
 drive "$KEYS" 1 "$KEYS" '\n'
 check "a switch from the prompt holds too" '[ "$(cat "$STORE/.hold")" = "$A" ] && marked a@example.com'
 

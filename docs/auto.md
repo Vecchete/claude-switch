@@ -82,9 +82,10 @@ answers that its credit is too low.
 
 ### A switch you make yourself
 
-A switch you type, `claude-switch NAME` or a number in the prompt, stays while automatic switching is on and that
-account has room. Once it runs out, automatic switching takes over again. `claude-switch auto on` lets go of it
-too.
+A switch you type, `claude-switch NAME` or Enter on an account in the list, stays while automatic switching is on
+and that account has room. Once it runs out, automatic switching takes over again. Meanwhile the list shows a line
+under its checkboxes, `Let go of NAME, chosen by hand`: Enter there gives the machine back to automatic switching
+at once, and so does `claude-switch auto on`.
 
 While the 5-hour limit counts, a switch you type doesn't stay. The 5 hours of Max, Pro and the other plans steer
 then. The machine goes to the account you chose, and at its next check, within 5 minutes, automatic switching goes
