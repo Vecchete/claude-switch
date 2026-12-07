@@ -652,6 +652,10 @@ MUTANTS = [
      '    if usage_helper("why", *window_flag(), active)[0] == 0:\n        return None\n', ""),
     ("remote-held-for-a-key", "switch", "auto", "or is_key(best) or best == live_file():",
      "or best == live_file():"),
+    # With the 5-hour limit counted, the machine goes back to an account once its 5 hours are back, Remote Control or not.
+    ("remote-held-with-five-hour", "switch", "auto",
+     "    # Control goes with it from those sessions.\n    if FIVE_HOUR_FLAG.exists():\n        return None\n",
+     "    # Control goes with it from those sessions.\n"),
     ("remote-held-said-each-time", "switch", "auto", '        notify_once("remote-held", f"It stays on {staying}",\n',
      '        notify(f"It stays on {staying}",\n'),
     ("remote-held-unsaid-by-auto", "switch", "auto", '        if waiting:\n            print(f"It waits to go there',

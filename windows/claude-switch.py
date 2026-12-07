@@ -2389,8 +2389,12 @@ def remote_holds(best, active):
     """The sessions a move from ACTIVE to BEST would take Remote Control from for good, the ones nothing can reach:
     outside tmux without the claude-switch-remote service, and on Windows those of Claude Desktop or of a terminal
     whose console can't be read. Only when BEST is another claude.ai account and ACTIVE still has room, so the move
-    isn't needed. None when there are none."""
+    isn't needed, and only while the 5-hour limit doesn't count. None when there are none."""
     if active is None or helper_command(USAGE_HELPER) is None or is_key(best) or best == live_file():
+        return None
+    # With the 5-hour limit counted, the machine goes back to an account once its 5 hours are back, even when Remote
+    # Control goes with it from those sessions.
+    if FIVE_HOUR_FLAG.exists():
         return None
     if usage_helper("why", *window_flag(), active)[0] == 0:
         return None

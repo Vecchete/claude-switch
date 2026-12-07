@@ -31,7 +31,7 @@ per account, which go over to the next account.
 | Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook, the login in use renewed before they read, pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. Never quit or switched for real |
-| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt or a turn under way included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early, a session whose record says `shell` and one at a permission prompt included, and Claude Code 2.1.302 took an Enter written the same way in its own console. A session given a name keeps it: `/remote-control NAME` at an empty prompt, a rename on claude.ai through a stand-in endpoint otherwise. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
+| Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt or a turn under way included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early, a session whose record says `shell` and one at a permission prompt included, and Claude Code 2.1.302 took an Enter written the same way in its own console. A session given a name keeps it: `/remote-control NAME` at an empty prompt, a rename on claude.ai through a stand-in endpoint otherwise. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account, unless the 5-hour limit counts. Never run after a real switch yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Ran from Task Scheduler with result 0, and wrote its log |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
 | Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9 |
@@ -193,11 +193,12 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - A session of Claude Desktop has no console to press a key in. When it loses Remote Control, the
   notification names it, as Linux names a session outside tmux it can't reach. So while such a session has
   Remote Control on, automatic switching doesn't go to a better claude.ai account as long as the account in
-  use has room. On Windows that's every open Code session of Desktop with Remote Control on, and a session
-  of a terminal whose console can't be read from claude-switch, an elevated one for instance. A switch typed
-  by hand, one a limit forces and one to a key still go. Linux reaches a session outside tmux through
-  `claude-switch-remote`, a service of root, since there only root can put a key in a terminal that isn't
-  its own. Windows needs no such service: a console takes key presses from any process of the same user.
+  use has room, unless the 5-hour limit counts. On Windows that's every open Code session of Desktop with
+  Remote Control on, and a session of a terminal whose console can't be read from claude-switch, an elevated
+  one for instance. A switch typed by hand, one a limit forces and one to a key still go. Linux reaches a
+  session outside tmux through `claude-switch-remote`, a service of root, since there only root can put a
+  key in a terminal that isn't its own. Windows needs no such service: a console takes key presses from any
+  process of the same user.
 - `claude-switch remote` itself runs as a process with no console, out of the job of the task or the hook
   when that job lets it go, where Linux gives it a scope of its own in systemd. Microsoft says the console
   functions it uses may not work as expected for a terminal reached through SSH, so a session there may
@@ -265,7 +266,9 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   used up and back to the Max once they're back. A hold on an Ultra, which has no 5-hour window, would keep
   the machine there for the rest of its week, as it did on 2026-12-07. With only the weekly limit counted,
   the account chosen by hand holds until it runs out, as on Linux, and a row below the checkboxes of the
-  list releases it: Enter there switches to the first account with room.
+  list releases it: Enter there switches to the first account with room. With the 5-hour limit counted, a
+  session nothing can reach with Remote Control on doesn't hold the move back either: Remote Control goes
+  from it, and the notification names it.
 - A session counts as open while the process its file in `~/.claude/sessions` names runs and was created at
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.

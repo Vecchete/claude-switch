@@ -1387,6 +1387,15 @@ try:
     check("out of reach:auto says what it waits for",
           "It waits to go there while Remote Control is on in plain-terminal, where a switch would take it for good."
           in run("auto").stdout.splitlines())
+    # With the 5-hour limit counted, the better account goes all the same: the machine goes back to an account once its
+    # 5 hours are back, even when Remote Control goes with it.
+    write(store / ".auto-5-hour", "")
+    result = run("watch")
+    check("out of reach, the 5-hour limit counted: the better account goes all the same",
+          not marked("a@example.com") and re.search(r"^Switched to ", result.stdout, re.MULTILINE) is not None)
+    (store / ".auto-5-hour").unlink()
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
     end_plain_session(plain)
     result = run("watch")
     check("out of reach:once the session ends, the better account", not marked("a@example.com")
