@@ -566,6 +566,40 @@ MUTANTS = [
      "            # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe\n"
      "            # the best one now: the account in use can have met its limit meanwhile.\n"
      "            after_adding(file, False, renewed)\n", ""),
+    # Automatic switching renews the login the machine is on before it reads, where no session renews it: on 2026-12-07
+    # a reading 12 days old kept a machine where only Claude Desktop runs on an account at its limit.
+    ("auto-live-login-left-to-run-out", "switch", "auto", "    renew_live()\n    active = active_file()\n",
+     "    active = active_file()\n"),
+    ("auto-status-reads-a-stale-login", "switch", "auto", "    renew_live()\n    files = accounts()\n    usage_helper(",
+     "    files = accounts()\n    usage_helper("),
+    ("auto-renewed-ahead-of-time", "switch", "auto", "    if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:\n",
+     "    if expires <= 0:\n"),
+    ("auto-renewed-once-run-out-alone", "switch", "auto", "RENEW_AHEAD_MS = 5 * 60 * 1000\n", "RENEW_AHEAD_MS = 0\n"),
+    ("auto-renews-a-login-with-no-end", "switch", "auto",
+     "    if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:\n", "    if expires - now_ms() > RENEW_AHEAD_MS:\n"),
+    ("auto-renews-the-login-beside-a-key", "switch", "auto", "    if file is None or active_file() != file:\n",
+     "    if file is None:\n"),
+    ("auto-renewal-with-the-session-environment", "switch", "auto",
+     '    env = dict(claude_env(), DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",\n'
+     '               ENABLE_CLAUDEAI_MCP_SERVERS="false", PWD=str(HOME))\n',
+     '    env = dict(os.environ, DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",\n'
+     '               ENABLE_CLAUDEAI_MCP_SERVERS="false", PWD=str(HOME))\n'),
+    ("auto-renewal-unsaved", "switch", "auto", "    if left > RENEW_AHEAD_MS:\n        save_live()\n",
+     "    if left > RENEW_AHEAD_MS:\n"),
+    ("auto-renewal-said-when-nothing-changed", "switch", "auto", "    if left > RENEW_AHEAD_MS:\n", "    if True:\n"),
+    ("auto-refused-login-unmarked", "switch", "auto",
+     '        save(file, data)\n        print(f"{account.label}: the login was refused, sign in again: {hint}")\n'
+     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
+     "        return\n",
+     '        print(f"{account.label}: the login was refused, sign in again: {hint}")\n'
+     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
+     "        return\n"),
+    ("auto-refused-login-unsaid", "switch", "auto",
+     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
+     "        return\n    left = ", "        return\n    left = "),
+    ("auto-gone-login-refused", "switch", "auto",
+     "    if not isinstance(login, dict):\n        return\n    account = read_account(file)\n",
+     "    account = read_account(file)\n"),
     # What only Windows does in usage.py.
     ("usage-session-by-pid-alone", "usage", "auto",
      "    if running is not None and (started is None or running == str(started)):\n", "    if running is not None:\n"),

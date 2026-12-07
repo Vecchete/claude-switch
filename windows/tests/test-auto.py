@@ -1418,6 +1418,10 @@ try:
         for path, content in saved.items():
             path.write_bytes(content)
 
+    def claude_runs():
+        """What claude was asked to do so far, one entry a run, as the stand-in claude logs it."""
+        return [json.loads(line) for line in log("calls").splitlines() if line.strip()]
+
     saved = snapshot()
     # An account signed in again comes back among those automatic switching takes at once, as one added does: here an
     # Ultra was signed out while the machine stayed on the Max.
@@ -1434,6 +1438,98 @@ try:
           "login is renewed. Automatic switching ranks it with the others:" in result.stdout)
     check("a login renewed: the machine goes to it when it comes first",
           marked("ultra") and "Switched to ultra: " in result.stdout)
+
+    # The login the machine is on renews itself in the sessions that run on it, and the refresh leaves it to them. Where
+    # none runs on it, as where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out,
+    # and what its account has left can't be read anymore: on 2026-12-07 automatic switching kept a machine on an account
+    # at its limit that way, with a reading 12 days old. So automatic switching renews it before it reads, with claude
+    # auth status on the live login itself, as a session that starts does.
+    run("auto", "order", "max")
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+
+    def live_expiry(expires):
+        """The access token of the live login good until EXPIRES, or with no end said when None."""
+        data = read(credentials)
+        data["claudeAiOauth"].pop("expiresAt", None)
+        if expires is not None:
+            data["claudeAiOauth"]["expiresAt"] = expires
+        write(credentials, data)
+
+    live_expiry(now() - 60000)
+    renewed = f"acc-{int((state / 'count').read_text()) + 1 if (state / 'count').exists() else 1}"
+    Server.answers[("/api/oauth/usage", renewed)] = (200, week(100, now() + 3 * DAY, 10))
+    stale(A)
+    before = len(claude_runs())
+    result = run("auto", "on", ANTHROPIC_API_KEY="leak", CLAUDECODE="1")
+    made = claude_runs()[before:]
+    check("the login in use ran out: auto on renews it first, with claude auth status on the live login itself",
+          [entry["args"] for entry in made] == [["auth", "status"]] and made[0]["config"] == ""
+          and pathlib.Path(made[0]["cwd"]) == home)
+    check("the login in use ran out: nothing of the calling session or of an API key goes to claude",
+          bool(made) and made[0]["apiKey"] == "" and not made[0]["session"] and made[0]["noUpdate"] == "1")
+    check("the login in use ran out: the renewed login goes to its account",
+          read(store / f"{A}.json")["login"]["claudeAiOauth"]["accessToken"] == renewed)
+    check("the login in use ran out: read with it, the machine leaves the account at its limit",
+          not marked("a@example.com") and "a@example.com: refreshed, access token good for " in result.stdout
+          and re.search(r"^Switched to .+: a@example\.com reached its weekly limit", result.stdout, re.MULTILINE)
+          is not None)
+    # With room again: the machine stays on it while its login has time left.
+    Server.answers[("/api/oauth/usage", renewed)] = (200, week(60, now() + 3 * DAY, 10))
+    stale(A)
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+    open_session()
+    live_expiry(now() + 10 * 60000)
+    before = len(claude_runs())
+    run("watch")
+    check("the login in use has time left: not renewed", len(claude_runs()) == before and marked("a@example.com"))
+    live_expiry(now() + 2 * 60000)
+    before = len(claude_runs())
+    result = run("watch")
+    check("the login in use has less than 5 minutes left: renewed before the read, said only once renewed",
+          [entry["args"] for entry in claude_runs()[before:]] == [["auth", "status"]]
+          and "refreshed" not in out(result) and marked("a@example.com"))
+    # A gateway key in use leaves the login beside it as it is.
+    run("gw")
+    (store / ".hold").unlink(missing_ok=True)
+    live_expiry(now() - 60000)
+    before = len(claude_runs())
+    run("auto")
+    check("a gateway key in use: the login beside it isn't renewed", len(claude_runs()) == before)
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+    live_expiry(None)
+    before = len(claude_runs())
+    run("auto")
+    check("a login that says no end: not renewed", len(claude_runs()) == before)
+    live_expiry(now() - 60000)
+    before = len(claude_runs())
+    result = run("auto")
+    check("auto: the login in use renewed before it says the best account",
+          [entry["args"] for entry in claude_runs()[before:]] == [["auth", "status"]]
+          and "a@example.com: refreshed, access token good for " in result.stdout)
+    # Refused: claude empties the tokens. The account is marked signed out, said with the command that signs it in
+    # again, and automatic switching goes on to another account.
+    live_expiry(now() - 60000)
+    (state / "notify").unlink(missing_ok=True)
+    result = run("watch", FAKE_MODE="dead")
+    check("the login in use refused: its account marked signed out, said with the command",
+          "dead" in read(store / f"{A}.json")
+          and "a@example.com: the login was refused, sign in again: claude-switch login a@example.com" in result.stdout
+          and "Claude account a@example.com is signed out Sign in again: claude-switch login a@example.com"
+          in log("notify"))
+    check("the login in use refused: the machine goes on to another account", not marked("a@example.com"))
+    # A claude that keeps the login elsewhere takes it out of the file: nobody refused it.
+    data = read(store / f"{A}.json")
+    data.pop("dead", None)
+    write(store / f"{A}.json", data)
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+    live_expiry(now() - 60000)
+    result = run("watch", FAKE_MODE="moved")
+    check("the login in use gone from the file: not marked signed out",
+          "dead" not in read(store / f"{A}.json") and "refused" not in out(result))
     put_back(saved)
 
     # auto off: the hook and the watch go, the rest stays, with a hook whose program is the claude-switch.

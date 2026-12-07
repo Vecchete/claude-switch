@@ -1,5 +1,6 @@
-"""Fake claude for test-switch.py: auth login, auth status and -p, as tests/fake-claude.sh does for Linux.
-FAKE_MODE: ok, dead or offline. FAKE_STATE is the folder of its log."""
+"""Fake claude for test-switch.py and test-auto.py: auth login, auth status and -p, as tests/fake-claude.sh does for
+Linux. FAKE_MODE: ok, dead, offline, or moved, where it takes the login out of the file, as a claude that keeps it
+elsewhere would. FAKE_STATE is the folder of its log."""
 import json
 import os
 import pathlib
@@ -22,6 +23,10 @@ def refresh():
     data = json.loads(credentials.read_text(encoding="utf-8"))
     login = data.get("claudeAiOauth", {})
     if login.get("expiresAt", 0) >= time.time() * 1000 or mode == "offline":
+        return
+    if mode == "moved":
+        data.pop("claudeAiOauth", None)
+        credentials.write_text(json.dumps(data), encoding="utf-8")
         return
     if mode == "dead":
         login.update(accessToken="", refreshToken="")

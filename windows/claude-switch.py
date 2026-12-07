@@ -23,7 +23,9 @@ there, once it is closed.
 With claude-switch auto on, the machine goes to the best account with room by itself: the claude-switch-watch task
 checks every 5 minutes while a session is open, and a StopFailure hook in ~/.claude/settings.json moves the machine as
 soon as a session meets a limit, then wakes that session. usage.py in ~/.local/share/claude-switch reads what each
-account has left and ranks them.
+account has left and ranks them. Before it reads, the login the machine is on is renewed once its access token runs
+out, which only the port does yet: where only Claude Desktop runs, which keeps a sign-in of its own, no session renews
+it, see windows/README.md.
 """
 import codecs
 import contextlib
@@ -124,6 +126,9 @@ KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "A
 
 # A stored access token with less than this left is refreshed. The task runs every 4 hours.
 REFRESH_AHEAD_MS = 270 * 60 * 1000
+# A live access token with less than this left is renewed before automatic switching reads with it: the watch runs
+# every 5 minutes, and usage.py reads with a token that has more than a minute left.
+RENEW_AHEAD_MS = 5 * 60 * 1000
 # A sign-in that ends within this is announced.
 WARN_AHEAD_MS = 3 * 24 * 3600 * 1000
 # A sign-in that ends within this is reminded of by list, the prompt and a switch.
@@ -1734,6 +1739,25 @@ def stub_claude(stub, seconds, *arguments):
             process.wait()
 
 
+def live_claude(seconds, *arguments):
+    """Runs claude on the live login, ~/.claude itself, as a session that starts there does: no update, no extra
+    traffic, no connectors, and nothing of a calling Claude Code session or an API key in place of the login. A stop
+    waits for claude to end, so a login it is writing is kept."""
+    env = dict(claude_env(), DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+               ENABLE_CLAUDEAI_MCP_SERVERS="false", PWD=str(HOME))
+    with stops_deferred():
+        try:
+            process = subprocess.Popen([claude(), *arguments], cwd=HOME, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        except OSError:
+            return
+        try:
+            process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            process.terminate()
+            process.wait()
+
+
 def first_line(path):
     """The first line of claude's output that is not JSON."""
     with contextlib.suppress(OSError):
@@ -1823,6 +1847,40 @@ def refresh_account(file, force):
                     "Reply with exactly: OK")
     finish_stub(STUB)
     STUB = None
+
+
+def renew_live():
+    """The live login renews itself in the sessions that run on it, and the refresh leaves it to them. Where none runs
+    on it, as on a machine where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out
+    after about 8 hours, and what its account has left can't be read anymore: automatic switching would stay on it
+    whatever it has left. So before automatic switching reads, claude auth status renews a live login with less than
+    RENEW_AHEAD_MS left, as a session that starts does, under the locks Claude Code takes itself, and the renewed login
+    goes to its account. Claude Code empties the tokens of a login the server refused: its account is marked signed
+    out, as the refresh marks one, so a switch never puts it back."""
+    file = live_file()
+    if file is None or active_file() != file:
+        return
+    expires = number(dig(load_or_none(CREDENTIALS), "claudeAiOauth", "expiresAt"))
+    if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:
+        return
+    live_claude(CLAUDE_SECONDS, "auth", "status")
+    login = dig(load_or_none(CREDENTIALS), "claudeAiOauth")
+    # A login that is gone, one a later claude keeps elsewhere say, was refused by nobody.
+    if not isinstance(login, dict):
+        return
+    account = read_account(file)
+    if alt(dig(login, "accessToken"), "") == "" or alt(dig(login, "refreshToken"), "") == "":
+        hint = login_hint(account.label)
+        data = load(file)
+        data["dead"] = datetime.date.today().strftime("%d/%m/%Y")
+        save(file, data)
+        print(f"{account.label}: the login was refused, sign in again: {hint}")
+        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")
+        return
+    left = number(login.get("expiresAt")) - now_ms()
+    if left > RENEW_AHEAD_MS:
+        save_live()
+        print(f"{account.label}: refreshed, access token good for {hours(left)}")
 
 
 def days_to(ms):
@@ -2300,6 +2358,7 @@ def auto_status():
     held = held_file()
     if held is not None:
         print(f"{read_account(held).label} was chosen by hand, it stays until it runs out.")
+    renew_live()
     files = accounts()
     usage_helper("read", "--timeout", "5", *window_flag(), *files)
     active = active_file()
@@ -2373,6 +2432,7 @@ def route():
     global AUTO, DESKTOP_KEPT, ROUTED_TO, ROUTED_WHY, ROUTED_HELD
     ROUTED_TO = ROUTED_WHY = ROUTED_HELD = ""
     DESKTOP_KEPT = False
+    renew_live()
     active = active_file()
     files = accounts()
     # Younger than the 5 minutes between two runs of the task, so each run reads.

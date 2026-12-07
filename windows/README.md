@@ -28,7 +28,7 @@ per account, which go over to the next account.
 | The command | `claude-switch.py`, `claude-switch.cmd` | Runs on Windows: the store, `list` and `rename`. No real switch yet |
 | The list | `claude-switch.py` | Driven by its keys in consoles of their own with no window, Shift, Alt and Ctrl with the arrows included, also in a console a program left sending the sequences of a terminal: it redraws in place, hides the cursor while it waits, and gives the console its modes back. Not opened by hand in Windows Terminal or the console of Windows yet |
 | Gateway keys | `claude-switch.py` | `key import`, `add`, `renew` and `remove` and the switches to and from a key pass on scratch profiles, on Windows and on Linux. An Anthropic API key was kept for real from the prompt on the test machine. Not tried against a real gateway yet |
-| Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
+| Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook, the login in use renewed before they read, pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. Never quit or switched for real |
 | Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt or a turn under way included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early, a session whose record says `shell` and one at a permission prompt included, and Claude Code 2.1.302 took an Enter written the same way in its own console. A session given a name keeps it: `/remote-control NAME` at an empty prompt, a rename on claude.ai through a stand-in endpoint otherwise. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account. Never run after a real switch yet |
@@ -250,6 +250,16 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - The watch is the scheduled task `claude-switch-watch`, every 5 minutes, and a run lasts 5 minutes at
   most. `install.ps1` registers it turned off unless automatic switching is on, and `claude-switch auto on`
   and `off` turn it on and off with `schtasks`.
+- Before automatic switching reads what each account has left, in `auto`, `auto on`, the watch and the
+  hook, the port renews the login the machine is on when its access token has less than 5 minutes left.
+  `claude auth status` runs on `%USERPROFILE%\.claude` itself, as a session that starts there does, under
+  the locks Claude Code takes itself, and the renewed login goes to its account. The Linux version leaves
+  that login to the sessions that run on it, and so does the refresh of the port. But where only Claude
+  Desktop runs, which keeps a sign-in of its own, no session runs on it: its access token runs out within 8
+  hours, and what its account has left can't be read anymore. On 2026-12-07 that kept a machine on an
+  account at its limit, with a reading 12 days old, until a switch by hand. A login the server refused
+  comes back with its tokens emptied: its account is marked signed out, as the refresh marks one, so
+  automatic switching goes on to another account and never puts it back.
 - A session counts as open while the process its file in `~/.claude/sessions` names runs and was created at
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.
@@ -265,8 +275,8 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 
 ## Tests
 
-In WSL on the test machine (Ubuntu 26.04.1, Python 3.14.4, `jq` 1.8.1), on 2026-12-06, `windows/tests/run.sh`
-ran the suites of the Linux version of commit c0ea289 against the port, each started with no controlling
+In WSL on the test machine (Ubuntu 26.04.1, Python 3.14.4, `jq` 1.8.1), on 2026-12-07, `windows/tests/run.sh`
+ran the suites of the Linux version of commit dc91b1e against the port, each started with no controlling
 terminal, with what only Linux does in place of what only Windows does:
 
 | Suite | Run against | Checks |
@@ -274,8 +284,8 @@ terminal, with what only Linux does in place of what only Windows does:
 | `tests/test-switch.sh` | `claude-switch.py` | 96 passed |
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
 | `tests/test-keys.sh` | `claude-switch.py` | 168 passed |
-| `tests/test-usage.py` | `usage.py` | 161 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 154 passed |
+| `tests/test-usage.py` | `usage.py` | 177 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 157 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` | 71 passed |
 | `tests/test-switch-desktop.sh` | `claude-switch.py` | 17 passed |
 | `tests/test-switch-chrome.py` | `claude-switch.py` and `chrome-host.py` | 11 passed |
@@ -283,20 +293,20 @@ terminal, with what only Linux does in place of what only Windows does:
 | `tests/test-desktop.py` | `desktop.py` | 60 passed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 51 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 191 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 141 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 155 passed |
 
 WSL has no `pwsh`, so `test-powershell.ps1` runs on Windows only. On 2026-11-23, started from a shell with a
 terminal, 2 root-service checks of `tests/test-usage.py` failed against `share/usage.py` as well: the processes
 it starts inherit that terminal.
 
-On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-12-06,
+On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-12-07,
 `windows\tests\run.ps1` ran:
 
 | Suite | Run against | Checks |
 |---|---|---|
 | `windows/tests/test-switch.py` | `claude-switch.py` | 56 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 192 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 196 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 226 passed |
 | `windows/tests/test-prompt.py` | `claude-switch.py` | 34 passed |
 | `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 88 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
