@@ -400,8 +400,8 @@ MUTANTS = [
     ("key-name-unsafe", "switch", "keys", '    return STORE / ("key_" + re.sub(r"[^\\w@.-]", "_", name) + ".json")\n',
      '    return STORE / ("key_" + name + ".json")\n'),
     # Automatic switching, which tests/test-auto.sh can't check on Windows.
-    ("auto-hold-ignored", "switch", "auto", "    hold = held_file()\n    best = best_of(files, hold, active)\n",
-     "    hold = None\n    best = best_of(files, hold, active)\n"),
+    ("auto-hold-ignored", "switch", "auto", "    hold = held_file()\n    if FIVE_HOUR_FLAG.exists():\n",
+     "    hold = None\n    if FIVE_HOUR_FLAG.exists():\n"),
     # An account added, and two of the same kind.
     ("auto-added-not-ranked", "switch", "auto",
      '        print(f"{done} Automatic switching ranks it with the others:")\n        lock_store()\n        route_and_say()\n',
@@ -414,6 +414,15 @@ MUTANTS = [
     ("usage-tie-to-what-expires-first", "usage", "auto", "0 if active is not None and file == active else 1", "1"),
     ("auto-hold-outlives-its-room", "switch", "auto",
      "    if hold is not None and best != hold:\n        HOLD.unlink(missing_ok=True)\n", ""),
+    # With the 5-hour limit counted nothing holds: automatic switching goes back to an account once its 5 hours are back.
+    # On 2026-12-07 a hold on an Ultra, which has no 5-hour window, kept a machine off the Max after its 5 hours were
+    # back.
+    ("auto-hold-with-five-hour", "switch", "auto",
+     "    if auto_on() and not FIVE_HOUR_FLAG.exists():\n        write_text(HOLD,", "    if auto_on():\n        write_text(HOLD,"),
+    ("auto-held-with-five-hour", "switch", "auto", "    if FIVE_HOUR_FLAG.exists():\n        return None\n    try:\n", "    try:\n"),
+    ("auto-hold-from-before-kept", "switch", "auto",
+     "        # A hold from before the 5-hour limit counted goes, so it doesn't come back if the limit stops counting.\n"
+     "        HOLD.unlink(missing_ok=True)\n", "        pass\n"),
     ("auto-watch-without-session", "switch", "auto", '        if not auto_on() or usage_helper("sessions")[0] != 0:\n',
      "        if not auto_on():\n"),
     ("auto-watch-when-off", "switch", "auto", '        if not auto_on() or usage_helper("sessions")[0] != 0:\n',
@@ -514,7 +523,20 @@ MUTANTS = [
     ("prompt-five-hour-box-dead", "switch", "prompt",
      '                run([sys.executable, "-I", str(SELF), "auto", "5-hour", "off" if FIVE_HOUR_FLAG.exists() else "on"])\n',
      "                pass\n"),
-    ("prompt-space-switches", "switch", "prompt", '                if key == " ":\n                    continue\n', ""),
+    ("prompt-space-switches", "switch", "prompt",
+     "                # Space switches nothing: it's too easy to hit.\n                if key == \" \":\n                    continue\n",
+     ""),
+    # A row releases the account chosen by hand, with Enter alone.
+    ("prompt-release-unshown", "switch", "prompt", "    if menu.held is not None:\n        lines.append(",
+     "    if False:\n        lines.append("),
+    ("prompt-release-out-of-reach", "switch", "prompt",
+     "            menu.selected = count + (1 if menu.held is None else 2)\n", "            menu.selected = count + 1\n"),
+    ("prompt-release-keeps-the-hold", "switch", "prompt",
+     "                HOLD.unlink(missing_ok=True)\n                print(f\"Released the hold",
+     "                print(f\"Released the hold"),
+    ("prompt-space-releases", "switch", "prompt",
+     "                # Space releases nothing: the switch that follows is too easy to hit.\n"
+     "                if key == \" \":\n                    continue\n", ""),
     ("prompt-ctrl-d-ignored", "switch", "prompt", '        elif key in ("q", "Q", "\\x1b", "\\x04"):\n',
      '        elif key in ("q", "Q", "\\x1b"):\n'),
     ("prompt-esc-ignored", "switch", "prompt", '        elif key in ("q", "Q", "\\x1b", "\\x04"):\n',

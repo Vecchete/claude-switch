@@ -260,6 +260,12 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   account at its limit, with a reading 12 days old, until a switch by hand. A login the server refused
   comes back with its tokens emptied: its account is marked signed out, as the refresh marks one, so
   automatic switching goes on to another account and never puts it back.
+- With the 5-hour limit counted, a switch typed by hand holds nothing, and a hold from before goes at the
+  next check: automatic switching goes by the 5-hour windows, to an Ultra when the 5 hours of a Max are
+  used up and back to the Max once they're back. A hold on an Ultra, which has no 5-hour window, would keep
+  the machine there for the rest of its week, as it did on 2026-12-07. With only the weekly limit counted,
+  the account chosen by hand holds until it runs out, as on Linux, and a row below the checkboxes of the
+  list releases it: Enter there switches to the first account with room.
 - A session counts as open while the process its file in `~/.claude/sessions` names runs and was created at
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.
@@ -306,8 +312,8 @@ On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-
 |---|---|---|
 | `windows/tests/test-switch.py` | `claude-switch.py` | 56 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 192 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 226 passed |
-| `windows/tests/test-prompt.py` | `claude-switch.py` | 34 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 228 passed |
+| `windows/tests/test-prompt.py` | `claude-switch.py` | 39 passed |
 | `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 88 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
 | `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 53 passed |

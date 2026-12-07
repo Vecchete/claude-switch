@@ -70,7 +70,8 @@ STARTED = int(time.time() * 1000)
 
 # Automatic switching is on while this file is there.
 AUTO_FLAG = STORE / ".auto"
-# The account a switch typed by hand holds while automatic switching is on, until it runs out.
+# The account a switch typed by hand holds while automatic switching is on, until it runs out, unless the 5-hour limit
+# counts.
 HOLD = STORE / ".hold"
 # The order the kinds of account rank in, see claude-switch auto order, and the one with no such file.
 ORDER_FILE = STORE / ".auto-order"
@@ -1989,13 +1990,17 @@ def auto_on():
 
 
 def hold_account(file):
-    """A switch typed by hand holds its account while automatic switching is on, until that account runs out."""
-    if auto_on():
+    """A switch typed by hand holds its account while automatic switching is on, until that account runs out. Not while
+    the 5-hour limit counts: automatic switching goes by the 5-hour windows then, and back to an account once its 5
+    hours are back, which a hold on an Ultra, with no such window, would keep it from for the rest of the week."""
+    if auto_on() and not FIVE_HOUR_FLAG.exists():
         write_text(HOLD, f"{pathlib.Path(file).name}\n")
 
 
 def held_file():
-    """The account a switch typed by hand holds, None when none does or it's gone."""
+    """The account a switch typed by hand holds, None when none does or it's gone, and while the 5-hour limit counts."""
+    if FIVE_HOUR_FLAG.exists():
+        return None
     try:
         name = HOLD.read_text(encoding="utf-8").splitlines()[0].strip()
     except (OSError, IndexError):
@@ -2438,6 +2443,9 @@ def route():
     # Younger than the 5 minutes between two runs of the task, so each run reads.
     usage_helper("read", "--max-age", "240", "--timeout", "10", *window_flag(), *files)
     hold = held_file()
+    if FIVE_HOUR_FLAG.exists():
+        # A hold from before the 5-hour limit counted goes, so it doesn't come back if the limit stops counting.
+        HOLD.unlink(missing_ok=True)
     best = best_of(files, hold, active)
     if best is None:
         nothing_left()
@@ -2973,8 +2981,10 @@ def read_key(menu):
 def menu_rows(menu):
     """Fills MENU.rows with the line of each account of MENU.files, without its number, in columns as wide as their
     longest value: the name, the email or the URL of a key, the plan, until when its sign-in lasts, what it has left,
-    and whether it's the active one, chosen by hand while automatic switching is on."""
+    and whether it's the active one, chosen by hand while automatic switching is on. MENU.held is that account, which
+    the prompt offers to release."""
     held = held_file() if auto_on() else None
+    menu.held = held
     cells = []
     for file in menu.files:
         account = read_account(file)
@@ -3074,10 +3084,17 @@ def menu_draw(menu):
     if not count:
         lines.append("   No account yet: a adds one.")
     lines += ["", f" {'>' if menu.selected == count else ' '} {auto} Switch automatically to the first account with room",
-              f"     {'>' if menu.selected == count + 1 else ' '} {five} Switch at the 5-hour limit too", ""]
+              f"     {'>' if menu.selected == count + 1 else ' '} {five} Switch at the 5-hour limit too"]
+    if menu.held is not None:
+        lines.append(f"     {'>' if menu.selected == count + 2 else ' '}     Release the hold on "
+                     f"{read_account(menu.held).label}, chosen by hand")
+    lines.append("")
     if menu.selected < count:
         lines += ["   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it",
                   "   a: add an account    r: rename it    d: delete it    q: quit"]
+    elif menu.selected == count + 2:
+        lines += ["   Enter: release it, and switch to the first account with room    Up/Down: choose",
+                  "   a: add an account    q: quit"]
     else:
         lines += ["   Enter or Space: turn it on or off    Up/Down: choose", "   a: add an account    q: quit"]
     mine = menu.selected if count else menu.selected + 1
@@ -3151,11 +3168,13 @@ def cmd_prompt():
     """The prompt: the accounts in the order automatic switching takes them, and a checkbox for it and one for the
     5-hour limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt,
     or turns a checkbox on or off, as Space does. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in
-    the order. a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it. On Windows the
-    keys come from the console and its virtual terminal processing draws the block, where TERM is seldom set."""
+    the order. a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it. While an account
+    chosen by hand holds, a row below the checkboxes releases it, and Enter there switches to the first account with
+    room. On Windows the keys come from the console and its virtual terminal processing draws the block, where TERM is
+    seldom set."""
     global MENU_SHOWN
     menu = types.SimpleNamespace(files=[], rows=[], live=None, selected=0, chosen="", drawn=0, moved=False,
-                                 fancy=False, pending=[])
+                                 fancy=False, pending=[], held=None)
     if WINDOWS:
         menu.fancy = os.environ.get("TERM") != "dumb" and console_escapes()
     else:
@@ -3176,12 +3195,12 @@ def cmd_prompt():
         if key in ("\x1b[A", "\x1bOA", "k"):
             menu.selected = max(0, menu.selected - 1)
         elif key in ("\x1b[B", "\x1bOB", "j"):
-            if menu.selected <= count:
+            if menu.selected < count + (1 if menu.held is None else 2):
                 menu.selected += 1
         elif key in ("\x1b[H", "\x1bOH", "\x1b[1~"):
             menu.selected = 0
         elif key in ("\x1b[F", "\x1bOF", "\x1b[4~"):
-            menu.selected = count + 1
+            menu.selected = count + (1 if menu.held is None else 2)
         elif len(key) == 1 and key in "123456789":
             menu_number(menu, key)
         elif key in ("\x1b[1;2A", "\x1b[1;3A", "\x1b[1;5A", "\x1b\x1b[A", "\x1b[a", "+"):
@@ -3198,6 +3217,19 @@ def cmd_prompt():
                 switch_to(menu.files[menu.selected])
                 hold_account(menu.files[menu.selected])
                 return
+            if menu.selected == count + 2:
+                # Space releases nothing: the switch that follows is too easy to hit.
+                if key == " ":
+                    continue
+                menu_leave(menu)
+                menu.chosen = ""
+                lock_store()
+                HOLD.unlink(missing_ok=True)
+                print(f"Released the hold on {read_account(menu.held).label}.")
+                route_and_say()
+                unlock_store()
+                refresh = True
+                continue
             menu_leave(menu)
             if menu.selected == count:
                 menu.chosen = "auto"

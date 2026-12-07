@@ -232,6 +232,42 @@ try:
     session.press("escape")
     check("Esc ends it", session.status() == 0 and session.cursor_shows())
 
+    # While an account chosen by hand holds, with automatic switching on and the 5-hour limit not counted, a row below the
+    # checkboxes releases it: Enter there, not Space, and the first account with room takes over. While the 5-hour limit
+    # counts nothing holds, so there is no such row.
+    env = fresh("release")
+    store = pathlib.Path(env["HOME"]) / ".claude-accounts"
+    write(store / ".auto", "")
+    write(store / ".hold", f"{A}\n")
+    session = Console(env)
+    lines = session.wait_for(KEYS)
+    check("a hold: the account marked chosen by hand, and a row that releases it",
+          lines[row_of(lines, ">", "a@example.com")].endswith(" active, chosen by hand")
+          and "           Release the hold on a@example.com, chosen by hand" in lines)
+    session.press("end")
+    lines = session.wait_for("     >     Release the hold on a@example.com, chosen by hand")
+    check("End: the row that releases the hold, with its keys",
+          "   Enter: release it, and switch to the first account with room    Up/Down: choose" in lines)
+    session.press("space")
+    check("Space on it releases nothing", session.status(seconds=2) is None and (store / ".hold").exists())
+    session.press("enter")
+    session.wait_for("Released the hold on a@example.com.")
+    lines = last_block(session.wait_for(KEYS, count=2))
+    check("Enter on it: released, the row gone, the account no longer marked chosen by hand",
+          not (store / ".hold").exists() and bool(lines) and not any("Release the hold" in line for line in lines)
+          and any(") a@example.com " in line and line.endswith(" active") for line in lines))
+    session.press("q")
+    session.status()
+    write(store / ".hold", f"{A}\n")
+    write(store / ".auto-5-hour", "")
+    session = Console(env)
+    lines = session.wait_for(KEYS)
+    check("the 5-hour limit counted: nothing holds, and no row to release it",
+          not any("Release the hold" in line for line in lines)
+          and lines[row_of(lines, ">", "a@example.com")].endswith(" active"))
+    session.press("q")
+    session.status()
+
     # r renames the account chosen, d deletes it, no by default, and a number and Enter switch.
     env = fresh("acts")
     session = Console(env)

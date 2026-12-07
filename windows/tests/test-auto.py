@@ -675,6 +675,16 @@ try:
           and marked("api") and "Switched to api: a@example.com reached its 5-hour limit, until " in result.stdout)
     check("list: a 5-hour limit used up, and until when", any(
         line.startswith("  a@example.com ") and " 5-hour limit until " in line for line in rows(run("list"))))
+    # With the 5-hour limit counted, a switch typed by hand holds nothing: automatic switching goes by the 5-hour windows,
+    # and back to the first in your order once its 5 hours are back. A hold from before the limit counted goes too.
+    run("ultra")
+    check("5-hour limit on: a switch typed by hand holds nothing", marked("ultra") and not (store / ".hold").exists())
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(60, now() + 3 * DAY, 10))
+    stale(A)
+    write(store / ".hold", f"{U}.json\n")
+    run("watch")
+    check("5-hour limit on: back to the first in your order once its 5 hours are back, a hold from before let go",
+          marked("a@example.com") and not (store / ".hold").exists())
     result = run("auto", "5-hour", "off")
     check("auto 5-hour off: the flag goes, and back to the first in your order",
           not (store / ".auto-5-hour").exists() and "Only the weekly limit counts now." in result.stdout
