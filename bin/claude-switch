@@ -219,12 +219,13 @@ machine on when another account comes first.
 A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
 back in each, at its prompt or mid-turn: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
 ~/.claude/keybindings.json, in the tmux pane of the session, or has the claude-switch-remote service
-press it outside tmux. That service runs as root, and sudo ./install.sh --root installs it. Then it
-presses Ctrl+X Ctrl+R the same way in every running session, bound to /after-switch, a skill it writes
-in ~/.claude/skills: the session sends its last reply again, which the Claude app may not show, or
-carries on where it stopped. claude-switch names the sessions it can't bring back. While one it can't
-reach has Remote Control on, automatic switching doesn't go to a better claude.ai account, only away
-from one that runs out.
+press it outside tmux. That service runs as root, and sudo ./install.sh --root installs it. A session
+you named keeps its name: in tmux /remote-control NAME is typed at its empty prompt, and elsewhere the
+session is renamed on claude.ai once Remote Control is back. Then it presses Ctrl+X Ctrl+R the same way
+in every running session, bound to /after-switch, a skill it writes in ~/.claude/skills: the session
+sends its last reply again, which the Claude app may not show, or carries on where it stopped.
+claude-switch names the sessions it can't bring back. While one it can't reach has Remote Control on,
+automatic switching doesn't go to a better claude.ai account, only away from one that runs out.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page of
 the Claude Console shows it.

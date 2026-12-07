@@ -29,11 +29,12 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
 - It never prints a token, and never puts one on a command line, where the shell history and the process
   list would keep it. A gateway token is asked on the terminal, where it shows as you type or paste it, or
   read from the standard input, and tokens are compared inside jq.
-- `claude` signs in and refreshes the logins. claude-switch itself asks for what an account has left
-  only: the access token of a claude.ai account goes to `https://api.anthropic.com/api/oauth/usage`, never
-  to `ANTHROPIC_BASE_URL`, and a gateway key to the `/key/info` of its own gateway. The Chrome host sends
-  the claude.ai cookies of the browser to `https://claude.ai/api/account` only, to learn which account a
-  session belongs to.
+- `claude` signs in and refreshes the logins. claude-switch itself asks for what an account has left,
+  and gives a session of Remote Control back the name of its Claude Code session after a switch: the
+  access token of a claude.ai account goes to `https://api.anthropic.com/api/oauth/usage` and
+  `https://api.anthropic.com/v1/sessions/ID` only, never to `ANTHROPIC_BASE_URL`, and a gateway key to the
+  `/key/info` of its own gateway. The Chrome host sends the claude.ai cookies of the browser to
+  `https://claude.ai/api/account` only, to learn which account a session belongs to.
 - With automatic switching on, `~/.claude/settings.json` holds a hook that runs `claude-switch hook` when
   a Claude Code turn ends on an API error. What the hook prints goes to Claude, so it prints one sentence
   that names accounts and never a token, and says the rest in `~/.claude-accounts/.auto.log`.
@@ -41,7 +42,10 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   at its prompt or busy with a turn, never while a dialog waits there, 3 times at most. It presses
   `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in `~/.claude/keybindings.json`, and nothing else
   in a busy session. At the empty prompt of a session that waits there it types `/remote-control`
-  instead, when that key can't be bound or didn't take. Then it presses `Ctrl+X Ctrl+R` the same way in
+  instead: followed by the name you gave the session when that name is letters, digits, spaces and
+  `- _ .` only, and alone when that key can't be bound or didn't take. Where it can't type the name,
+  it renames the session of Remote Control on claude.ai once it's back, to the name you gave the session,
+  through the endpoint Claude Code renames a session with. Then it presses `Ctrl+X Ctrl+R` the same way in
   every running session, once and 3 times at most, never in one that started a turn meanwhile. That key
   runs `/after-switch`, a skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there,
   and one Claude never runs on its own. In tmux it does so only at the prompt of the session's own pane,

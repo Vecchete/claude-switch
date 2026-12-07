@@ -160,7 +160,9 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   instead. A session counts as waiting at its prompt when its record says `idle`, or `shell`, which Claude
   Code records while a command of its own runs in the background, a Monitor for one. The port waits for one
   of those two, where Linux also presses the key alone in a session whose record says `busy`, as Claude Code
-  runs `/remote-control` at once in the middle of a turn. When the key opened
+  runs `/remote-control` at once in the middle of a turn. A session also comes back under a name Claude Code
+  makes up in the port, where Linux keeps the name the session was given: it types `/remote-control NAME` in
+  tmux, and renames the session on claude.ai elsewhere. When the key opened
   that dialog anyway, Esc closes it in the console of the session, once a try, where Linux sends it in tmux:
   `usage.py remote console` reads the lines of the window of the console, and Esc goes only when the record
   says the session waits on a dialog and one of those lines is the one of that dialog.

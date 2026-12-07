@@ -335,11 +335,13 @@ Chrome host, a switch that waits for Chrome, and what automatic switching keeps,
 [docs/auto.md](docs/auto.md#files). The account files hold logins, so keep the folder out of backups you
 share and out of any repository.
 
-`claude` signs you in and renews the logins. claude-switch itself asks a server only for what an account
-has left: `https://api.anthropic.com/api/oauth/usage` with the login of that account, and the `/key/info`
-of a gateway with that gateway's own key. The Chrome host only asks `https://claude.ai/api/account` which
-account a session belongs to, with that session's own cookies. [SECURITY.md](SECURITY.md) has the details
-and says how to report a problem.
+`claude` signs you in and renews the logins. claude-switch itself asks a server for what an account has
+left: `https://api.anthropic.com/api/oauth/usage` with the login of that account, and the `/key/info` of a
+gateway with that gateway's own key. After a switch, it gives a session of Remote Control back the name of
+its Claude Code session, through `https://api.anthropic.com/v1/sessions/ID` with the login of the account
+the machine moved to. The Chrome host only asks `https://claude.ai/api/account` which account a session
+belongs to, with that session's own cookies. [SECURITY.md](SECURITY.md) has the details and says how to
+report a problem.
 
 ## Limitations
 
@@ -351,9 +353,11 @@ and says how to report a problem.
   Desktop asks for one sign-in.
 - A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
   back in each, at its prompt or in the middle of a turn, in tmux, and outside tmux with the
-  claude-switch-remote service, and names the others. While one it can't reach has Remote Control on,
-  automatic switching doesn't go to a better claude.ai account until the one in use runs out. A phone or
-  another browser shows the sessions once it's signed in to the new account.
+  claude-switch-remote service, under the name you gave the session, and names the others. That name goes
+  through an endpoint of claude.ai Anthropic doesn't document, outside tmux and in a busy session: when it
+  changes, those sessions come back under a name Claude Code makes up. While one it can't reach has
+  Remote Control on, automatic switching doesn't go to a better claude.ai account until the one in use
+  runs out. A phone or another browser shows the sessions once it's signed in to the new account.
 - After that switch, every running session it can reach gets `/after-switch`, which asks for its last
   reply again: one turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again)
   says how to change its words or turn it off.

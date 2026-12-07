@@ -156,7 +156,14 @@ real services and apps:
 - Claude Code 2.1.337: `Ctrl+X Ctrl+Q` pressed in a session busy with a turn for 17 minutes turned Remote
   Control on within a second, and the turn went on, its record still at `busy`: `/remote-control` is a
   command Claude Code runs at once, mid-turn too. A session that waits on a permission prompt records
-  `waiting`, with `waitingFor` at `permission prompt`.
+  `waiting`, with `waitingFor` at `permission prompt`. After a switch to another claude.ai account, two
+  sessions started with `--name myhost-project` came back in Remote Control by that key as
+  `myhost-project-expressive-pnueli`, the prefix of their sessions and two random words, and as
+  `Commit and push changes`, words of the next message. A `PATCH` of `/v1/sessions/ID` with the title, the
+  login of the account, its organization and `anthropic-beta: ccr-byoc-2025-07-29` answered 200, and a
+  `GET` of the same session then gave `myhost-project` for both. At the next switch, a session in tmux got
+  `/remote-control myhost-project` typed and came back under that name, and one outside tmux got the key
+  from the claude-switch-remote service, then the rename, and kept its name past its next message.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+r` bound to `command:<name>` runs a skill of
   `~/.claude/skills` with `disable-model-invocation: true`, written after the session started, as a prompt
   typed at the prompt, and leaves the text at the prompt as it was. The record of the session in

@@ -10,7 +10,7 @@ turn /after-switch starts does.
 
 panes.json: {"%1": {"pane_pid": PID, "x": 2, "y": 10, "mode": "0", "line": "the cursor line", "screen": "what the pane
 shows, its cursor line when it's not there", "record": "PATH", "reconnects": true, "listens": true, "off_at": SECONDS,
-"asks": "the screen of another dialog", "stubborn": false}, ...}
+"asks": "the screen of another dialog", "stubborn": false, "bridge": "the bridgeSessionId a reconnect sets"}, ...}
 """
 import json
 import os
@@ -77,7 +77,7 @@ elif arguments[0] == "send-keys" and record is not None:
         session["status"] = "waiting"
         session["waitingFor"] = "dialog open"
     elif key in ("Enter", "C-q") and pane.get("reconnects"):
-        session["bridgeSessionId"] = "session_new"
+        session["bridgeSessionId"] = pane.get("bridge", "session_new")
     elif key == "C-r" and pane.get("listens", True):
         session["statusUpdatedAt"] = int(time.time() * 1000)
     if (json.dumps(session), json.dumps(pane)) != before:

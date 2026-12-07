@@ -43,9 +43,29 @@ def iso(ms):
 
 
 class Server(http.server.BaseHTTPRequestHandler):
-    """Answers each token with what ANSWERS holds for it: a status and a body. Logs every request."""
+    """Answers each token with what ANSWERS holds for it: a status and a body. Logs every request. A PATCH or a PUT,
+    which renames a session of Remote Control, goes in WRITES and is answered 200, but a PATCH of a title of RETIRED,
+    which is answered as where /v1/sessions is retired."""
     answers = {}
     requests = []
+    writes = []
+    retired = set()
+
+    def write(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        Server.writes.append({"method": self.command, "path": self.path, "title": body.get("title"),
+                              "headers": {name.lower(): value for name, value in self.headers.items()}})
+        status, answer = 200, {}
+        if self.command == "PATCH" and body.get("title") in Server.retired:
+            status, answer = 400, {"error": {"type": "invalid_request_error", "reason": "sessions_v1_retired"}}
+        payload = json.dumps(answer).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    do_PATCH = do_PUT = write
 
     def do_GET(self):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ") if hasattr(str, "removeprefix") else \
@@ -186,6 +206,10 @@ def remote_checks(m, sessions):
            "CLAUDE_SWITCH_REMOTE_OFF": "1", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote.sock")}
     keybindings = m.home / ".claude" / "keybindings.json"
     message = m.home / ".claude" / "skills" / "after-switch" / "SKILL.md"
+    # The login of the account the machine is on, which renames a session of Remote Control.
+    (m.home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "R-token", "organizationUuid": "org-live", "expiresAt": now_ms() + HOUR}}))
+    Server.writes.clear()
     bound = {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
     pressed = [["C-x"], ["C-q"]]
     told = [["C-x"], ["C-r"]]
@@ -198,13 +222,13 @@ def remote_checks(m, sessions):
 
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
              "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved",
-             "grinding", "asking")
+             "grinding", "asking", "titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
-    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing")
+    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing", "roaming")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -374,6 +398,7 @@ def remote_checks(m, sessions):
         check("remote restore: nothing while a permission prompt waits, the key once it's answered",
               outcomes.get("asking") == "back" and keys.get("%20") == pressed
               and statuses_in("%20", statuses) == ["busy", "busy"])
+        check("remote restore: no rename of a session that wasn't given a name", Server.writes == [])
         check("remote restore: both keys where a command of the session runs in the background",
               keys.get("%17") == pressed + told)
         check("remote restore: /after-switch again where it didn't take there, 3 times in all",
@@ -535,6 +560,74 @@ def remote_checks(m, sessions):
               outcomes.get("stubborn") == "lost" and keys.get("%16") == pressed + escape)
         check("remote restore: outside tmux, the key alone where it opened a dialog",
               outcomes.get("aside") == "lost" and [letter for letter, _ in asked("aside")] == ["q"])
+
+        # A session given a name, with --name or /rename: after a switch Claude Code takes its conversation for one of
+        # another sign-in and names Remote Control itself, unless /remote-control runs with the name. In tmux the name
+        # is typed at an empty prompt; elsewhere, or where it can't be typed, the session of Remote Control is renamed
+        # once it's back, through the endpoint Claude Code renames a session with. Ctrl+X Ctrl+R is the user's here.
+        for name in ("early", "late", "enrolling", "quoting", "stubborn", "aside"):
+            records[name].unlink(missing_ok=True)
+        service.requests.clear()
+        (fake / "log").unlink(missing_ok=True)
+        Server.writes.clear()
+        session("titled", "%21")
+        session("drafting", "%22", x=17, line=chr(0x276F) + " fix the tests")
+        session("hurrying", "%23", status="busy")
+        session("garbled @home", "%24")
+        # The id of the session of Remote Control goes in the path of the rename.
+        session("crooked", "%25", status="busy")
+        panes["%25"]["bridge"] = "session_new/../../v1/x"
+        session("unnamed", "%26", status="busy")
+        session("roaming", status="busy")
+        for name in ("titled", "drafting", "hurrying", "garbled @home", "crooked", "roaming"):
+            update(name, nameSource="user")
+        service.reconnects.add(pids["roaming"])
+        Server.retired.add("roaming")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        for name in ("titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed", "roaming"):
+            update(name, bridgeSessionId=None)
+        outcomes = restore()[2]
+        keys, _, _ = sent()
+        renamed = [(write["method"], write["path"], write["title"]) for write in Server.writes]
+        check("remote restore: /remote-control and the name of the session typed at an empty prompt, no rename",
+              outcomes.get("titled") == "back" and keys.get("%21") == [["-l", "/remote-control titled"], ["Enter"]]
+              and all(title != "titled" for _, _, title in renamed))
+        check("remote restore: the key, then a rename once back, where text is typed at the prompt",
+              outcomes.get("drafting") == "back" and keys.get("%22") == pressed
+              and ("PATCH", "/v1/sessions/session_new", "drafting") in renamed)
+        check("remote restore: the key, then a rename once back, in a busy session",
+              outcomes.get("hurrying") == "back" and keys.get("%23") == pressed
+              and ("PATCH", "/v1/sessions/session_new", "hurrying") in renamed)
+        check("remote restore: the key, then a rename, where the name holds a character typing could trip on",
+              outcomes.get("garbled @home") == "back" and keys.get("%24") == pressed
+              and ("PATCH", "/v1/sessions/session_new", "garbled @home") in renamed)
+        check("remote restore: renamed outside tmux, on /v1/code/sessions where /v1/sessions is retired",
+              outcomes.get("roaming") == "back"
+              and [(method, path) for method, path, title in renamed if title == "roaming"]
+              == [("PATCH", "/v1/sessions/session_new"), ("PUT", "/v1/code/sessions/cse_new")])
+        check("remote restore: no rename of a session not given a name, nor where the id isn't one of a session",
+              outcomes.get("unnamed") == "back" and outcomes.get("crooked") == "back"
+              and sorted(title for _, _, title in renamed) == ["drafting", "garbled @home", "hurrying", "roaming",
+                                                               "roaming"])
+        check("remote restore: renamed with the login of the account the machine is on, in its organization",
+              renamed != [] and all(write["headers"].get("authorization") == "Bearer R-token"
+                                    and write["headers"].get("anthropic-version") == "2023-06-01"
+                                    for write in Server.writes)
+              and all(write["headers"].get("x-organization-uuid") == "org-live"
+                      and write["headers"].get("anthropic-beta") == "ccr-byoc-2025-07-29"
+                      for write in Server.writes if write["method"] == "PATCH"))
+
+        # No access token of claude.ai on the machine, signed out say: nothing to rename with.
+        (m.home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "organizationUuid": "org-live"}}))
+        Server.writes.clear()
+        update("hurrying", bridgeSessionId="session_old")
+        run("save")
+        update("hurrying", bridgeSessionId=None)
+        outcomes = restore()[2]
+        check("remote restore: no rename without an access token of claude.ai on the machine",
+              outcomes.get("hurrying") == "back" and Server.writes == [])
     finally:
         for process in processes.values():
             process.kill()

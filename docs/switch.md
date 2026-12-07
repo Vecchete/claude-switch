@@ -87,6 +87,18 @@ names the sessions it couldn't bring back, so you can run `/remote-control` in t
 the key never took, one that waited on a dialog for 15 minutes after the switch, and one nothing can
 reach, a session of Desktop or of an IDE, or one outside tmux without the service.
 
+A session keeps the name you gave it, with `--name` or `/rename`. After a switch, Claude Code takes a
+conversation that came over from another claude.ai account for one of another sign-in, and names its
+Remote Control itself: the host name, or the prefix of `--remote-control-session-name-prefix`, with two
+random words, then words of its next message. Only `/remote-control NAME` keeps the name, and a key can't
+carry one. So in tmux, at the empty prompt of a session that waits there, claude-switch types
+`/remote-control` and the name, then Enter, instead of the key, when the name is letters, digits, spaces
+and `- _ .` only. Elsewhere, outside tmux, in a busy session, with text at the prompt or another name,
+the key goes, and once Remote Control is back claude-switch renames the session on claude.ai,
+through the endpoint Claude Code renames a session with (`PATCH /v1/sessions/ID`), with the login of the
+account the machine moved to, which goes to the Anthropic API alone. That endpoint isn't documented: when
+it changes, the session keeps the name Claude Code gave it. A session you didn't name gets that one too.
+
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
 It then types `/remote-control` in tmux at the empty prompt of a session that waits there only, and
 nothing reaches the sessions outside tmux. The same goes for `Ctrl+R` and `Ctrl+X Ctrl+R`, and without

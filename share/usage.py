@@ -41,7 +41,11 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           prompt, idle or with a command of its own running in the background, or
                                           busy with a turn, which goes on. Press Ctrl+X Ctrl+Q at its prompt in its
                                           tmux pane, or have the claude-switch-remote service press it outside tmux.
-                                          In tmux, Escape closes the dialog of Remote Control the key opened anyway.
+                                          In tmux, type /remote-control and its name instead at the empty prompt of
+                                          a session at its prompt that was given one, so Remote Control keeps it, and
+                                          close with Escape the dialog of Remote Control the key opened anyway.
+                                          Elsewhere rename a session that was given a name on claude.ai once Remote
+                                          Control is back, with the login of the account the machine is on.
                                           Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
                                           shows its last reply again. Prints back, lost or told, a tab and the name of
                                           each session, exit 1 when another restore runs
@@ -56,6 +60,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import socket
 import stat
 import subprocess
@@ -69,8 +74,10 @@ HOME = pathlib.Path.home()
 STORE = HOME / ".claude-accounts"
 USAGE = STORE / ".usage"
 CLAUDE_JSON = HOME / ".claude.json"
+CREDENTIALS = HOME / ".claude" / ".credentials.json"
 SESSIONS = HOME / ".claude" / "sessions"
-# Where the usage of a claude.ai account is read. Never ANTHROPIC_BASE_URL: a gateway must not get a login.
+# Where the usage of a claude.ai account is read, and a session of Remote Control renamed. Never ANTHROPIC_BASE_URL: a
+# gateway must not get a login.
 ANTHROPIC = (os.environ.get("CLAUDE_SWITCH_ANTHROPIC_URL") or "https://api.anthropic.com").rstrip("/")
 AGENT = "claude-switch"
 KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
@@ -101,6 +108,11 @@ DIALOG = "Remote Control isn't connected."
 # The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
 # it started in the background runs, a Monitor or a background Bash.
 AT_PROMPT = ("idle", "shell")
+# A name typed after /remote-control: letters, digits, spaces and - _ . alone. Another character could open a
+# completion at the prompt, which Enter would take, or end the command of tmux that types it, as a ; at its end does.
+TYPABLE_NAME = re.compile(r"[\w .-]{1,100}")
+# The id Claude Code records for the session of Remote Control, which goes in the path of a rename.
+BRIDGE_ID = re.compile(r"session_[A-Za-z0-9]{1,100}")
 # The statuses of a session that takes the key of /remote-control: at its prompt, or busy with a turn, where Claude
 # Code runs /remote-control at once and the turn goes on. A session that waits on a dialog, a permission prompt for
 # one, has its keys there.
@@ -767,6 +779,20 @@ def name_of(session):
     return str(session.get("name") or session.get("cwd") or session.get("pid"))
 
 
+def given_name(session):
+    """The name SESSION was given, with --name or /rename, None for one Claude Code made."""
+    name = str(session.get("name") or "").strip()
+    return name if session.get("nameSource") == "user" and name.isprintable() else None
+
+
+def title_of(session):
+    """The name SESSION was given, for /remote-control to start Remote Control under: after a switch to another
+    account Claude Code takes the conversation for one of another sign-in, and gives Remote Control a name of its own
+    otherwise. None for a name Claude Code made, or one that can't be typed."""
+    name = given_name(session)
+    return name if name and TYPABLE_NAME.fullmatch(name) else None
+
+
 def in_its_pane(session):
     """True when the tmux pane of SESSION is there and runs its Claude Code."""
     pane = pane_of(session)
@@ -790,8 +816,8 @@ def with_remote_control():
     return [session for session in running_sessions() if isinstance(session.get("bridgeSessionId"), str)]
 
 
-def type_remote_control(pane):
-    if tmux("send-keys", "-t", pane, "-l", "/remote-control") is None:
+def type_remote_control(pane, title=None):
+    if tmux("send-keys", "-t", pane, "-l", f"/remote-control {title}" if title else "/remote-control") is None:
         return False
     # Text and Enter that arrive together read as a paste, which Claude Code doesn't send.
     time.sleep(0.5)
@@ -916,18 +942,67 @@ def press_from_root(pid, start, chord=CHORD):
     return answer.strip() != b""
 
 
-def press(entry, tries, typing):
+def press(entry, tries, typing, title=None):
     """Runs /remote-control in the session of ENTRY: presses the key in its tmux pane at the prompt, or has the root
-    service press it outside tmux. With TYPING, /remote-control is typed at an empty prompt instead when the key isn't
-    bound, or when it didn't take. True when it pressed or typed."""
+    service press it outside tmux. With TYPING, /remote-control is typed at an empty prompt instead, followed by TITLE,
+    the name the session was given, when there's one to keep, when the key isn't bound, or when it didn't take.
+    Returns what it did: named when it typed TITLE, typed or pressed, None when nothing."""
     pane = entry.get("pane")
     if not pane:
-        return press_from_root(entry.get("pid"), entry.get("start"))
+        return "pressed" if press_from_root(entry.get("pid"), entry.get("start")) else None
     bound = key_bindings()[CHORD] == "bound"
     where = prompt_of(pane, entry.get("pid"))
-    if typing and where == "empty" and (tries or not bound):
-        return type_remote_control(pane)
-    return bound and where is not None and press_chord(pane)
+    if typing and where == "empty" and (tries or not bound or title):
+        return ("named" if title else "typed") if type_remote_control(pane, title) else None
+    return "pressed" if bound and where is not None and press_chord(pane) else None
+
+
+def send_json(url, method, body, headers, timeout=10):
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method=method,
+                                     headers={"User-Agent": AGENT, "Accept": "application/json",
+                                              "Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(1_000_000)
+
+
+def retired(error):
+    """True when ERROR is the answer of the Anthropic API where /v1/sessions is retired."""
+    try:
+        data = json.loads(error.read(100_000))
+    except Exception:
+        return False
+    problem = data.get("error") if isinstance(data, dict) else None
+    return 400 <= error.code < 500 and isinstance(problem, dict) and problem.get("reason") == "sessions_v1_retired"
+
+
+def rename(entry, session):
+    """Gives the session of Remote Control the name SESSION was given, once Remote Control is back there, when
+    /remote-control didn't carry it: outside tmux, in a busy session, with text at the prompt. It goes through the
+    endpoint Claude Code renames a session with, with the login of the account the machine is on, which only goes to
+    the Anthropic API. Nothing changes when it can't: Remote Control keeps the name Claude Code gave it."""
+    name = given_name(session)
+    bridge = session.get("bridgeSessionId")
+    if entry.get("named") or not name or not isinstance(bridge, str) or not BRIDGE_ID.fullmatch(bridge):
+        return
+    login = (load(CREDENTIALS) or {}).get("claudeAiOauth") or {}
+    token, organization = login.get("accessToken"), login.get("organizationUuid")
+    if not isinstance(token, str) or not token or not isinstance(organization, str) or not organization:
+        return
+    headers = {"Authorization": f"Bearer {token}", "anthropic-version": "2023-06-01"}
+    try:
+        send_json(f"{ANTHROPIC}/v1/sessions/{bridge}", "PATCH", {"title": name},
+                  {**headers, "anthropic-beta": "ccr-byoc-2025-07-29", "x-organization-uuid": organization})
+        return
+    except urllib.error.HTTPError as error:
+        if not retired(error):
+            return
+    except Exception:
+        return
+    # Where /v1/sessions is retired, Claude Code renames on /v1/code/sessions, where the session is cse_.
+    try:
+        send_json(f"{ANTHROPIC}/v1/code/sessions/cse_{bridge[len('session_'):]}", "PUT", {"title": name}, headers)
+    except Exception:
+        pass
 
 
 def tell(entry):
@@ -988,6 +1063,7 @@ def remote_step(entry, now):
         if outcome != "back":
             return outcome
         entry["back"] = now
+        rename(entry, session)
         return None
     return tell_step(entry, session, now)
 
@@ -1023,9 +1099,11 @@ def remote_control_step(entry, session, now):
     status = session.get("status")
     # Text and Enter only at the prompt: a busy session can open a permission prompt meanwhile, which an Enter would
     # answer. The key does nothing there.
-    if status in TAKES_KEY and press(entry, tries, status in AT_PROMPT):
+    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))
+    if done:
         entry["typed"] = now_ms()
         entry["tries"] = tries + 1
+        entry["named"] = done == "named"
     return None
 
 
