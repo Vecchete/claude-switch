@@ -432,11 +432,13 @@ try:
     check("watch: on the best already, nothing to say", out(result) == "" and marked("gw"))
     check("watch: a log past 1 MB keeps its last lines", sum(
         line.startswith("0") for line in (store / ".auto.log").read_text(encoding="utf-8").splitlines()) == 2000)
-    check("watch: a full week isn't read again before it resets", not requests_since(count, "U-token"))
+    check("watch: what this run read isn't read again", not requests_since(count, "U-token"))
     change_reading("key_gw", at=now() - 250000)
+    change_reading(U, at=now() - 250000)
     count = len(Server.requests)
     run("watch")
     check("watch: what the last run read is read again", requests_since(count, "G-secret"))
+    check("watch: a full week is read again, a Reset gives it back before its time", requests_since(count, "U-token"))
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(5, now() + 7 * DAY))
     week_passed(U)
     run("watch")
@@ -455,6 +457,17 @@ try:
     stale(A)
     run("watch")
     check("by hand: let go once it runs out", marked("ultra") and not (store / ".hold").exists())
+    # The Reset of claude.ai gives the week back before its time: chosen by hand again, the account its last reading
+    # says is full is read again, and the watch keeps it.
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(0, now() + 7 * DAY, 0))
+    run("a@example.com")
+    change_reading(A, at=now() - 250000)
+    run("watch")
+    check("by hand after a Reset: read again and kept", marked("a@example.com"))
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(100, now() + 3 * DAY, 10))
+    stale(A)
+    run("watch")
+    check("by hand after a Reset: let go once it runs out again", marked("ultra"))
 
     # Nothing has room: the machine stays, one notification a day.
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(100, now() + 2 * DAY))

@@ -454,10 +454,7 @@ def command_read(arguments):
         newest = max(previous.get("at") or 0, previous.get("errorAt") or 0)
         if now - newest < arguments.max_age * 1000 and not reset_since(previous, now):
             continue
-        # A full account has nothing new to say before its limit resets, nor one whose 5 hours are used up when they
-        # count.
-        if full_until(previous, now, arguments.five_hour) and previous.get("at") and not previous.get("error"):
-            continue
+        # A full account is read again too: its limit can be reset before its time, as the Reset of claude.ai does.
         jobs.append((file, account, previous))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda job: read_one(*job, arguments.timeout), jobs))

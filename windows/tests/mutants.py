@@ -656,6 +656,10 @@ MUTANTS = [
     ("remote-held-with-five-hour", "switch", "auto",
      "    # Control goes with it from those sessions.\n    if FIVE_HOUR_FLAG.exists():\n        return None\n",
      "    # Control goes with it from those sessions.\n"),
+    # A full account is read again: the Reset of claude.ai gives its room back before its time.
+    ("full-account-not-read-again", "usage", "auto", "        jobs.append((file, account, previous))\n",
+     "        if full_until(previous, now, arguments.five_hour):\n            continue\n"
+     "        jobs.append((file, account, previous))\n"),
     ("remote-held-said-each-time", "switch", "auto", '        notify_once("remote-held", f"It stays on {staying}",\n',
      '        notify(f"It stays on {staying}",\n'),
     ("remote-held-unsaid-by-auto", "switch", "auto", '        if waiting:\n            print(f"It waits to go there',
