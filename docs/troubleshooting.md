@@ -101,9 +101,10 @@ After that the registration moves with the account. See [chrome.md](chrome.md#re
 
 The notification `Remote Control is off in ...` names the sessions where `claude-switch remote` couldn't
 run `/remote-control`: one outside tmux without the claude-switch-remote service, one of Desktop or of an
-IDE, a pane scrolled back in copy mode, one that waited on a dialog for 15 minutes, a permission prompt
-for one, or one where the key didn't take 3 times, a dialog left open for instance. Run `/remote-control`
-in it. When the sessions are back but don't show on your phone or another computer, sign that device in
+IDE, a pane scrolled back in copy mode for 15 minutes, or one where the key didn't take 3 times, a dialog
+left open for instance. A session that waits on you, at a permission prompt or a question, is waited for
+as long as it waits, and the notification comes once you answered it. Run `/remote-control` in a session
+it names. When the sessions are back but don't show on your phone or another computer, sign that device in
 to the account the machine moved to: the sessions are under that account now.
 
 A session that shows `Remote Control isn't connected.`, with `Disconnect this session` and `Continue`, got

@@ -624,6 +624,16 @@ MUTANTS = [
      "})"),
     ("remote-rename-not-where-v1-is-retired", "usage", "usage",
      "        if not retired(error):\n            return\n", "        return\n"),
+    # A session that waits on you, at a permission prompt or a question, is waited for as long as it waits, but not one
+    # that waits on a dialog of its own: a session left on a permission prompt was given up 15 minutes after the switch
+    # of 2026-12-07.
+    ("remote-asked-unnoticed", "usage", "usage", '        entry["asked"] = now\n', "        pass\n"),
+    ("remote-asked-ignored", "usage", "usage",
+     'now - max(entry.get("since", now), entry.get("asked") or 0) > REMOTE_WAIT * 1000:',
+     'now - entry.get("since", now) > REMOTE_WAIT * 1000:'),
+    ("remote-any-dialog-holds-the-wait", "usage", "usage",
+     '    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:\n',
+     '    if session.get("status") == "waiting":\n'),
     ("remote-types-in-copy-mode", "usage", "usage", '    if mode != "0" or not descends(pid, pane_pid):\n',
      "    if not descends(pid, pane_pid):\n"),
     ("remote-types-into-another-program", "usage", "usage", '    if mode != "0" or not descends(pid, pane_pid):\n',
@@ -633,8 +643,7 @@ MUTANTS = [
     ("remote-tries-at-once", "usage", "usage",
      '    if entry.get("typed") and now - entry["typed"] <= REMOTE_BACK * 1000:\n', "    if False:\n"),
     ("remote-tries-without-end", "usage", "usage",
-     '    if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:\n',
-     '    if now - entry.get("since", now) > REMOTE_WAIT * 1000:\n'),
+     "    if tries >= REMOTE_TRIES or now - max(", "    if now - max("),
     ("remote-refusal-tried-again-at-once", "usage", "usage", '    return answer.strip() != b""\n',
      '    return answer.strip() == b"pressed"\n'),
     ("remote-before-the-drop", "usage", "usage", '    if not entry.get("off"):\n', "    if False:\n"),

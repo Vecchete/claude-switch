@@ -93,8 +93,9 @@ HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
 # In seconds: how long a session has to drop Remote Control after the switch, which Claude Code does within seconds,
-# how long it has to be back once /remote-control was run, and how long a session is waited for at its prompt. It's
-# run 3 times at most: a dialog can be open when the key is pressed outside tmux, where nothing shows it.
+# how long it has to be back once /remote-control was run, and how long a session is waited for to take the key, the
+# time it waits on you aside. It's run 3 times at most: a dialog can be open when the key is pressed outside tmux,
+# where nothing shows it.
 REMOTE_DROP = float(os.environ.get("CLAUDE_SWITCH_REMOTE_DROP") or 60)
 REMOTE_BACK = float(os.environ.get("CLAUDE_SWITCH_REMOTE_BACK") or 30)
 REMOTE_WAIT = float(os.environ.get("CLAUDE_SWITCH_REMOTE_WAIT") or 900)
@@ -105,6 +106,9 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
 DIALOG = "Remote Control isn't connected."
+# What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
+# opens too early for one. Anything else, a permission prompt or a question, waits on you.
+OPEN_DIALOG = "dialog open"
 # The statuses of a session that waits at its prompt: idle, or shell, which Claude Code records instead while a command
 # it started in the background runs, a Monitor or a background Bash.
 AT_PROMPT = ("idle", "shell")
@@ -1092,7 +1096,10 @@ def remote_control_step(entry, session, now):
             entry["typed"] = None
             entry["dropped"] = now_ms()
         return None
-    if tries >= REMOTE_TRIES or now - entry.get("since", now) > REMOTE_WAIT * 1000:
+    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:
+        # It waits on you, for as long as you're away maybe: the wait starts again once you answered.
+        entry["asked"] = now
+    if tries >= REMOTE_TRIES or now - max(entry.get("since", now), entry.get("asked") or 0) > REMOTE_WAIT * 1000:
         return "lost"
     if now - (entry.get("dropped") or entry.get("since", now)) < REMOTE_OFF * 1000:
         return None

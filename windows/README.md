@@ -162,10 +162,12 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   of those two, where Linux also presses the key alone in a session whose record says `busy`, as Claude Code
   runs `/remote-control` at once in the middle of a turn. A session also comes back under a name Claude Code
   makes up in the port, where Linux keeps the name the session was given: it types `/remote-control NAME` in
-  tmux, and renames the session on claude.ai elsewhere. When the key opened
-  that dialog anyway, Esc closes it in the console of the session, once a try, where Linux sends it in tmux:
-  `usage.py remote console` reads the lines of the window of the console, and Esc goes only when the record
-  says the session waits on a dialog and one of those lines is the one of that dialog.
+  tmux, and renames the session on claude.ai elsewhere. And the port gives a session up 15 minutes after the
+  switch, where Linux waits as long as the session waits on you, at a permission prompt or a question, and
+  presses the key once you answered. When the key opened that dialog anyway, Esc closes it in the console of
+  the session, once a try, where Linux sends it in tmux: `usage.py remote console` reads the lines of the
+  window of the console, and Esc goes only when the record says the session waits on a dialog and one of
+  those lines is the one of that dialog.
 - The list `claude-switch` opens reads each key from the console as it's pressed, with
   `ReadConsoleInputW`, and makes of it the sequence a terminal sends, so Shift, Alt and Ctrl with the arrows
   move the account chosen in Windows Terminal and in the console of Windows alike. A console that another

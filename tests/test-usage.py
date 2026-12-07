@@ -173,6 +173,7 @@ class RootRequest(socketserver.StreamRequestHandler):
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
         if letter == "q" and int(pid) in self.server.asking:
             session["status"] = "waiting"
+            session["waitingFor"] = "dialog open"
             record.write_text(json.dumps(session))
             self.wfile.write(b"pressed\n")
             return
@@ -222,7 +223,8 @@ def remote_checks(m, sessions):
 
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
              "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved",
-             "grinding", "asking", "titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed")
+             "grinding", "asking", "titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed",
+             "pondering", "lingering")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
@@ -628,6 +630,35 @@ def remote_checks(m, sessions):
         outcomes = restore()[2]
         check("remote restore: no rename without an access token of claude.ai on the machine",
               outcomes.get("hurrying") == "back" and Server.writes == [])
+
+        # A permission prompt or a question waits on you, as long as you're away maybe: no key goes meanwhile, and the
+        # wait for the session to take the key starts again once it's answered. A dialog of its own, one the key opened
+        # too early say, holds the wait no longer than the wait.
+        for name in ("titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed", "roaming"):
+            records[name].unlink(missing_ok=True)
+        service.requests.clear()
+        (fake / "log").unlink(missing_ok=True)
+        session("pondering", "%27", status="waiting")
+        update("pondering", waitingFor="permission prompt")
+        session("lingering", "%28", status="waiting")
+        update("lingering", waitingFor="dialog open")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        for name in ("pondering", "lingering"):
+            update(name, bridgeSessionId=None)
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"],
+                                 env={**env, "CLAUDE_SWITCH_REMOTE_WAIT": "3"}, stdout=subprocess.PIPE, text=True)
+        time.sleep(6)
+        update("pondering", status="busy", waitingFor=None)
+        update("lingering", status="idle", waitingFor=None)
+        out, _ = later.communicate(timeout=60)
+        outcomes = dict(reversed(line.split("\t")) for line in out.splitlines())
+        keys, _, statuses = sent()
+        check("remote restore: no key while a permission prompt waits past the wait, the key once it's answered",
+              outcomes.get("pondering") == "back" and keys.get("%27") == pressed
+              and statuses_in("%27", statuses) == ["busy", "busy"])
+        check("remote restore: a dialog of the session's own holds the wait no longer than the wait",
+              outcomes.get("lingering") == "lost" and "%28" not in keys)
     finally:
         for process in processes.values():
             process.kill()

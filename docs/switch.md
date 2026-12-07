@@ -70,9 +70,10 @@ runs in the background and presses `Ctrl+X Ctrl+Q` in each session that had Remo
 Code dropped it there and turned it off. The session can be at its prompt, idle or with a command of its
 own running in the background, a Monitor or a background Bash, which its record in `~/.claude/sessions`
 shows as `shell`, or busy with a turn: `/remote-control` runs there at once, and the turn goes on. A
-session that waits on a dialog, a permission prompt for one, gets the key once you answered it. Claude
-Code keeps Remote Control on for 10 seconds after it dropped it, and until then `/remote-control` opens a
-dialog that says `Remote Control isn't connected.` instead, so the key goes 15 seconds after the drop:
+session that waits on you, at a permission prompt or a question, gets the key once you answered it,
+however long it waited. Claude Code keeps Remote Control on for 10 seconds after it dropped it, and until
+then `/remote-control` opens a dialog that says `Remote Control isn't connected.` instead, so the key goes
+15 seconds after the drop:
 
 - In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a pane
   scrolled back in copy mode or in a pane that runs another program, and in a busy session it presses the
@@ -82,10 +83,12 @@ dialog that says `Remote Control isn't connected.` instead, so the key goes 15 s
 
 When the key didn't take, a dialog was open for instance, it tries again a little later, 3 times in all.
 In tmux, when the key opened that dialog anyway, it closes it with Esc, as its `Continue` does, and tries
-again 15 seconds later. A notification says when Remote Control is back, and under which account. It
-names the sessions it couldn't bring back, so you can run `/remote-control` in them yourself: one where
-the key never took, one that waited on a dialog for 15 minutes after the switch, and one nothing can
-reach, a session of Desktop or of an IDE, or one outside tmux without the service.
+again 15 seconds later. A notification says when Remote Control is back, and under which account, once
+every session is done with, so after you answered a session that waits on you. It names the sessions it
+couldn't bring back, so you can run `/remote-control` in them yourself: one where the key never took, one
+that couldn't take it for 15 minutes, the time it waited on you aside, a dialog of its own left open for
+instance, and one nothing can reach, a session of Desktop or of an IDE, or one outside tmux without the
+service.
 
 A session keeps the name you gave it, with `--name` or `/rename`. After a switch, Claude Code takes a
 conversation that came over from another claude.ai account for one of another sign-in, and names its
