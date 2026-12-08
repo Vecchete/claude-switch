@@ -813,6 +813,9 @@ MUTANTS = [
      "    return is_key(account)\n"),
     ("api-key-url-of-anthropic-unread", "usage", "usage", "(not base or anthropic_url(base))", "(not base)"),
     ("usage-helper-not-installed", "install", "install", 'place "$ROOT/share/usage.py" "$SHARE/usage.py" 755\n', ""),
+    # A dev container runs no systemd for its user (2026-12-08): the install stopped at the reload of the units.
+    ("install-stops-without-systemd", "install", "install",
+     "if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then\n", "if true; then\n"),
     # The service of root, installed by root alone.
     ("root-service-without-root", "install", "install",
      'if [ -n "$ROOT_STEP" ] && [ "$(id -u)" -ne 0 ] && [ -z "$SYSTEM" ]; then\n', "if false; then\n"),

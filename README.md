@@ -69,7 +69,8 @@ sign-in, and everything else stays shared.
   port is in [windows/](windows/README.md), and it's still experimental.
 - bash 4.3 or later with GNU coreutils, `jq` 1.6 or later, `flock` from util-linux, Python 3.8 or later,
   and Claude Code with `claude` in the `PATH`.
-- A systemd user session, for the background refresh.
+- A systemd user session, for the background refresh. Without one, in a dev container for instance, the rest
+  works and `install.sh` says which timers don't run.
 - Optional: `notify-send` for desktop notifications, bash-completion for Tab completion, Google Chrome
   or Chrome Beta for claude.ai, and Claude Desktop, the Linux beta from Anthropic.
 

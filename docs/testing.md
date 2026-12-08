@@ -31,7 +31,7 @@ tests/run.sh switch keys     # some of them
 | `test-desktop.py` | `desktop` | `desktop.py`, with a Desktop folder, a cookie database and stand-in Desktop processes |
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
-| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, the service of root under a scratch root |
+| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs for the user, the service of root under a scratch root |
 | `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, and the keys themselves |
 
 ## Running them in a container

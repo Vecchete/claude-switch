@@ -168,15 +168,23 @@ if [ -n "$CHECK" ]; then
     exit "$DIFFERS"
 fi
 
-if changed "$UNITS/*"; then
-    systemctl --user daemon-reload
-fi
-systemctl --user enable --now claude-switch-refresh.timer >/dev/null 2>&1 \
-    || printf 'Could not enable claude-switch-refresh.timer: systemctl --user enable --now claude-switch-refresh.timer\n'
-# The watch timer runs while automatic switching is on: claude-switch auto on and off start and stop it.
-if [ -f "$STORE/.auto" ]; then
-    systemctl --user enable --now claude-switch-watch.timer >/dev/null 2>&1 \
-        || printf 'Could not enable claude-switch-watch.timer: systemctl --user enable --now claude-switch-watch.timer\n'
+# A machine where no systemd runs for this user, a dev container for instance, has no timer: the rest is installed, and
+# that is said.
+if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+    if changed "$UNITS/*"; then
+        systemctl --user daemon-reload
+    fi
+    systemctl --user enable --now claude-switch-refresh.timer >/dev/null 2>&1 \
+        || printf 'Could not enable claude-switch-refresh.timer: systemctl --user enable --now claude-switch-refresh.timer\n'
+    # The watch timer runs while automatic switching is on: claude-switch auto on and off start and stop it.
+    if [ -f "$STORE/.auto" ]; then
+        systemctl --user enable --now claude-switch-watch.timer >/dev/null 2>&1 \
+            || printf 'Could not enable claude-switch-watch.timer: systemctl --user enable --now claude-switch-watch.timer\n'
+    fi
+else
+    printf "No systemd runs for this user here, so the timers of claude-switch don't: claude-switch refresh renews the\n"
+    printf "accounts not in use, and claude-switch watch is the check of automatic switching. With automatic switching\n"
+    printf 'on, a session that meets a limit still moves the machine to another account.\n'
 fi
 
 # The timer runs the new name from here on, so the old one can go.

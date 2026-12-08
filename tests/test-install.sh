@@ -69,6 +69,16 @@ mkdir -p "$HOME/.claude-accounts" && : > "$HOME/.claude-accounts/.auto"
 "$INSTALL" > "$T/out" 2>&1
 check "with automatic switching on, the watch timer is started" 'grep -qx -- "--user enable --now claude-switch-watch.timer" "$T/systemctl.log"'
 
+# Where no systemd runs for the user, in a dev container for instance: installed all the same, and said.
+mkdir -p "$T/container"
+: > "$T/systemctl.log"
+HOME=$T/container FAKE_SYSTEMCTL_FAIL=1 "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "no systemd for the user: installed all the same" \
+    '[ "$rc" -eq 0 ] && [ -x "$T/container/.local/bin/claude-switch" ] && [ -x "$T/container/.local/share/claude-switch/usage.py" ]'
+check "no systemd for the user: said, and no timer asked for" \
+    'grep -q "^No systemd runs for this user here" "$T/out" && ! grep -q -- "--now" "$T/systemctl.log" \
+    && ! grep -q daemon-reload "$T/systemctl.log"'
+
 XDG_DATA_HOME=$T/data "$INSTALL" > "$T/out" 2>&1
 check "the completion follows XDG_DATA_HOME" '[ -f "$T/data/bash-completion/completions/claude-switch" ]'
 BASH_COMPLETION_USER_DIR=$T/user XDG_DATA_HOME=$T/data "$INSTALL" > "$T/out" 2>&1

@@ -18,6 +18,10 @@ journalctl --user -u claude-switch-refresh.service
 `claude-switch refresh` can run by hand too. `--force` refreshes every account that is not active, also
 the ones that are not due yet.
 
+Where no systemd runs for the user, in a dev container for instance, `install.sh` installs everything else and
+says the timers don't run. Run `claude-switch refresh` by hand then, before an account that is not active is
+needed, or from a scheduler of your own.
+
 ## How an account is refreshed
 
 The refresh takes every saved claude.ai account that is not active and has less than 4.5 hours left on
