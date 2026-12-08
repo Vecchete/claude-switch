@@ -369,12 +369,13 @@ check "a link to a folder that can't be written: a login switch refuses first" '
 "$SCRIPT" gw2 >/dev/null 2>&1
 check "a link to a folder that can't be written: a key switch refuses" '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/store/settings.json")" = G1-secret ]'
 chmod 755 "$HOME/store"
-group=$(id -Gn | tr ' ' '\n' | grep -vxF "$(id -gn)" | head -1)
+# By number: a group name can hold a space, as domain users does.
+group=$(id -G | tr ' ' '\n' | grep -vxF "$(id -g)" | head -1)
 if [ -n "$group" ]; then
     fresh group
     chgrp "$group" "$SETTINGS" && chmod 660 "$SETTINGS"
     "$SCRIPT" gw2 >/dev/null 2>&1
-    check "settings keeps its group" '[ "$(stat -c "%a %G" "$SETTINGS")" = "660 $group" ]'
+    check "settings keeps its group" '[ "$(stat -c "%a %g" "$SETTINGS")" = "660 $group" ]'
 else
     printf 'skipped: settings keeps its group, this user is in no other group\n'
 fi
@@ -445,6 +446,15 @@ check "an unreadable .claude.json stops a switch to an API key" \
     '[ "$rc" -ne 0 ] && grep -q "claude.json can.t be read as JSON, nothing changed" "$T/out" && [ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
 check "and leaves no file aside nor a lock of claude" '[ ! -e "$HOME/.claude.json.switch" ] && [ ! -e "$HOME/.claude.json.lock" ]'
 cp "$T/claude.json.good" "$HOME/.claude.json"
+# A ~/.claude.json that is a link, to a file a dev container shares: the approval goes in that file, the link stays.
+fresh linked-approval
+mkdir -p "$HOME/shared"
+mv "$HOME/.claude.json" "$HOME/shared/.claude.json"
+ln -s "$HOME/shared/.claude.json" "$HOME/.claude.json"
+printf 'K5-secret\n' | "$SCRIPT" key add k5 --api-key --switch > "$T/out" 2>&1
+check "a linked ~/.claude.json: the approval in the file it stands for, the link kept" \
+    '[ -L "$HOME/.claude.json" ] && jq -e ".customApiKeyResponses.approved | index([\"K5-secret\"]) != null" "$HOME/shared/.claude.json" \
+    && [ "$(stat -c %a "$HOME/shared/.claude.json")" = 600 ] && marked k5'
 
 # A key add waits for its token with the store unlocked.
 fresh unlocked

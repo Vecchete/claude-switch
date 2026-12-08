@@ -350,5 +350,53 @@ check "delete the account Claude Code is on: refused" \
 check "order without usage.py: kept, and list in that order" \
     '[ "$(head -n 1 "$STORE/.order")" = "${C_FILE##*/}" ] && "$SCRIPT" list | sed -n 2p | grep -q "^\* c@example.com "'
 
+# A dev container can share ~/.claude and ~/.claude.json with another user through symbolic links, the files mode 660
+# in a group of both: a switch writes the files they stand for, in their folder, and keeps the links, the modes and
+# the group. A rename over the link would leave the shared file on the previous account.
+SHARED=$T/shared
+export HOME=$T/linked
+mkdir -p "$SHARED/.claude" "$HOME"
+ln -s "$SHARED/.claude" "$HOME/.claude"
+ln -s "$SHARED/.claude.json" "$HOME/.claude.json"
+jq -n '{claudeAiOauth: {accessToken: "L1-access", refreshToken: "L1-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, scopes: ["user:inference", "user:profile"], subscriptionType: "max"}}' \
+    > "$SHARED/.claude/.credentials.json"
+jq -n '{oauthAccount: {emailAddress: "l1@example.com", accountUuid: "acct-l1", organizationUuid: "org-of-l1-000"},
+        hasCompletedOnboarding: true, theme: "dark"}' > "$SHARED/.claude.json"
+printf '{}\n' > "$SHARED/.claude/settings.json"
+chmod 660 "$SHARED/.claude/.credentials.json" "$SHARED/.claude.json"
+# By number: a group name can hold a space.
+group=$(id -G | tr ' ' '\n' | grep -vxF "$(id -g)" | head -1)
+[ -z "$group" ] || chgrp "$group" "$SHARED/.claude/.credentials.json" "$SHARED/.claude.json"
+STUB_EMAIL=l2@example.com STUB_TOKEN=L2 "$SCRIPT" login > /dev/null 2>&1
+"$SCRIPT" l2@example.com > "$T/out" 2>&1
+check "linked: switched" 'grep -q "^Switched to l2@example.com" "$T/out"'
+check "linked: the links stay links" '[ -L "$HOME/.claude.json" ] && [ -L "$HOME/.claude" ]'
+check "linked: the files they stand for are on the new account" \
+    '[ "$(jq -r .oauthAccount.emailAddress "$SHARED/.claude.json")" = l2@example.com ] \
+    && [ "$(jq -r .claudeAiOauth.accessToken "$SHARED/.claude/.credentials.json")" = L2-access ]'
+check "linked: the rest of the shared file stays" '[ "$(jq -r .theme "$SHARED/.claude.json")" = dark ]'
+check "linked: the modes stay" '[ "$(stat -c %a "$SHARED/.claude.json" "$SHARED/.claude/.credentials.json" | tr "\n" " ")" = "660 660 " ]'
+if [ -n "$group" ]; then
+    check "linked: the group stays" \
+        '[ "$(stat -c %g "$SHARED/.claude.json" "$SHARED/.claude/.credentials.json" | tr "\n" " ")" = "$group $group " ]'
+else
+    printf 'skipped: linked: the group stays, this user is in no other group\n'
+fi
+check "linked: nothing left aside, beside the links or the files" \
+    '[ -z "$(ls -A "$SHARED" "$SHARED/.claude" "$HOME" | grep -F .switch)" ]'
+"$SCRIPT" l1@example.com > "$T/out" 2>&1
+check "linked: and back" '[ "$(jq -r .claudeAiOauth.accessToken "$SHARED/.claude/.credentials.json")" = L1-access ] \
+    && [ -L "$HOME/.claude.json" ] && [ "$(stat -c %a "$SHARED/.claude.json")" = 660 ]'
+# The login file a link of its own, in a ~/.claude of its own, as a dotfiles manager keeps it.
+rm "$HOME/.claude"
+mkdir "$HOME/.claude"
+ln -s "$SHARED/.claude/.credentials.json" "$HOME/.claude/.credentials.json"
+cp "$SHARED/.claude/settings.json" "$HOME/.claude/settings.json"
+"$SCRIPT" l2@example.com > "$T/out" 2>&1
+check "linked: a login file that is a link stays one, and the file it stands for has the login" \
+    '[ -L "$HOME/.claude/.credentials.json" ] && [ "$(jq -r .claudeAiOauth.accessToken "$SHARED/.claude/.credentials.json")" = L2-access ] \
+    && [ "$(stat -c %a "$SHARED/.claude/.credentials.json")" = 660 ] && [ -z "$(ls -A "$HOME/.claude" | grep -F .switch)" ]'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

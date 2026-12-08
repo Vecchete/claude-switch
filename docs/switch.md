@@ -46,7 +46,10 @@ because it doesn't move it.
    seconds is taken as dead.
 5. It writes both files aside, then renames them over the old ones, so a running session never reads
    half a file. TERM, INT and HUP wait until the second rename, so a stop never leaves the login of one
-   account under the name of the other.
+   account under the name of the other. A file that is a symbolic link, one a dotfiles manager keeps or
+   one a dev container shares with another user, is written where the link points, with the mode, owner
+   and group it had, and the link stays: a rename over the link would leave the shared file on the
+   previous account.
 6. It clears the caches Claude Code clears at its own logout, the model and usage caches of
    `~/.claude.json` for instance. Claude Code fetches them again.
 7. In the same write, it approves every move between the claude.ai accounts of the store, both ways, in

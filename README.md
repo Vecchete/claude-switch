@@ -251,6 +251,10 @@ active mark stay.
 - **A gateway key**: its entries in the `env` of `~/.claude/settings.json`. See
   [Gateway keys](#gateway-keys).
 
+When `~/.claude.json` or the login in `~/.claude` is a symbolic link, to a file a dev container shares with
+another user for instance, the switch writes the file the link stands for, with its mode, owner and group, and
+the link stays.
+
 Everything else stays as it is: settings, rules, MCP servers and their logins, projects, sessions,
 memory, and the preferences of Chrome and Desktop. Each account keeps its own conversations on claude.ai.
 [docs/switch.md](docs/switch.md) has the details.

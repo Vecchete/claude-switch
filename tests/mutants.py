@@ -31,17 +31,29 @@ MUTANTS = [
     # The switch itself.
     ("apply-not-atomic", "switch", "switch",
      '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
-     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"\n'
+     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"\n'
      "    # A stop between the renames would leave the login of one account under the name of the other, so\n"
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
-     '    mv "$CREDENTIALS.switch" "$CREDENTIALS"\n',
+     '    put_in_place "$credentials.switch" "$credentials"\n',
      "    # A stop between the renames would leave the login of one account under the name of the other, so\n"
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
-     '    mv "$CREDENTIALS.switch" "$CREDENTIALS"\n'
+     '    put_in_place "$credentials.switch" "$credentials"\n'
      '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
-     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"\n'),
+     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"\n'),
+    # A dev container shares ~/.claude and ~/.claude.json with another user through links, the files 660 in a group
+    # of both (2026-12-08): a rename over the link left the shared file on the previous account.
+    ("linked-config-replaced", "switch", "switch",
+     '    credentials=$(real_path "$CREDENTIALS")\n    config=$(real_path "$CONFIG")\n',
+     '    credentials=$(real_path "$CREDENTIALS")\n    config=$CONFIG\n'),
+    ("linked-login-replaced", "switch", "switch", '    credentials=$(real_path "$CREDENTIALS")\n',
+     '    credentials=$CREDENTIALS\n'),
+    ("linked-mode-lost", "switch", "switch", '        chmod --reference="$2" "$1" 2>/dev/null || true\n', ""),
+    ("linked-group-lost", "switch", "switch",
+     '        chown --reference="$2" "$1" 2>/dev/null || chgrp --reference="$2" "$1" 2>/dev/null || true\n', ""),
+    ("linked-approval-replaced", "switch", "keys", '    config=$(real_path "$CONFIG")\n    [ -f "$config" ] || printf',
+     '    config=$CONFIG\n    [ -f "$config" ] || printf'),
     # Claude Code 2.1.337 asks in each session that started on another account whether it goes on, Exit chosen, and
     # turns its Remote Control off meanwhile, unless the move is approved in ~/.claude.json.
     ("moves-not-approved", "switch", "switch",
@@ -176,8 +188,7 @@ MUTANTS = [
      'KEY_SET="with_entries(select(.key | IN($KEY_ENV[])))"'),
     ("key-settings-mode-lost", "switch", "keys", 'chmod --reference="$target" "$target.switch" && ', ""),
     ("key-settings-group-lost", "switch", "keys", ' && chown --reference="$target" "$target.switch" 2>/dev/null', ""),
-    ("key-link-replaced", "switch", "keys",
-     "    readlink -f \"$SETTINGS\" 2>/dev/null || printf '%s\\n' \"$SETTINGS\"\n", "    printf '%s\\n' \"$SETTINGS\"\n"),
+    ("key-link-replaced", "switch", "keys", '    real_path "$SETTINGS"\n', "    printf '%s\\n' \"$SETTINGS\"\n"),
     ("key-no-settings-not-created", "switch", "keys",
      '    if [ ! -e "$target" ]; then\n        mv "$target.switch" "$target"\n',
      '    if [ ! -e "$target" ]; then\n        rm -f "$target.switch"\n'),
@@ -328,7 +339,8 @@ MUTANTS = [
      '    [ "${#WRITING[@]}" -eq 0 ] || rm -f "${WRITING[@]}"\n',
      '    rm -f "$CREDENTIALS.switch" "$CONFIG.switch" "$(settings_target).switch"\n'),
     ("temp-files-left", "switch", "keys",
-     'rm -f "$CREDENTIALS.switch" "$CONFIG.switch" "$(settings_target).switch"\nrecover_refreshes\n',
+     'rm -f "$(real_path "$CREDENTIALS").switch" "$(real_path "$CONFIG").switch" "$(settings_target).switch" \\\n'
+     '    "$CREDENTIALS.switch" "$CONFIG.switch"\nrecover_refreshes\n',
      "recover_refreshes\n"),
     # The Chrome host.
     ("chrome-back-signs-out", "host", "chrome-host", '        if argv[1] == "--back" and load(account) is None:\n',

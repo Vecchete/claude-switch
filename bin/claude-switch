@@ -498,9 +498,27 @@ require_kept_key() {
         "can't tell apart, nothing changed. Delete the one you don't use: claude-switch delete NAME"
 }
 
+# The file PATH stands for: the one behind a symbolic link, a dotfiles manager's, or a folder shared with another user
+# as a dev container shares ~/.claude and ~/.claude.json. A rename over the link would put a copy of its own in its
+# place, and leave the file it stands for as it was. PATH
+real_path() {
+    readlink -f "$1" 2>/dev/null || printf '%s\n' "$1"
+}
+
 # settings.json itself, behind the symbolic link a dotfiles manager may keep in its place.
 settings_target() {
-    readlink -f "$SETTINGS" 2>/dev/null || printf '%s\n' "$SETTINGS"
+    real_path "$SETTINGS"
+}
+
+# Puts NEW, written beside TARGET, in place of TARGET in one rename, so a running session never reads half a file,
+# with the mode, owner and group TARGET had: a group that shares it keeps it. A file this user can't give that owner
+# becomes its own, as claude's own writes make it, with that group when this user is in it. NEW TARGET
+put_in_place() {
+    if [ -e "$2" ]; then
+        chmod --reference="$2" "$1" 2>/dev/null || true
+        chown --reference="$2" "$1" 2>/dev/null || chgrp --reference="$2" "$1" 2>/dev/null || true
+    fi
+    mv "$1" "$2"
 }
 
 # Stops a switch before anything changes when settings.json can't be written aside, in a read-only store a
@@ -565,22 +583,23 @@ dialog_off() {
 # of it, so the key is approved, and taken out of the keys refused there, as the toggle does. Written under
 # the locks of claude, aside and renamed. The token stays inside jq. FILE
 approve_api_key() {
-    local answers='def list: if type == "array" then . else [] end;
+    local config answers='def list: if type == "array" then . else [] end;
         ($account[0].env.ANTHROPIC_API_KEY | .[-20:]) as $key
         | (.customApiKeyResponses | if type == "object" then . else {} end) as $answers'
     jq -e ".env // {} | $KEY_SET | .ANTHROPIC_API_KEY | strings | length > 0" "$1" >/dev/null 2>&1 || return 0
-    [ -f "$CONFIG" ] || printf '{}\n' > "$CONFIG"
+    config=$(real_path "$CONFIG")
+    [ -f "$config" ] || printf '{}\n' > "$config"
     if jq -e --slurpfile account "$1" "$answers | (\$answers.approved | list | any(. == \$key))
-        and (\$answers.rejected | list | all(. != \$key))" "$CONFIG" >/dev/null 2>&1; then
+        and (\$answers.rejected | list | all(. != \$key))" "$config" >/dev/null 2>&1; then
         return 0
     fi
     lock_live
-    WRITING=("$CONFIG.switch")
+    WRITING=("$config.switch")
     jq --slurpfile account "$1" "$answers | .customApiKeyResponses = \$answers
         + {approved: ((\$answers.approved | list | map(select(. != \$key))) + [\$key]),
-            rejected: (\$answers.rejected | list | map(select(. != \$key)))}" "$CONFIG" > "$CONFIG.switch" \
+            rejected: (\$answers.rejected | list | map(select(. != \$key)))}" "$config" > "$config.switch" \
         || die "~/.claude.json can't be read as JSON, nothing changed."
-    mv "$CONFIG.switch" "$CONFIG"
+    put_in_place "$config.switch" "$config"
     WRITING=()
     release_locks
 }
@@ -902,20 +921,23 @@ APPROVE_MOVES='if $moves == {} then . else
 
 # Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside
 # first and renamed after, since running sessions read them at any moment: a failure on the way leaves
-# the previous account whole, never half a switch.
+# the previous account whole, never half a switch. Each is written behind its symbolic link, with its mode,
+# owner and group.
 apply_account() {
-    local stopped=""
-    [ -f "$CREDENTIALS" ] || printf '{}\n' > "$CREDENTIALS"
-    [ -f "$CONFIG" ] || printf '{}\n' > "$CONFIG"
-    WRITING=("$CREDENTIALS.switch" "$CONFIG.switch")
-    jq --slurpfile account "$1" "$DROP_LOGIN + \$account[0].login" "$CREDENTIALS" > "$CREDENTIALS.switch"
+    local stopped="" credentials config
+    credentials=$(real_path "$CREDENTIALS")
+    config=$(real_path "$CONFIG")
+    [ -f "$credentials" ] || printf '{}\n' > "$credentials"
+    [ -f "$config" ] || printf '{}\n' > "$config"
+    WRITING=("$credentials.switch" "$config.switch")
+    jq --slurpfile account "$1" "$DROP_LOGIN + \$account[0].login" "$credentials" > "$credentials.switch"
     jq --slurpfile account "$1" --argjson moves "$(account_moves)" \
-        "$DROP_CACHES | .oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"
+        "$DROP_CACHES | .oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"
     # A stop between the renames would leave the login of one account under the name of the other, so
     # it waits until both are done.
     trap 'stopped=1' TERM INT HUP
-    mv "$CREDENTIALS.switch" "$CREDENTIALS"
-    mv "$CONFIG.switch" "$CONFIG"
+    put_in_place "$credentials.switch" "$credentials"
+    put_in_place "$config.switch" "$config"
     WRITING=()
     trap 'exit 143' TERM INT HUP
     [ -z "$stopped" ] || exit 143
@@ -2559,8 +2581,10 @@ case ${1:-} in
 esac
 
 lock_store
-# What a switch killed on the way left aside. No other run writes there while the store is locked.
-rm -f "$CREDENTIALS.switch" "$CONFIG.switch" "$(settings_target).switch"
+# What a switch killed on the way left aside, behind the symbolic links, or beside them before. No other run writes
+# there while the store is locked.
+rm -f "$(real_path "$CREDENTIALS").switch" "$(real_path "$CONFIG").switch" "$(settings_target).switch" \
+    "$CREDENTIALS.switch" "$CONFIG.switch"
 recover_refreshes
 repair_live
 save_live

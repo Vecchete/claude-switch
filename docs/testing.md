@@ -19,7 +19,7 @@ tests/run.sh switch keys     # some of them
 
 | Suite | Name for `run.sh` | What it covers |
 |---|---|---|
-| `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status` |
+| `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status`, and `~/.claude.json` and the login behind symbolic links, shared in a group |
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
 | `test-keys.sh` | `keys` | Gateway keys: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
 | `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint and a stand-in gateway, Claude Code's own reading, the order of the accounts, refusals, open sessions |
