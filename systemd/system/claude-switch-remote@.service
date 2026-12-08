@@ -1,19 +1,20 @@
 [Unit]
-Description=claude-switch: press the key of Remote Control or /after-switch in a Claude Code session
+Description=claude-switch: press the key of Remote Control or /after-switch, or answer the account question, in a Claude Code session
 CollectMode=inactive-or-failed
 
 [Service]
-# Root for TIOCSTI only: it may open the terminals of other users and put keys in them, and nothing else.
+# Root for TIOCSTI and for strace only: it may open the terminals of other users and put keys in them, and read what
+# their claude draws there, and nothing else.
 ExecStart=/usr/bin/python3 -I -S /usr/local/libexec/claude-switch/remote-keys.py
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
-RuntimeMaxSec=30
+RuntimeMaxSec=60
 RuntimeDirectory=claude-switch-remote
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 UMask=0077
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_SYS_PTRACE
 NoNewPrivileges=yes
 DevicePolicy=closed
 DeviceAllow=char-pts rw
@@ -34,5 +35,5 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
+SystemCallFilter=@system-service ptrace
 SystemCallErrorNumber=EPERM

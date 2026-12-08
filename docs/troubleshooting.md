@@ -140,9 +140,11 @@ one the machine is on, `/after-switch` or a background task's for instance, turn
 and ask whether to exit, change the login, copy the session or continue, with `Exit Claude Code` chosen and
 Esc exiting too. claude-switch approves every move between its claude.ai accounts with each switch, before
 the account changes, so its switches don't bring the question. You meet it after a switch made by an older
-claude-switch, or by `/login` in a session. In tmux the next switch answers it when it names two accounts
-kept here, see [switch.md](switch.md#running-sessions). Elsewhere choose `Continue, and don't ask again for
-...`, then `Continue`, and run `/remote-control` in the session. Claude Code offers `don't ask again` only
+claude-switch, or by `/login` in a session. The next switch answers it when it names two accounts kept
+here, in tmux, and outside tmux once the claude-switch-remote service runs with `strace` beside it, see
+[switch.md](switch.md#running-sessions). `journalctl -u 'claude-switch-remote@*'` says why the service left
+one to you. Elsewhere choose `Continue, and don't ask again for ...`, then `Continue`, and run
+`/remote-control` in the session. Claude Code offers `don't ask again` only
 between two claude.ai sign-ins, so while a key is among the accounts, claude-switch turns the question off
 for the sessions that start after, see [gateway-keys.md](gateway-keys.md#the-question-about-the-account).
 

@@ -52,9 +52,10 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           Control is back, with the login of the account the machine is on.
                                           Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
                                           shows its last reply again, or carries on with the work a usage limit
-                                          stopped. In tmux, answer Claude Code's question about
-                                          the account, when it names two accounts kept here, as the user would:
-                                          Continue, and don't ask again, then Continue. Prints back, lost or told, a
+                                          stopped. Answer Claude Code's question about the account, when it names
+                                          two accounts kept here, as the user would: Continue, and don't ask again,
+                                          then Continue, in tmux on what the pane shows, outside tmux through the
+                                          service, which reads what the session draws. Prints back, lost or told, a
                                           tab and the name of each session, exit 1 when another restore runs
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
@@ -964,23 +965,52 @@ def kept_emails():
     return emails
 
 
+def answer_from_root(entry, session):
+    """Has the claude-switch-remote service answer Claude Code's question about the account in the session of ENTRY,
+    outside tmux, once each time the session starts waiting on a dialog of its own, as it does on the question. The
+    service reads what the session draws, and answers as answer_question does in a pane, for a move between two of the
+    accounts kept here. In another dialog it takes back the one key it pressed. Returns its answer: answered, refused
+    accounts for a question about another move, which waits on you, None when it wasn't asked or didn't answer."""
+    since = session.get("statusUpdatedAt")
+    if "looked" in entry and entry["looked"] == since:
+        return None
+    entry["looked"] = since
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            # It waits for what the session draws after each key.
+            connection.settimeout(60)
+            connection.connect(REMOTE_SOCKET)
+            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} a "
+                               f"{','.join(sorted(kept_emails()))}\n".encode())
+            answer = connection.makefile("rb").readline()
+    except (OSError, TypeError, ValueError):
+        return None
+    return answer.decode("ascii", "replace").strip() or None
+
+
 def answer_question(entry, session, now):
     """Answers Claude Code's question about the account in the tmux pane of ENTRY as the user would, when it names only
     accounts kept here: Continue, and don't ask again, then Continue. One key a step, chosen on what the pane shows:
     Ctrl+N towards that row, as its list wraps around, Enter on it, Ctrl+P from Go Back to Continue, Enter on that.
-    Never Escape, which exits Claude Code. The question took Remote Control from a session that had it, which comes
-    back once it's answered, and a question it doesn't answer waits on you. Returns True while the question shows."""
+    Never Escape, which exits Claude Code. Outside tmux the root service answers it the same way. The question took
+    Remote Control from a session that had it, which comes back once it's answered, and a question it doesn't answer
+    waits on you. Returns True while the question shows in the pane, or once the service found it."""
     pane = entry.get("pane")
-    if not pane or session.get("status") != "waiting" or session.get("waitingFor") != OPEN_DIALOG:
+    if session.get("status") != "waiting" or session.get("waitingFor") != OPEN_DIALOG:
         return False
-    shown = question_of(pane, entry.get("pid"))
-    if shown is None:
+    if pane:
+        shown = question_of(pane, entry.get("pid"))
+        if shown is None:
+            return False
+    elif answer_from_root(entry, session) not in ("answered", "refused accounts"):
         return False
     if not entry.get("question"):
         entry["question"] = now
         if entry.get("remote", True):
             entry.update(back=None, off=True, dropped=now, typed=None, tries=0)
     entry["asked"] = now
+    if not pane:
+        return True
     kept = kept_emails()
     named = [set(EMAIL.findall(text)) for text in shown["accounts"]]
     if len(named) != (1 if shown["confirming"] else 2) or not all(emails and emails <= kept for emails in named):

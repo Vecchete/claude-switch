@@ -26,7 +26,7 @@ Never paste the content of `~/.claude-accounts`, `~/.claude/.credentials.json` o
 | `share/desktop.py` | Puts Claude Desktop on the account of a switch |
 | `share/completion.bash` | The bash completion |
 | `share/usage.py` | What each account has left, the best account, and Remote Control and `/after-switch` after a switch |
-| `share/remote-keys.py` | The service of root that presses the keys of Remote Control and `/after-switch` outside tmux |
+| `share/remote-keys.py` | The service of root that presses the keys of Remote Control and `/after-switch` outside tmux, and answers the question about the account there |
 | `systemd/` | The timers and services of the background refresh and the watch, and in `system/` the socket and the service of root |
 | `install.sh` | Copies everything to where it runs from |
 | `tests/` | The suites and the mutants, see [docs/testing.md](docs/testing.md) |

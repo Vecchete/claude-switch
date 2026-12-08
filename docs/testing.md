@@ -5,7 +5,8 @@ ones, and each suite on a scratch `HOME`. They never read or change your own acc
 
 ## What they need
 
-- bash, `jq`, `flock` and `script` from util-linux, Python 3, and `node` for the suite of the extension.
+- bash, `jq`, `flock` and `script` from util-linux, Python 3, `node` for the suite of the extension, and
+  `strace` for the question about the account in the suite of the service of root.
 - The native Claude Code binary at `~/.local/bin/claude`. `test-switch.sh` and `test-keys.sh` run its
   `claude auth status` on the scratch `HOME`, to check what Claude Code itself makes of the files a
   switch writes. It needs no network.
@@ -32,7 +33,7 @@ tests/run.sh switch keys     # some of them
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
 | `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs for the user, the service of root under a scratch root |
-| `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, and the keys themselves |
+| `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, the keys themselves, and Claude Code's question about the account answered on what a stand-in of it draws, as 2.1.339 draws it |
 
 ## Running them in a container
 
@@ -44,7 +45,7 @@ it off your machine, run them in a throwaway container. The second group of the 
 docker build -t claude-switch-tests - <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash jq python3 nodejs util-linux procps bash-completion \
+ && apt-get install -y --no-install-recommends bash jq python3 nodejs util-linux procps bash-completion strace \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd shared && useradd -m -G shared tester
 USER tester
@@ -61,11 +62,12 @@ Ubuntu 22.04 works the same way, except for the suite of the extension, whose `n
 
 As another user than root, `test-remote-keys.py` runs every check of the service up to the press, which
 the kernel refuses. As root with `CAP_SYS_ADMIN` the keys reach the stand-in sessions, and the checks that
-need a second user run too:
+need a second user run too. With `CAP_SYS_PTRACE` as well, `strace` reads what the stand-in of the question
+draws, and the service answers it:
 
 ```bash
-docker run --rm --network none --user root --cap-add SYS_ADMIN --security-opt apparmor=unconfined \
-    -v "$PWD:/work:ro" claude-switch-tests \
+docker run --rm --network none --user root --cap-add SYS_ADMIN --cap-add SYS_PTRACE \
+    --security-opt apparmor=unconfined -v "$PWD:/work:ro" claude-switch-tests \
     python3 -I /work/tests/test-remote-keys.py /work/share/remote-keys.py
 ```
 
@@ -88,8 +90,8 @@ tests/mutants.py key-twin-kept # one mutant, by name
 
 Run them one at a time. The suite of the Chrome host depends on timing, and a run under load that fails
 for that reason counts a mutant as killed when it is not. `-j` runs several at once, which is fine for
-the mutants of `switch`. The mutants of `remote-keys` are all killed only as root with `CAP_SYS_ADMIN`, in
-the container above, with `--security-opt apparmor=unconfined`, and
+the mutants of `switch`. The mutants of `remote-keys` are all killed only as root with `CAP_SYS_ADMIN` and
+`CAP_SYS_PTRACE`, in the container above, with `--security-opt apparmor=unconfined`, and
 `bash -c 'cd /work && python3 -I tests/mutants.py remote-keys'`.
 
 A new guard comes with its mutant, and with the test that kills it.
@@ -172,6 +174,14 @@ real services and apps:
   the next switch the seven sessions all got Remote Control back and none asked, among them one that started on
   the account the machine moved away from, busy with a turn whose requests kept going out. Claude Code checks
   the owner before each request, so without the approval that turn would have stopped.
+- Claude Code 2.1.339, outside tmux: each move along the list of its question about the account writes two rows,
+  the one it left and the one it marks with `❯`, each in full in the colours of the theme, after `\x1b[H` and moves
+  of the cursor, and Enter on `Continue, and don't ask again for ...` opens the confirmation on `Go Back`. `strace`,
+  run as root, read that from the writes of two sessions, and `Ctrl+N`, Enter, `Ctrl+P` and Enter put in their
+  terminals with `TIOCSTI`, one at a time on what the one before drew, answered the question in both. Under
+  systemd 255 with its sandbox, `CAP_SYS_PTRACE` and `ptrace` added, the claude-switch-remote service answered
+  the stand-in of its suite, which draws the question the same way, and refused another dialog and a move from
+  an account not kept.
 - Claude Code 2.1.339, with a long-lived token of `claude setup-token` in a configuration folder of its own: an
   interactive session started on `CLAUDE_CODE_OAUTH_TOKEN` in the `env` of its `settings.json` answered, said
   `Not logged in` at its next message once the entry was emptied to `""`, and answered again once the token was

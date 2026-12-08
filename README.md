@@ -131,7 +131,8 @@ Nothing more to do. When Claude Desktop is installed, it follows the switch.
 After a switch to another claude.ai account, claude-switch brings Remote Control back in the sessions that
 run in tmux, and asks each of them for its last reply again, which the Claude app may miss. For those in
 another terminal, over SSH or in the terminal of VS Code, install the claude-switch-remote service, which
-runs as root to press the keys there:
+runs as root to press the keys there, and answers Claude Code's question about the account there with
+`strace`, as in tmux:
 
 ```bash
 sudo ./install.sh --root

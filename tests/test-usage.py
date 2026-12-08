@@ -189,7 +189,10 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     """Stands in for the claude-switch-remote service: it logs each request with when it came, the status the session
     had then and the letter of the second key. Ctrl+Q turns Remote Control on in the sessions of RECONNECTS, as the
     key does, opens a dialog the session waits on in those of ASKING, and Ctrl+R starts a turn in those of LISTENS, as
-    /after-switch does. It refuses the others, as for a session that isn't the foreground of its terminal."""
+    /after-switch does. In those of QUESTIONS, Ctrl+R brings Claude Code's question about the account instead, which
+    turns Remote Control off, and a, the question answered, ends it, once. In those of UNKEPT, the question is about an
+    account not kept, which a doesn't answer, and a in another session finds another dialog. It keeps the emails each
+    a came with, and refuses the others, as for a session that isn't the foreground of its terminal."""
     daemon_threads = True
 
     def __init__(self, path, sessions):
@@ -198,6 +201,9 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.reconnects = set()
         self.asking = set()
         self.listens = set()
+        self.questions = set()
+        self.unkept = set()
+        self.emails = []
         super().__init__(str(path), RootRequest)
 
 
@@ -208,10 +214,25 @@ class RootRequest(socketserver.StreamRequestHandler):
             # A service installed before Ctrl+R reads Ctrl+Q only without its letter.
             self.wfile.write(b"refused request\n")
             return
-        letter = letter[0] if letter else "q"
+        letter, emails = (letter[0], " ".join(letter[1:])) if letter else ("q", "")
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
+        if letter == "a":
+            self.server.emails.append((int(pid), emails))
+            if int(pid) not in self.server.questions:
+                self.wfile.write(b"refused accounts\n" if int(pid) in self.server.unkept else b"refused dialog\n")
+                return
+            self.server.questions.discard(int(pid))
+            session.update(status="busy", waitingFor=None, statusUpdatedAt=now_ms())
+            record.write_text(json.dumps(session))
+            self.wfile.write(b"answered\n")
+            return
+        if letter == "r" and int(pid) in self.server.questions | self.server.unkept:
+            session.update(status="waiting", waitingFor="dialog open", statusUpdatedAt=now_ms(), bridgeSessionId=None)
+            record.write_text(json.dumps(session))
+            self.wfile.write(b"pressed\n")
+            return
         if letter == "q" and int(pid) in self.server.asking:
             session["status"] = "waiting"
             session["waitingFor"] = "dialog open"
@@ -271,7 +292,8 @@ def remote_checks(m, sessions):
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
-    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing", "roaming")
+    outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing", "roaming", "doubting",
+               "torn", "wavering", "hesitant")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -617,8 +639,8 @@ def remote_checks(m, sessions):
               and ["Escape"] not in keys.get("%15", []))
         check("remote restore: one Escape a try where the dialog stays",
               outcomes.get("stubborn") == "lost" and keys.get("%16") == pressed + escape)
-        check("remote restore: outside tmux, the key alone where it opened a dialog",
-              outcomes.get("aside") == "lost" and [letter for letter, _ in asked("aside")] == ["q"])
+        check("remote restore: outside tmux, the key alone where it opened a dialog, looked at once for the question",
+              outcomes.get("aside") == "lost" and [letter for letter, _ in asked("aside")] == ["q", "a"])
 
         # A session given a name, with --name or /rename: after a switch Claude Code takes its conversation for one of
         # another sign-in and names Remote Control itself, unless /remote-control runs with the name. In tmux the name
@@ -779,6 +801,53 @@ def remote_checks(m, sessions):
         keys, _, _ = sent()
         check("remote restore: no key in a question about an account not kept here, nor about a key, which wait on you",
               waits and "%31" not in keys and "%32" not in keys)
+
+        # Outside tmux the root service answers the question, reading what the session draws, once each time the
+        # session starts waiting on a dialog of its own, for a move between two of the accounts kept here, which go with
+        # the request. Remote Control comes back after, and after a question about an account not kept here, once you
+        # answered it. Another dialog, and a permission prompt, wait on you.
+        records["foreign"].unlink(missing_ok=True)
+        records["keyed"].unlink(missing_ok=True)
+        (m.store / ".remote.json").unlink(missing_ok=True)
+        service.requests.clear()
+        session("doubting")
+        session("torn")
+        session("wavering", bridge=None, status="waiting")
+        update("wavering", waitingFor="dialog open", statusUpdatedAt=now_ms())
+        session("hesitant", bridge=None, status="waiting")
+        update("hesitant", waitingFor="permission prompt")
+        service.reconnects.update((pids["doubting"], pids["torn"]))
+        service.listens.update((pids["doubting"], pids["torn"]))
+        service.questions.add(pids["doubting"])
+        service.unkept.add(pids["torn"])
+        run("save")
+        update("doubting", bridgeSessionId=None)
+        update("torn", bridgeSessionId=None)
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        for _ in range(100):
+            if [letter for letter, _ in asked("torn")] == ["q", "r", "a"]:
+                break
+            time.sleep(0.1)
+        time.sleep(2)
+        update("torn", status="busy", waitingFor=None)
+        out, _ = later.communicate(timeout=90)
+        outcomes = dict(reversed(line.split("\t")) for line in out.splitlines())
+        kept = sorted(email for email in ((json.loads(path.read_text()).get("oauthAccount") or {}).get("emailAddress")
+                                          for path in m.store.glob("*.json")) if email)
+        check("remote restore: outside tmux, the question /after-switch met answered by the service, then Remote "
+              "Control back", outcomes.get("doubting") == "back"
+              and [letter for letter, _ in asked("doubting")] == ["q", "r", "a", "q"]
+              and json.loads(records["doubting"].read_text()).get("bridgeSessionId") == "session_new")
+        told = [emails for pid, emails in service.emails if pid == pids["doubting"]]
+        check("remote restore: the service told the accounts kept here, every one",
+              len(kept) >= 2 and told == [",".join(kept)])
+        check("remote restore: outside tmux, a question about an account not kept here left to you, Remote Control back "
+              "once you answered", outcomes.get("torn") == "back"
+              and [letter for letter, _ in asked("torn")] == ["q", "r", "a", "q"])
+        check("remote restore: outside tmux, another dialog looked at once, then left to you",
+              [letter for letter, _ in asked("wavering")] == ["a"])
+        check("remote restore: outside tmux, no look at a permission prompt", asked("hesitant") == [])
         (m.store / ".remote.json").unlink(missing_ok=True)
     finally:
         for process in processes.values():

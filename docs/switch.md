@@ -113,12 +113,16 @@ it changes, the session keeps the name Claude Code gave it. A session you didn't
 
 A session can still show Claude Code's question `This session belongs to another account`: one left open by
 a switch an older claude-switch made, or one a `/login` of yours brought. It holds the next message, turns
-Remote Control off, and waits with `Exit Claude Code` chosen, where Esc exits too. In tmux, when the question
-names two accounts kept here, claude-switch answers it as you would, `Continue, and don't ask again for ...`,
-then `Continue`. It reads the pane before each key and presses one at a time: `Ctrl+N` down to that row, as
-the list wraps around to `Exit Claude Code`, Enter on it, `Ctrl+P` from `Go Back` to `Continue`, Enter there.
-Never Esc. Then the held message goes, and Remote Control comes back as above. A question about an account
-not kept here, or about a key, waits on you, and so does one outside tmux, where nothing shows the screen.
+Remote Control off, and waits with `Exit Claude Code` chosen, where Esc exits too. When the question names
+two accounts kept here, claude-switch answers it as you would, `Continue, and don't ask again for ...`, then
+`Continue`, one key at a time, each on what the key before showed: `Ctrl+N` down to that row, as the list
+wraps around to `Exit Claude Code`, Enter on it, `Ctrl+P` from `Go Back` to `Continue`, Enter there. Never
+Esc. In tmux it reads the pane. Outside tmux the
+[claude-switch-remote service](#the-claude-switch-remote-service) answers it, once each time the session
+waits on a dialog of its own: `strace` reads what the session draws after each key, the first `Ctrl+N` shows
+which dialog is open, and in another one `Ctrl+P` puts its choice back. Then the held message goes, and
+Remote Control comes back as above. A question about an account not kept here, or about a key, waits on
+you, and Remote Control comes back once you answered it.
 
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
 It then types `/remote-control` in tmux at the empty prompt of a session that waits there only, and
@@ -173,8 +177,9 @@ that wrapped up at its usage limit send its wrap-up again instead of carrying on
 
 On Linux, putting a key in a terminal that isn't your own takes root: the `TIOCSTI` call needs
 `CAP_SYS_ADMIN`. The `dev.tty.legacy_tiocsti` setting doesn't help, as it only ever lets a program type in
-its own terminal. The claude-switch-remote service does it for claude-switch, and nothing else. It's
-optional, and root installs it from the checkout:
+its own terminal. Reading what a program of another user draws takes `CAP_SYS_PTRACE`, as `strace` does.
+The claude-switch-remote service does both for claude-switch, and nothing else. It's optional, and root
+installs it from the checkout:
 
 ```bash
 sudo ./install.sh --root          # install or update it
@@ -183,11 +188,13 @@ sudo ./install.sh --remove-root   # take it out
 
 It's a socket of systemd, `/run/claude-switch-remote.sock`, which starts the service for each request.
 Any user may ask, and only for a session of their own. It presses `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then
-`Ctrl+R`, never anything else, and only in a Claude Code session of the user who asks, in the foreground
-of a terminal of that user that waits for keys, and only when no program of another user runs on that
-terminal. A service installed before `/after-switch` presses `Ctrl+Q` only: update it with the same
-`sudo ./install.sh --root`.
-[SECURITY.md](../SECURITY.md) lists every check. What it pressed and what it refused goes to the journal:
+`Ctrl+R`, or answers Claude Code's question about the account with `Ctrl+N`, `Ctrl+P` and Enter as above,
+never anything else, and only in a Claude Code session of the user who asks, in the foreground of a terminal
+of that user that waits for keys, and only when no program of another user runs on that terminal. The
+question takes `strace`: without it, `sudo apt install strace` on Ubuntu, the question waits on you. A
+service installed before `/after-switch` presses `Ctrl+Q` only, and one installed before 08/12/2026 doesn't
+answer the question: update it with the same `sudo ./install.sh --root`.
+[SECURITY.md](../SECURITY.md) lists every check. What it pressed, answered and refused goes to the journal:
 
 ```bash
 journalctl -u 'claude-switch-remote@*'

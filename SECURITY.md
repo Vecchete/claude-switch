@@ -53,18 +53,25 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   out of copy mode.
 - Outside tmux, the optional claude-switch-remote service presses those keys. It runs as root, since only
   root can put a key in a terminal that isn't one's own, and anyone on the machine can ask it. It presses
-  `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then `Ctrl+R`, and nothing else, only when all of these hold:
+  `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then `Ctrl+R`, or answers Claude Code's question about the account
+  with `Ctrl+N`, `Ctrl+P` and Enter, and nothing else, only when all of these hold:
   - the session runs as the user who asks, read from the socket, is called `claude`, and started when
     the request says, so a pid used again is never taken for it,
   - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode,
   - every process on that terminal runs as that user, so no program of another user, a root shell the
     session runs under for one, ever reads the keys. A process on a terminal of the same number in a
     container, which has pseudo-terminals of its own, is on another terminal, of another session,
-  - it didn't press the same keys in that session in the last 20 seconds.
+  - it didn't do the same in that session in the last 20 seconds.
 
-  systemd runs it with no capability but `CAP_SYS_ADMIN` and `CAP_DAC_OVERRIDE`, no network, no home
-  folders, a read-only system and pseudo-terminals as its only devices. Every press and every refusal goes
-  to the journal.
+  For the question, `strace`, run by the service as root, reads what the session draws on its terminal, and
+  each key goes on what the key before drew: Enter only on `Continue, and don't ask again for ...` once that
+  row names two of the accounts claude-switch keeps, then on `Continue` beside `Go Back`, and only once the
+  screen stayed as it was read. In another dialog it takes its one key back with `Ctrl+P`. It never presses
+  Esc, and what it reads goes nowhere but into the choice of the next key.
+
+  systemd runs it with no capability but `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE` and `CAP_DAC_OVERRIDE`, no
+  network, no home folders, a read-only system and pseudo-terminals as its only devices. Every press, every
+  answer and every refusal goes to the journal.
 - The Chrome extension sees claude.ai only, and talks to the host through the native messaging of Chrome.
   claude-switch reaches the host through a Unix socket in `~/.claude-accounts`.
 - The Claude Desktop sign-in is saved as Desktop encrypted it, and never decrypted.

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Tests of remote-keys.py, the service of root that presses Ctrl+X Ctrl+Q or Ctrl+X Ctrl+R in a Claude Code session
-outside tmux. A stand-in Claude Code runs on a pseudo-terminal of its own and logs each read of its terminal. Every
-request goes over a socket, handed to the service as systemd hands it over. As any user every check runs up to the
-press, which the kernel refuses without CAP_SYS_ADMIN. As root with CAP_SYS_ADMIN the keys reach the stand-in, and the
-checks that need a second user run too, which docker run --user root --cap-add SYS_ADMIN gives.
+outside tmux, or answers Claude Code's question about the account there. A stand-in Claude Code runs on a
+pseudo-terminal of its own and logs each read of its terminal; the stand-in of the question draws its list as Claude
+Code 2.1.339 does, and logs what each key did. Every request goes over a socket, handed to the service as systemd hands
+it over. As any user every check runs up to the press, which the kernel refuses without CAP_SYS_ADMIN. As root with
+CAP_SYS_ADMIN the keys reach the stand-in, and the checks that need a second user run too, which docker run --user root
+--cap-add SYS_ADMIN gives. The question is answered with strace, which reads a process of another user with
+CAP_SYS_PTRACE: --cap-add SYS_PTRACE too.
 Usage: test-remote-keys.py REMOTE_KEYS_PY"""
 import fcntl
 import os
 import pathlib
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,8 +21,10 @@ import time
 
 HELPER = pathlib.Path(sys.argv[1]).resolve()
 ROOT = os.geteuid() == 0
-CAPABLE = ROOT and int(next(line.split()[1] for line in open("/proc/self/status")
-                            if line.startswith("CapEff:")), 16) >> 21 & 1 == 1
+CAPABILITIES = int(next(line.split()[1] for line in open("/proc/self/status") if line.startswith("CapEff:")), 16)
+CAPABLE = ROOT and CAPABILITIES >> 21 & 1 == 1
+# strace reads what a stand-in of another user draws.
+TRACEABLE = CAPABLE and CAPABILITIES >> 19 & 1 == 1 and shutil.which("strace") is not None
 # As root, the sessions and the one who asks run as a user of their own.
 USER = 4242 if ROOT else os.getuid()
 OTHER = 4243
@@ -50,6 +56,110 @@ with open(sys.argv[1], "ab", buffering=0) as log:
         if not data:
             break
         log.write(f"{data.hex()} {time.monotonic()}\\n".encode())
+'''
+# Claude Code's question about the account, as 2.1.339 draws it in a terminal of 44 rows: its list starts 38 rows down,
+# the row chosen is marked in the colour of the theme, and a move writes the two rows it changes, nothing else. Enter on
+# the row that goes on and keeps the answer opens the confirmation, Continue and Go Back, on Go Back. ARGV[2] says what
+# it does: question, middle and kept start on the first row, the second and the last; keyed is about a key, with no
+# row that keeps the answer; other is another dialog, with rows of its own, and lookalike one with a row of the
+# question among them; confirming opens on the confirmation, and continuing opens it on Continue; plain draws the mark
+# alone, double a second one, silent nothing; stuck takes no Enter; fidget moves on by itself a moment after it reached
+# the row that goes on; traced has a tracer already, its parent, which no other can then be. It logs each read of its
+# terminal, in ARGV[1].events what each key did, and in ARGV[1].screen a line with the mark for each drawing, as Claude
+# Code writes in files beside its terminal.
+QUESTION_STANDIN = r'''
+import os, select, sys, time, tty
+log, mode, started, logged = sys.argv[1:5]
+tty.setraw(0)
+if mode == "traced":
+    import ctypes
+    ctypes.CDLL(None).ptrace(0, 0, None, None)
+MARK = chr(0x276F)
+TOP = 37
+PREFIX = "\x1b(B\x0f\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[H"
+LISTS = {"first": ["Exit Claude Code", "Change login", f"Copy to {logged} and continue",
+                   f"Continue, and don't ask again for {started} → {logged}"],
+         "confirm": ["", "", "Continue", "Go Back"],
+         "other": ["Yes", "Yes, and don't ask again", "No"]}
+if mode == "keyed":
+    LISTS["first"] = ["Exit Claude Code", f"Copy to {logged} and continue"]
+if mode == "lookalike":
+    LISTS["other"] = ["Yes", "Exit Claude Code", "No"]
+screen = "other" if mode in ("other", "lookalike") else "confirm" if mode == "confirming" else "first"
+chosen = {"middle": 1, "kept": 3, "confirming": 3}.get(mode, 0)
+events = open(log + ".events", "a", buffering=1)
+written = open(log + ".screen", "ab", buffering=0)
+fidget = None
+
+
+def draw(text):
+    if mode != "silent":
+        os.write(1, text.encode())
+        written.write(f"{time.monotonic()} drew {MARK}\n".encode())
+
+
+def row(label, marked):
+    if mode == "plain":
+        return MARK if marked else " "
+    return f"\x1b[38;2;177;185;249m{MARK}\x1b[5G{label}\x1b[39m" if marked else f" \x1b[5G{label}"
+
+
+def move(step):
+    global chosen
+    labels = LISTS[screen]
+    first = 2 if screen == "confirm" else 0
+    old = chosen
+    chosen = first + (chosen - first + step) % (len(labels) - first)
+    upper, lower = sorted((old, chosen))
+    text = PREFIX + f"\r\x1b[2C\x1b[{TOP + upper}B" + row(labels[upper], upper == chosen)
+    text += f"\r\x1b[2C\x1b[{lower - upper}B" + row(labels[lower], lower == chosen)
+    if mode == "double":
+        text += f"\x1b[44;1H{MARK} "
+    draw(text + f"\x1b[44;1H\x1b[{TOP + chosen + 1};3H")
+    events.write(f"chosen {chosen}\n")
+
+
+with open(log, "ab", buffering=0) as keys:
+    keys.write(f"ready {os.getpid()}\n".encode())
+    while True:
+        wait = None if fidget is None else max(fidget - time.monotonic(), 0)
+        if not select.select([0], [], [], wait)[0]:
+            fidget = None
+            move(1)
+            events.write("fidgeted\n")
+            continue
+        data = os.read(0, 64)
+        if not data:
+            break
+        keys.write(f"{data.hex()} {time.monotonic()}\n".encode())
+        for byte in data:
+            if screen == "closed":
+                events.write(f"astray {byte:02x}\n")
+            elif byte in (0x0E, 0x10):
+                move(1 if byte == 0x0E else -1)
+                if mode == "fidget" and screen == "first" and chosen == 3:
+                    fidget = time.monotonic() + 0.6
+            elif byte == 0x0D and screen == "first" and chosen == 3:
+                if mode == "stuck":
+                    events.write("ignored\n")
+                    continue
+                screen, chosen = "confirm", 2 if mode == "continuing" else 3
+                draw(PREFIX + f"\r\x1b[2C\x1b[{TOP - 3}BContinue this session as {logged}?\x1b[44;1H")
+                events.write("confirming\n")
+            elif byte == 0x0D and screen == "confirm":
+                if chosen == 2:
+                    screen = "closed"
+                    draw(PREFIX + f"\x1b[{TOP}B\x1b[J")
+                    events.write("answered\n")
+                else:
+                    screen = "first"
+                    events.write("went back\n")
+            elif byte == 0x0D:
+                events.write("exited\n" if screen == "first" and chosen == 0 else f"picked {chosen}\n")
+            elif byte == 0x1B:
+                events.write("escaped\n")
+            else:
+                events.write(f"astray {byte:02x}\n")
 '''
 # A process of the user ARGV[2] whose controlling terminal has the number ARGV[1], in a devpts of its own mounted at
 # /dev/pts, as a container has. It writes its pid to ARGV[3] once it's there.
@@ -115,10 +225,13 @@ class Bench:
         self.processes = []
         self.masters = []
 
-    def program(self, name):
-        path = self.root / name
+    def program(self, name, source=STANDIN):
+        folder = self.root / ("question" if source is QUESTION_STANDIN else "plain")
+        folder.mkdir(exist_ok=True)
+        os.chmod(folder, 0o755)
+        path = folder / name
         if not path.exists():
-            path.write_text(f"#!{sys.executable} -I\n{STANDIN}")
+            path.write_text(f"#!{sys.executable} -I\n{source}", encoding="utf-8")
             path.chmod(0o755)
         return path
 
@@ -131,10 +244,11 @@ class Bench:
             time.sleep(0.05)
         raise RuntimeError("the stand-in didn't start")
 
-    def session(self, name="claude", mode="raw", owner=USER, under_root=False):
+    def session(self, name="claude", mode="raw", owner=USER, under_root=False, source=STANDIN, extra=()):
         """Starts a stand-in on a pseudo-terminal of its own: its pid, its start and its log. UNDER_ROOT puts a root
-        process on its terminal, the leader of the terminal's session."""
-        program = self.program(name)
+        process on its terminal, the leader of the terminal's session. SOURCE is the stand-in, EXTRA what it's given
+        after its log and MODE."""
+        program = self.program(name, source)
         log = self.logs / f"{len(self.processes)}.log"
         log.touch()
         os.chmod(log, 0o666)
@@ -162,7 +276,7 @@ class Bench:
                     os.setgroups([])
                     os.setgid(USER)
                     os.setuid(USER)
-                os.execv(str(program), [str(program), str(log), mode])
+                os.execv(str(program), [str(program), str(log), mode, *extra])
             finally:
                 os._exit(127)
         os.close(slave)
@@ -201,8 +315,9 @@ class Bench:
         self.processes.append(process.pid)
         return (*self.wait_ready(log), log)
 
-    def ask(self, request, user=USER):
-        """Hands one connection to the service, as systemd does: its answer, and what it logged."""
+    def ask(self, request, user=USER, programs=None):
+        """Hands one connection to the service, as systemd does: its answer, and what it logged. PROGRAMS is where it
+        finds its programs, the PATH of the tests by default."""
         with tempfile.TemporaryDirectory() as folder:
             os.chmod(folder, 0o755)
             path = os.path.join(folder, "socket")
@@ -215,7 +330,8 @@ class Bench:
             connection, _ = server.accept()
             helper = subprocess.run([sys.executable, "-I", "-S", str(HELPER)], stdin=connection.fileno(),
                                     stdout=connection.fileno(), stderr=subprocess.PIPE, text=True, timeout=30,
-                                    env={"RUNTIME_DIRECTORY": str(self.state), "PATH": os.environ.get("PATH", "")})
+                                    env={"RUNTIME_DIRECTORY": str(self.state),
+                                         "PATH": os.environ.get("PATH", "") if programs is None else programs})
             connection.close()
             server.close()
             answer, _ = client.communicate(timeout=30)
@@ -249,15 +365,24 @@ def read_at(log):
     return [float(line.split()[1]) for line in log.read_text().splitlines()[1:]]
 
 
+def events(log):
+    """What each key did in the stand-in of the question, one thing a line."""
+    path = pathlib.Path(f"{log}.events")
+    return path.read_text().splitlines() if path.exists() else []
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="claude-switch-remote-keys.") as folder:
         bench = Bench(pathlib.Path(folder))
         try:
             run(bench)
+            run_question(bench)
         finally:
             bench.close()
     if not CAPABLE:
         print("The presses themselves ran only up to the kernel: run this as root with CAP_SYS_ADMIN for the rest.")
+    elif not TRACEABLE:
+        print("The question ran only up to strace: run this as root with CAP_SYS_PTRACE too, and strace, for the rest.")
     print(f"{passes} passed, {len(failures)} failed")
     return 1 if failures else 0
 
@@ -357,6 +482,101 @@ def run(bench):
             break
         time.sleep(0.05)
     check("the keys reach the session past a container's terminal of the same number", keys(log) == ["18", "11"])
+
+
+def run_question(bench):
+    """Claude Code's question about the account, answered as the user would when it's about a move between two of the
+    accounts kept: Continue, and don't ask again, then Continue, each key on what the key before drew."""
+    started, logged = "m@example.com", "u@example.com"
+    kept = f"{started},{logged},x@example.com"
+    answer, _ = bench.ask(f"{os.getpid()} 1 a {started},not an email\n")
+    check("the question, with a list of emails it can't read: refused", answer == "refused request")
+    answer, _ = bench.ask(f"{os.getpid()} 1 a\n")
+    check("the question, with no email: refused", answer == "refused request")
+
+    def ask(mode, emails=kept, programs=None):
+        pid, start, log = bench.session(mode=mode, source=QUESTION_STANDIN, extra=(started, logged))
+        answer, said = bench.ask(f"{pid} {start} a {emails}\n", programs=programs)
+        return answer, said, keys(log), events(log), pid
+
+    if not TRACEABLE:
+        answer, _, pressed, _, _ = ask("question")
+        check("the question: refused before a key where strace can't read the session",
+              answer in ("refused trace", "refused kernel", "refused strace") and pressed == [])
+        return
+    seen = []
+    answer, said, pressed, done, pid = ask("question")
+    seen += done
+    check("the question: answered", answer == "answered")
+    check("Ctrl+N down to Continue, and don't ask again, Enter, Ctrl+P to Continue, Enter, one key at a time",
+          pressed == ["0e", "0e", "0e", "0d", "10", "0d"])
+    check("each key on the row the one before chose",
+          done == ["chosen 1", "chosen 2", "chosen 3", "confirming", "chosen 2", "answered"])
+    check("the journal says where it answered", f"answered the question about the account for uid {USER}, pid {pid}"
+          in said)
+    answer, _, pressed, done, _ = ask("middle")
+    seen += done
+    check("a question left on a row of its list: answered from there",
+          answer == "answered" and pressed == ["0e", "0e", "0d", "10", "0d"] and done[-1:] == ["answered"])
+    answer, _, pressed, done, _ = ask("kept")
+    seen += done
+    check("a question left on the row that goes on: down the list around to it again, answered",
+          answer == "answered" and pressed == ["0e"] * 4 + ["0d", "10", "0d"] and done[-1:] == ["answered"])
+    answer, _, pressed, done, _ = ask("continuing")
+    seen += done
+    check("a confirmation that opens on Continue: Ctrl+P around to it again, answered",
+          answer == "answered" and pressed == ["0e", "0e", "0e", "0d", "10", "10", "0d"] and done[-1:] == ["answered"])
+    answer, _, pressed, done, _ = ask("question", f"{logged},x@example.com")
+    seen += done
+    check("a move from an account not kept: refused, no Enter",
+          answer == "refused accounts" and pressed == ["0e", "0e", "0e"])
+    answer, _, pressed, done, _ = ask("keyed")
+    seen += done
+    check("a question about a key, with no row that keeps the answer: refused once down the list, no Enter",
+          answer == "refused accounts" and pressed == ["0e"] * 7)
+    answer, _, pressed, done, _ = ask("other")
+    seen += done
+    check("another dialog: refused, its choice put back",
+          answer == "refused dialog" and pressed == ["0e", "10"] and done == ["chosen 1", "chosen 0"])
+    answer, _, pressed, done, _ = ask("lookalike")
+    seen += done
+    check("another dialog with a row like one of the question: refused, its choice put back",
+          answer == "refused dialog" and pressed == ["0e", "10"] and done == ["chosen 1", "chosen 0"])
+    answer, _, pressed, done, _ = ask("confirming")
+    seen += done
+    check("the confirmation alone, which names no move: refused, its choice put back",
+          answer == "refused dialog" and pressed == ["0e", "10"] and done == ["chosen 2", "chosen 3"])
+    answer, _, pressed, done, _ = ask("plain")
+    seen += done
+    check("a list whose rows it can't read: refused, its choice put back",
+          answer == "refused dialog" and pressed == ["0e", "10"])
+    answer, _, pressed, done, _ = ask("double")
+    seen += done
+    check("two rows marked: refused, the choice put back", answer == "refused dialog" and pressed == ["0e", "10"])
+    answer, _, pressed, done, _ = ask("silent")
+    seen += done
+    check("nothing drawn: refused after the one key", answer == "refused dialog" and pressed == ["0e"])
+    answer, _, pressed, done, _ = ask("stuck")
+    seen += done
+    check("no confirmation after Enter: refused, no second Enter",
+          answer == "refused screen" and pressed == ["0e", "0e", "0e", "0d", "10"])
+    answer, _, pressed, done, _ = ask("fidget")
+    seen += done
+    check("a choice that moved since it was read: refused, no Enter",
+          answer == "refused screen" and pressed == ["0e", "0e", "0e"] and "fidgeted" in done)
+    answer, _, pressed, done, _ = ask("question", programs=str(bench.root / "nowhere"))
+    seen += done
+    check("without strace: refused, no key", answer == "refused strace" and pressed == [])
+    answer, _, pressed, done, _ = ask("traced")
+    seen += done
+    check("a session strace can't trace, another program tracing it: refused, no key",
+          answer == "refused trace" and pressed == [])
+    check("never Esc, Exit Claude Code or another row chosen, nothing astray",
+          not [event for event in seen if event.split()[0] in ("exited", "escaped", "picked", "astray", "went")])
+    pid, start, log = bench.session(mode="question", source=QUESTION_STANDIN, extra=(started, logged))
+    bench.ask(f"{pid} {start} a {kept}\n")
+    answer, _ = bench.ask(f"{pid} {start} a {kept}\n")
+    check("the question again at once: refused", answer == "refused again")
 
 
 if __name__ == "__main__":

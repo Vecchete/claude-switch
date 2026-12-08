@@ -1,31 +1,46 @@
 #!/usr/bin/env -S python3 -I -S
 """Presses Ctrl+X then Ctrl+Q, or Ctrl+X then Ctrl+R, in the terminal of a Claude Code session, for the user the
-session belongs to. claude-switch binds Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to /after-switch, and has
-them pressed in a session outside tmux once it switched to another claude.ai account: the first where the switch took
-Remote Control, then the second. Only CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), so
-this runs as root: systemd starts it for each connection to the claude-switch-remote socket, with the connection as
-its standard input and output.
+session belongs to, or answers Claude Code's question about the account there. claude-switch binds Ctrl+X Ctrl+Q to
+/remote-control and Ctrl+X Ctrl+R to /after-switch, and has them pressed in a session outside tmux once it switched to
+another claude.ai account: the first where the switch took Remote Control, then the second. Claude Code 2.1.337 and
+later can then ask, in a session that started on another account, whether it goes on with this one. Only
+CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), and only CAP_SYS_PTRACE can read what a
+program of another user draws there, so this runs as root: systemd starts it for each connection to the
+claude-switch-remote socket, with the connection as its standard input and output.
 
-The request is one line, PID, START and the letter of the second key: the pid of the session, its start time, field
-22 of /proc/PID/stat, and r for Ctrl+R, nothing or q for Ctrl+Q. The answer is one line: pressed, or refused and
-why. It presses those two keys and nothing else, and only when
+The request is one line, PID, START and a letter: the pid of the session, its start time, field 22 of /proc/PID/stat,
+and r for Ctrl+R, nothing or q for Ctrl+Q, or a and the emails of the accounts kept, separated by commas, for the
+question. The answer is one line: pressed, answered, or refused and why. It presses those keys and nothing else, and
+only when
 - the process runs as the user who asks, read from the socket, is called claude and started at START,
 - its controlling terminal is a pseudo-terminal of that user, where it is the foreground,
 - the terminal is in raw mode, as Claude Code keeps it while it reads keys,
 - every process on that terminal runs as that user, so no program of another user, a root shell the session runs
   under for one, ever reads a key it presses. A container's terminal of the same number, in a devpts of its own, is
   another terminal, of another session,
-- it didn't press the same keys in that session in the last 20 seconds.
+- it didn't do the same in that session in the last 20 seconds.
+
+It answers the question as the user would, when it's about a move between two of the accounts kept: Continue, and
+don't ask again, then Continue. strace reads what the session draws on its terminal, and each key goes on what the
+one before drew: Ctrl+N down the list, which wraps around, until it marks the row that goes on and keeps the answer,
+Enter there, Ctrl+P in the confirmation that row opens until it marks Continue beside Go Back, and Enter there. An
+Enter goes only once the screen stayed as it was read. The first Ctrl+N shows which dialog is open: in another one,
+Ctrl+P puts its choice back, and nothing more goes. It never presses Escape, which exits Claude Code.
 """
 import fcntl
 import os
 import re
+import select
+import shutil
+import signal
 import socket
 import stat
 import struct
+import subprocess
 import sys
 import termios
 import time
+import unicodedata
 
 FIRST = b"\x18"
 SECOND = {"q": b"\x11", "r": b"\x12"}
@@ -36,6 +51,31 @@ AGAIN = 20
 PTS = range(136, 144)
 STATE = os.environ.get("RUNTIME_DIRECTORY") or "/run/claude-switch-remote"
 REQUEST = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20})(?: ([qr]))?\n?")
+# The question, answered for a move between two of the emails the request ends with, the accounts kept.
+QUESTION = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20}) a ([!-~]{1,4000})\n?")
+LONGEST = 4096
+EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w", re.ASCII)
+# Claude Code's question when a session goes on with another account than the one it started on, 2.1.337 and later,
+# as its rows read: the one that goes on and keeps the answer, the others of its list, and those of the confirmation
+# that row opens. The mark before the row chosen, and the keys that move along a list and choose.
+KEEP_ANSWER = "Continue, and don't ask again for "
+QUESTION_ROWS = ("Exit Claude Code", "Change login")
+GO_ON, GO_BACK = "Continue", "Go Back"
+MARK = chr(0x276F)
+NEXT, PREVIOUS, ENTER = b"\x0e", b"\x10", b"\r"
+# How many rows down the list it goes at most, how long the drawing of a key is waited for, how long the screen stays
+# as it is once it came, how long before an Enter, and how long strace may take to trace every thread of the session.
+MOVES = 6
+DRAWN = 2.0
+STILL = 0.3
+STEADY = 1.0
+ATTACH = 5.0
+# strace on every thread of the session: its writes, each in full, every byte as \xNN, and nothing else.
+TRACE = ("-f", "-qq", "-xx", "-s", "1048576", "-e", "trace=write,writev", "-e", "signal=none", "-p")
+CALL = re.compile(r"(?:\[pid +\d+\] |\d+ +)?writev?\((\d+), ")
+WRITTEN = re.compile(r'"((?:\\x[0-9a-f]{2})*)"')
+CSI = re.compile(r"\x1b\[([0-?]*)[ -/]*([@-~])")
+ESCAPE = re.compile(r"\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+].|[ -/]*[0-~])")
 
 
 class Refused(Exception):
@@ -151,12 +191,242 @@ def press(fd, terminal, session, uid, pid, start, second):
         os.close(fd)
 
 
+def cells(data):
+    """What DATA writes on a terminal: for each row it writes on, the character it leaves in each column it writes. The
+    rows and the columns count from where the cursor was, until DATA puts it at a place of its own."""
+    text = data.decode("utf-8", "replace")
+    rows, row, column, saved, position = {}, 0, 0, (0, 0), 0
+    while position < len(text):
+        character = text[position]
+        if character == "\x1b":
+            control = CSI.match(text, position)
+            if control:
+                position = control.end()
+                values = [int(value) if value.isdigit() else 0 for value in control.group(1).split(";")] \
+                    if control.group(1)[:1] in tuple("0123456789;") else []
+                count = values[0] if values and values[0] else 1
+                final = control.group(2)
+                if final in "Hf":
+                    row = (values[0] if values and values[0] else 1) - 1
+                    column = (values[1] if len(values) > 1 and values[1] else 1) - 1
+                elif final == "A":
+                    row -= count
+                elif final in "Be":
+                    row += count
+                elif final in "Ca":
+                    column += count
+                elif final == "D":
+                    column = max(column - count, 0)
+                elif final in "G`":
+                    column = count - 1
+                elif final == "d":
+                    row = count - 1
+                elif final in "EF":
+                    row, column = row + (count if final == "E" else -count), 0
+                elif final == "X":
+                    rows.setdefault(row, {}).update((column + offset, " ") for offset in range(count))
+                continue
+            other = ESCAPE.match(text, position)
+            if other:
+                position = other.end()
+                if other.group(0) == "\x1b7":
+                    saved = (row, column)
+                elif other.group(0) == "\x1b8":
+                    row, column = saved
+                continue
+        elif character == "\r":
+            column = 0
+        elif character == "\n":
+            row += 1
+        elif character == "\b":
+            column = max(column - 1, 0)
+        elif character == "\t":
+            column = column // 8 * 8 + 8
+        elif character.isprintable():
+            rows.setdefault(row, {})[column] = character
+            column += 2 if unicodedata.east_asian_width(character) in "WF" else 1
+        position += 1
+    return rows
+
+
+def marked(data):
+    """The text of the row of a list DATA marks as chosen, and of the other rows it writes the column of the mark of:
+    None for the first when DATA marks no row, or more than one."""
+    rows = cells(data)
+    marks = [(row, column) for row, line in rows.items() for column, character in line.items() if character == MARK]
+    if len(marks) != 1:
+        return None, set()
+    row, column = marks[0]
+
+    def after(line):
+        written = [place for place in line if place > column]
+        return "".join(line.get(place, " ") for place in range(column + 1, max(written) + 1)).strip() if written else ""
+
+    chosen, below = after(rows[row]), row + 1
+    # A row too long for the terminal goes on below itself, where nothing is written in the column of the mark.
+    while below in rows and column not in rows[below] and after(rows[below]):
+        chosen, below = f"{chosen} {after(rows[below])}", below + 1
+    return chosen, {after(line) for place, line in rows.items() if place != row and line.get(column) == " "} - {""}
+
+
+def question_row(text):
+    """True for a row of the list of the question."""
+    return text in QUESTION_ROWS or text.startswith(KEEP_ANSWER) \
+        or (text.startswith("Copy to ") and text.endswith(" and continue"))
+
+
+def traced(pid, tracer):
+    """True once TRACER traces every thread of PID."""
+    try:
+        folder = os.open(f"/proc/{pid}/task", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        tasks = os.listdir(folder)
+        return bool(tasks) and all(next(line.split()[1] for line in read(folder, f"{task}/status").splitlines()
+                                        if line.startswith("TracerPid:")) == str(tracer) for task in tasks)
+    except (OSError, StopIteration, IndexError):
+        return False
+    finally:
+        os.close(folder)
+
+
+class Screen:
+    """The terminal of a session, which terminal_of opened, where the keys go one at a time while strace reads what the
+    session draws there in answer. It closes the terminal when it can't read it."""
+
+    def __init__(self, fd, terminal, session, uid, pid, start):
+        self.fd, self.terminal, self.session, self.uid, self.pid, self.start = fd, terminal, session, uid, pid, start
+        self.tracer, self.partial = None, b""
+        try:
+            place, self.fds = (os.major(terminal), os.minor(terminal)), set()
+            for name in os.listdir(f"/proc/{pid}/fd"):
+                try:
+                    info = os.stat(f"/proc/{pid}/fd/{name}")
+                except PermissionError:
+                    raise
+                except OSError:
+                    continue
+                if stat.S_ISCHR(info.st_mode) and (os.major(info.st_rdev), os.minor(info.st_rdev)) == place:
+                    self.fds.add(name)
+            program = shutil.which("strace", path=os.environ.get("PATH") or os.defpath)
+            if program is None:
+                raise Refused("strace")
+            if not self.fds:
+                raise Refused("screen")
+            self.tracer = subprocess.Popen([program, *TRACE, str(pid)], stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            deadline = time.monotonic() + ATTACH
+            while not traced(pid, self.tracer.pid):
+                if self.tracer.poll() is not None or time.monotonic() > deadline:
+                    raise Refused("trace")
+                time.sleep(0.05)
+        except OSError:
+            # The descriptors of a process of another user are for CAP_SYS_PTRACE alone, as strace is.
+            self.close()
+            raise Refused("trace") from None
+        except BaseException:
+            self.close()
+            raise
+
+    def drawn(self, wait):
+        """What the session wrote on its terminal from now: once something came, until nothing more did for STILL
+        seconds, or nothing after WAIT seconds."""
+        data, begun, last = b"", time.monotonic(), None
+        while True:
+            left = (last + STILL if last is not None else begun + wait) - time.monotonic()
+            if left <= 0:
+                return data
+            if not select.select([self.tracer.stderr], [], [], left)[0]:
+                continue
+            chunk = os.read(self.tracer.stderr.fileno(), 65536)
+            if not chunk:
+                return data
+            lines = (self.partial + chunk).split(b"\n")
+            self.partial = lines.pop()
+            for line in lines:
+                text = line.decode("ascii", "replace")
+                call = CALL.match(text)
+                if call and call.group(1) in self.fds:
+                    data += b"".join(bytes.fromhex(part.replace("\\x", "")) for part in WRITTEN.findall(text, call.end()))
+                    last = time.monotonic()
+
+    def press(self, key, steady=False):
+        """Presses KEY in the session, while it is the process that started at START, the foreground of its terminal,
+        with no process of another user there: what it drew then. With STEADY, only once the screen stayed as it was
+        read for a moment, no row marked since. Raises Refused."""
+        before = self.drawn(STEADY if steady else 0.05)
+        if steady and MARK.encode() in before:
+            raise Refused("screen")
+        if not same(self.pid, self.start, self.terminal):
+            raise Refused("foreground")
+        if users_on(self.terminal, self.session) != {self.uid}:
+            raise Refused("others")
+        try:
+            fcntl.ioctl(self.fd, termios.TIOCSTI, key)
+        except OSError:
+            raise Refused("kernel") from None
+        return self.drawn(DRAWN)
+
+    def close(self):
+        if self.tracer is not None and self.tracer.poll() is None:
+            self.tracer.send_signal(signal.SIGINT)
+            try:
+                self.tracer.wait(5)
+            except subprocess.TimeoutExpired:
+                self.tracer.kill()
+                self.tracer.wait()
+        if self.tracer is not None:
+            self.tracer.stderr.close()
+        os.close(self.fd)
+
+
+def answer_question(fd, terminal, session, uid, pid, start, kept):
+    """Answers Claude Code's question about the account in the session, on the terminal terminal_of opened, the
+    terminal of SESSION, as the user would, when it's about a move between two of KEPT. Raises Refused."""
+    screen = Screen(fd, terminal, session, uid, pid, start)
+    try:
+        drawing = screen.press(NEXT)
+        chosen, others = marked(drawing)
+        if not chosen or not question_row(chosen) or not all(question_row(row) for row in others):
+            if drawing:
+                # Another dialog, or one that can't be read: its choice goes back where it was.
+                screen.press(PREVIOUS)
+            raise Refused("dialog")
+        for _ in range(MOVES):
+            if chosen.startswith(KEEP_ANSWER):
+                break
+            chosen, others = marked(screen.press(NEXT))
+            if not chosen or not question_row(chosen):
+                raise Refused("screen")
+        # Only the row that goes on and keeps the answer names the move, and a question about a key has none.
+        named = EMAIL.findall(chosen[len(KEEP_ANSWER):]) if chosen.startswith(KEEP_ANSWER) else []
+        if len(named) != 2 or named[0] == named[1] or not set(named) <= kept:
+            raise Refused("accounts")
+        screen.press(ENTER, steady=True)
+        for _ in range(2):
+            chosen, others = marked(screen.press(PREVIOUS))
+            if (chosen, others) == (GO_ON, {GO_BACK}):
+                break
+            if (chosen, others) != (GO_BACK, {GO_ON}):
+                raise Refused("screen")
+        else:
+            raise Refused("screen")
+        screen.press(ENTER, steady=True)
+    finally:
+        screen.close()
+
+
 def answer(uid, request):
     match = REQUEST.fullmatch(request)
-    if match is None:
+    question = None if match else QUESTION.fullmatch(request)
+    kept = set(question.group(3).decode().split(",")) if question else set()
+    if (match or question) is None or not all(EMAIL.fullmatch(email) for email in kept):
         print(f"refused (request) for uid {uid}", file=sys.stderr)
         return "refused request"
-    pid, start, letter = int(match.group(1)), match.group(2).decode(), (match.group(3) or b"q").decode()
+    found = match or question
+    pid, start = int(found.group(1)), found.group(2).decode()
+    letter = "a" if question else (match.group(3) or b"q").decode()
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     with open(os.path.join(STATE, "lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -172,14 +442,20 @@ def answer(uid, request):
             if os.path.exists(mark) and time.time() - os.stat(mark).st_mtime < AGAIN:
                 raise Refused("again")
             fd, terminal, session = terminal_of(uid, pid, start)
-            # From here on it counts as pressed, whatever the kernel says.
+            # From here on it counts as done, whatever the kernel says.
             try:
-                press(fd, terminal, session, uid, pid, start, SECOND[letter])
+                if question:
+                    answer_question(fd, terminal, session, uid, pid, start, kept)
+                else:
+                    press(fd, terminal, session, uid, pid, start, SECOND[letter])
             finally:
                 open(mark, "w").close()
         except Refused as refusal:
             print(f"refused ({refusal.args[0]}) for uid {uid}, pid {pid}", file=sys.stderr)
             return f"refused {refusal.args[0]}"
+    if question:
+        print(f"answered the question about the account for uid {uid}, pid {pid}", file=sys.stderr)
+        return "answered"
     print(f"pressed Ctrl+X Ctrl+{letter.upper()} for uid {uid}, pid {pid}", file=sys.stderr)
     return "pressed"
 
@@ -191,8 +467,8 @@ def main():
         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
                                                               struct.calcsize("3i")))
         request = b""
-        while not request.endswith(b"\n") and len(request) <= 64:
-            chunk = connection.recv(64)
+        while not request.endswith(b"\n") and len(request) <= LONGEST:
+            chunk = connection.recv(LONGEST)
             if not chunk:
                 break
             request += chunk
