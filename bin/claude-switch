@@ -1808,7 +1808,7 @@ auto_status() {
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
     fi
-    "$USAGE_HELPER" read --timeout 5 $(window_flag) "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
     active=$(active_file || true)
     if best=$("$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
         --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json 2>/dev/null); then
@@ -1850,7 +1850,7 @@ route() {
     ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
-    "$USAGE_HELPER" read --max-age 240 --timeout 10 $(window_flag) "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --max-age 240 --timeout 10 "$STORE"/*.json 2>/dev/null || true
     # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
     [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
     hold=$(held_file || true)
@@ -2040,7 +2040,7 @@ read_left() {
     local file text
     LEFT_OF=()
     [ -x "$USAGE_HELPER" ] || return 0
-    "$USAGE_HELPER" read --timeout 5 $(window_flag) "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
     while IFS=$'\t' read -r file text; do
         LEFT_OF[$file]=$text
     done < <("$USAGE_HELPER" left $(window_flag) "$STORE"/*.json 2>/dev/null || true)

@@ -175,7 +175,11 @@ yes "$(printf '%0600d' 0)" | head -n 2200 > "$STORE/.auto.log"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: on the best already, nothing to say" '[ ! -s "$T/out" ] && marked gw'
 check "watch: a log past 1 MB keeps its last lines" '[ "$(grep -c "^0" "$STORE/.auto.log")" = 2000 ]'
-check "watch: a full week isn't read again before it resets" '! tail -n +$((before + 1)) "$T/requests" | grep -q U-token'
+stale "$U"
+before=$(requests)
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: a full week is read again, as a limit reset can give it back" \
+    'tail -n +$((before + 1)) "$T/requests" | grep -q U-token && [ ! -s "$T/out" ] && marked gw'
 jq --argjson at $(($(now) - 250000)) '.at = $at' "$STORE/.usage/key_gw.json" > "$T/r" && mv "$T/r" "$STORE/.usage/key_gw.json"
 before=$(requests)
 "$SCRIPT" watch > "$T/out" 2>&1
@@ -378,6 +382,14 @@ check "a session of Desktop: Desktop left alone" '[ "$(calls)" = "switch acct-a|
 check "a session of Desktop: not woken" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && grep -q "it is not woken" "$STORE/.auto.log"'
 check "a session of Desktop: the notification says how to bring Desktop along" \
     'grep -q "Claude Desktop stays on its account: close it and run claude-switch a@example.com to bring it along." "$T/notify"'
+
+# A limit reset gives the Ultra its week back before it resets: the next check reads it again, the refusal the session
+# met there ends, and the machine goes back to it.
+answer /api/oauth/usage U-token 200 "$(week 30 $(($(now) + 2 * DAY)))"
+stale "$U"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "a limit reset: back to the account a session met the limit of, before its week resets" \
+    'marked ultra && grep -q "^Switched to ultra: " "$T/out" && ! "$SCRIPT" list 2>/dev/null | grep -E "^. ultra " | grep -q refused'
 
 # Adding with automatic switching on: the new account ranks with the others at once, and between two accounts of the
 # same kind the one the machine is on stays until it runs out.
@@ -649,18 +661,18 @@ check "5-hour limit: a switch by hand doesn't hold, and says so" '[ ! -e "$STORE
 before=$(requests)
 jq '.at = (.at - 300000)' "$STORE/.usage/$M.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$M.json"
 "$SCRIPT" watch > "$T/out" 2>&1
-check "watch: stays off the account until its 5 hours reset, without reading it" \
-    'marked ultra2 && [ ! -s "$T/out" ] && ! tail -n +$((before + 1)) "$T/requests" | grep -q M5-token'
+check "watch: stays off the account while its 5 hours are used up, reading it again" \
+    'marked ultra2 && [ ! -s "$T/out" ] && tail -n +$((before + 1)) "$T/requests" | grep -q M5-token'
 # A hold left from before the 5 hours counted, on the Ultra, which has no 5-hour limit: it kept the machine there long
 # after the 5 hours of the Max before it came back, until the week of the Ultra would run out (07/12/2026).
 printf '%s.json\n' "$V" > "$STORE/.hold"
 "$SCRIPT" auto > "$T/out" 2>&1
 check "5-hour limit: auto says nothing of a hold" '! grep -q "chosen by hand" "$T/out"'
-answer /api/oauth/usage M5-token 200 "$(windowed 41 $(($(now) + 3 * DAY)) 0 $(($(now) + 5 * 3600000)))"
-jq --argjson past $(($(now) - 1000)) '.window.resets = $past | .at = $past - 1000' "$STORE/.usage/$M.json" > "$T/r" \
-    && mv "$T/r" "$STORE/.usage/$M.json"
+# A limit reset gives the 5 hours back before they reset.
+answer /api/oauth/usage M5-token 200 "$(windowed 41 $(($(now) + 3 * DAY)) 0 "$WINDOW_ENDS")"
+stale "$M"
 "$SCRIPT" watch > "$T/out" 2>&1
-check "watch: back to the first in your order once its 5 hours reset" \
+check "watch: back to the first in your order once a limit reset gives its 5 hours back" \
     'marked m@example.com && grep -q "^Switched to m@example.com: " "$T/out"'
 check "watch: a hold goes while the 5-hour limit counts" '[ ! -e "$STORE/.hold" ]'
 "$SCRIPT" auto 5-hour off > "$T/out" 2>&1

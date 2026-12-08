@@ -293,7 +293,8 @@ From then on, the machine stays on the best account that has room left:
 - When a session meets a limit, a hook claude-switch adds to `~/.claude/settings.json` moves the machine to
   the next account and wakes the session, which sends its request again on the new account.
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better
-  one once its limit resets.
+  one once its limit resets, or once a limit reset, `Reset for free` in the Usage settings of Claude, gives
+  it room before then.
 - A switch you type stays while its account has room, or until you let go of it in the list. While the
   5-hour limit counts it doesn't stay: the next check goes back to the first account with room, so to a
   plan as soon as its 5 hours are back.

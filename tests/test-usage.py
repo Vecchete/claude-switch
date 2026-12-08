@@ -828,14 +828,14 @@ def main():
         check("left: a full week", out.strip().endswith(f"none until {when}"))
         rc, out, _ = m.run("why", ultra)
         check("why: a full week", rc == 0 and out.strip() == f"reached its weekly limit, until {when}")
-        # An hour old, and no failed read since: only being full keeps it from being read.
+        # An hour old: a full account is read again, since a limit reset can give its room back before its reset.
         path = m.store / ".usage" / f"{pathlib.Path(ultra).stem}.json"
         old = json.loads(path.read_text())
         old.pop("errorAt", None)
         path.write_text(json.dumps({**old, "at": now_ms() - HOUR}))
         Server.requests.clear()
         m.run("read", ultra)
-        check("a full account is not read again before its reset", not Server.requests)
+        check("read: a full account is read again", [r["token"] for r in Server.requests] == ["U-token"])
         Server.answers[("/key/info", "G-token")] = (200, {"info": {"spend": 25.5, "max_budget": 25.0,
                                                                   "budget_reset_at": iso(now + 10 * DAY)}})
         m.run("read", "--max-age", "0", gw)
@@ -867,6 +867,26 @@ def main():
         check("left: a refusal", out.strip().endswith(f"refused until {hour}"))
         rc, out, _ = m.run("best", *routable)
         check("best: past the refused one", out.strip() == maxed)
+        # A limit reset gives the 5 hours back before they reset: once a reading taken since shows every limit that
+        # stopped the account with room, the refusal ends.
+        check("refuse: names the limits that stopped the account", refusal.get("limits") == ["window"])
+        taken_path = m.store / ".usage" / f"{pathlib.Path(pro).stem}.json"
+        taken = json.loads(taken_path.read_text())
+        taken_path.write_text(json.dumps({**taken, "at": refusal["at"] - 1000, "window": {"used": 0, "resets": now + HOUR}}))
+        rc, out, _ = m.run("left", pro)
+        check("refuse: a reading from before it doesn't end it", out.strip().endswith(f"refused until {hour}"))
+        (m.store / ".usage" / f"{pathlib.Path(pro).stem}.refused.json").write_text(
+            json.dumps({**refusal, "limits": ["weekly", "window"]}))
+        Server.answers[("/api/oauth/usage", "P-token")] = (200, usage(week=(100, now + DAY), window=(0, now + HOUR)))
+        m.run("read", "--max-age", "0", pro)
+        rc, out, _ = m.run("left", pro)
+        check("refuse: one limit back, another still used up, it holds", out.strip().endswith(f"refused until {hour}"))
+        Server.answers[("/api/oauth/usage", "P-token")] = (200, usage(week=(3, now + DAY), window=(0, now + HOUR)))
+        m.run("read", "--max-age", "0", pro)
+        rc, out, _ = m.run("best", *routable)
+        check("refuse: a limit reset gives them all back, it ends before its time", out.strip() == pro)
+        Server.answers[("/api/oauth/usage", "P-token")] = (200, usage(week=(40, now + DAY), window=(100, now + HOUR)))
+        m.run("refuse", pro, "rate_limit", "")
         Server.answers[("/api/oauth/usage", "M-token")] = (200, usage(
             week=(60, now + 3 * DAY), window=(10, now + HOUR), scoped=[("Fable", 100, now + 3 * DAY)]))
         rc, out, _ = m.run("refuse", maxed, "rate_limit", "")
@@ -969,16 +989,14 @@ def main():
         check("first --five-hour: when the 5 hours reset", rc == 0 and out.strip() == f"max, {hours}")
         rc, out, _ = m.run("first", maxed, pro)
         check("first: without --five-hour, nothing to wait for", rc == 1)
-        # An hour old, and no failed read since: only the window used up keeps it from being read, when it counts.
+        # An hour old: a window used up is read again too, since a limit reset can give it back before it resets.
         path = m.store / ".usage" / f"{pathlib.Path(maxed).stem}.json"
         old = json.loads(path.read_text())
         old.pop("errorAt", None)
         path.write_text(json.dumps({**old, "at": now_ms() - HOUR}))
         Server.requests.clear()
-        m.run("read", "--five-hour", maxed)
-        check("read --five-hour: a window used up isn't read again before it resets", not Server.requests)
         m.run("read", maxed)
-        check("read: without --five-hour, read again", [r["token"] for r in Server.requests] == ["M-token"])
+        check("read: a window used up is read again", [r["token"] for r in Server.requests] == ["M-token"])
         old = json.loads(path.read_text())
         path.write_text(json.dumps({**old, "window": {"used": 100, "resets": now_ms() - 1000}}))
         rc, out, _ = m.run("best", "--five-hour", maxed, pro)

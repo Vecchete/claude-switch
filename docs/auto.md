@@ -80,6 +80,16 @@ account has no 5-hour limit, once verified. `claude-switch auto 5-hour off` coun
 No API gives out the credit an Anthropic API key has left, so such a key counts as having room until a request
 answers that its credit is too low.
 
+### A limit reset
+
+Claude gives eligible plans a limit reset now and then: `Reset for free` in Settings > Usage on claude.ai, in
+Claude Desktop or in the mobile apps, or `/limit-reset` in Claude Code where Anthropic turned it on. It refills
+the 5 hours, the week or both right away, and the week keeps its reset day. claude-switch never uses one, that's
+your call, but it counts on it: each check reads every account again, a full one too, so the next one, within 5
+minutes, sees the room a reset gave back. The account has room again from then on, and the machine goes back to it
+when it comes first. A session that met one of its limits doesn't keep it out either: that wait ends as soon as a
+reading shows every limit that stopped the session with room again.
+
 ### A switch you make yourself
 
 A switch you type, `claude-switch NAME` or Enter on an account in the list, stays while automatic switching is on
@@ -135,7 +145,8 @@ Two failures don't come from the active account, so the hook refuses nothing of 
   refused as before.
 
 A refused account waits until the limit that stopped the session resets. That's the reset time of the limit its
-usage shows at 100%, the latest when several are, a model's weekly limit included. When nothing says when:
+usage shows at 100%, the latest when several are, a model's weekly limit included, or sooner when a
+[limit reset](#a-limit-reset) gives them back. When nothing says when:
 
 | What stopped the session | How long the account waits |
 |---|---|
@@ -193,9 +204,9 @@ comes along.
 
 A login goes to Anthropic only, never to `ANTHROPIC_BASE_URL`, and a key only to its own gateway. Anthropic
 doesn't document the usage endpoint and refuses frequent calls, so it's read at most every 4 minutes per account
-while the watch runs, and not at all for an account that is full until its limit resets. `list` and the prompt
-read it again when the last reading is older than 5 minutes. An access token that ran out is left to the
-background refresh. A reading that fails keeps what was known.
+while the watch runs, a full account too, since a limit reset can give it room before its reset time. `list` and
+the prompt read it again when the last reading is older than 5 minutes. An access token that ran out is left to
+the background refresh. A reading that fails keeps what was known.
 
 ## What list shows
 

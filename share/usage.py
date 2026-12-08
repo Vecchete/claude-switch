@@ -20,8 +20,9 @@ has room, so one runs out before the next one starts. Among the others, what exp
 that resets soonest, a gateway budget that resets before one that doesn't, credit nobody can read last.
 
     usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not
-    usage.py read [--max-age S] [--timeout S] [--five-hour] FILE...
-                                          read again the accounts whose reading is older than S seconds (300)
+    usage.py read [--max-age S] [--timeout S] FILE...
+                                          read again the accounts whose reading is older than S seconds (300), a
+                                          full one too: a limit reset can give it room before its reset time
     usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
     usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
                                           the accounts in the order the best one is taken from, one a line
@@ -428,20 +429,42 @@ def command_read(arguments):
         newest = max(previous.get("at") or 0, previous.get("errorAt") or 0)
         if now - newest < arguments.max_age * 1000 and not reset_since(previous, now):
             continue
-        # A full account has nothing new to say before its limit resets, nor one whose 5 hours are used up when they
-        # count.
-        if full_until(previous, now, arguments.five_hour) and previous.get("at") and not previous.get("error"):
-            continue
         jobs.append((file, account, previous))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda job: read_one(*job, arguments.timeout), jobs))
     return 0
 
 
+def limit_of(reading, name):
+    """The limit of READING that NAME names: weekly, window, or model:NAME for the weekly limit of a model."""
+    if name in ("weekly", "window"):
+        return reading.get(name)
+    if isinstance(name, str) and name.startswith("model:"):
+        return next((entry for entry in reading.get("scoped") or [] if entry.get("name") == name[6:]), None)
+    return None
+
+
+def room_again(refusal, reading):
+    """True when every limit that stopped the account, as REFUSAL names them, has room in READING, taken after the
+    refusal: a limit reset gave them back before their reset time."""
+    names = refusal.get("limits")
+    if not isinstance(names, list) or not names or not reading:
+        return False
+    if (reading.get("at") or 0) <= (refusal.get("at") or 0):
+        return False
+    for name in names:
+        entry = limit_of(reading, name)
+        if not entry or entry.get("used") is None or entry["used"] >= 100:
+            return False
+    return True
+
+
 def refused_until(file, now):
+    """The refusal a session met on FILE while it holds: until the time it names, or until a reading shows the limits
+    that stopped the account with room again."""
     refusal = load(refusal_path(file))
     if refusal and isinstance(refusal.get("until"), (int, float)) and refusal["until"] > now:
-        return refusal
+        return None if room_again(refusal, load(reading_path(file))) else refusal
     return None
 
 
@@ -624,18 +647,26 @@ def command_why(arguments):
     return 0
 
 
-def binding_limit(reading, now):
-    """The limit that stops the account now, as (phrase, until), the one that ends last when several do."""
+def used_up(reading, now):
+    """The limits READING shows used up now, as (until, phrase, name), name as limit_of takes it."""
     found = []
-    for name, entry in (("weekly", reading.get("weekly")), ("5-hour", reading.get("window"))):
+    for key, name in (("weekly", "weekly"), ("window", "5-hour")):
+        entry = reading.get(key)
         if entry and entry.get("used") is not None and entry["used"] >= 100 and (entry.get("resets") or 0) > now:
-            found.append((entry["resets"], f"reached its {name} limit"))
+            found.append((entry["resets"], f"reached its {name} limit", key))
     for entry in reading.get("scoped") or []:
         if entry.get("used") is not None and entry["used"] >= 100 and (entry.get("resets") or 0) > now:
-            found.append((entry["resets"], f"reached its {entry.get('name') or 'model'} limit"))
+            found.append((entry["resets"], f"reached its {entry.get('name') or 'model'} limit",
+                          f"model:{entry.get('name')}"))
+    return found
+
+
+def binding_limit(reading, now):
+    """The limit that stops the account now, as (phrase, until), the one that ends last when several do."""
+    found = used_up(reading, now)
     if not found:
         return None
-    until, text = max(found)
+    until, text, _ = max(found)
     return text, until
 
 
@@ -647,13 +678,17 @@ def command_refuse(arguments):
         return 2
     now = now_ms()
     text, until = "hit a usage limit", now + HOLDS["limit"]
+    # The limits that stopped the account, which a limit reset can give back before they reset.
+    limits = []
     if reason == "rate_limit" and is_key(account):
         text, until = "hit a rate limit", now + HOLDS["rate"]
     elif reason == "rate_limit":
         read_one(file, account, latest(file, account), arguments.timeout)
-        binding = binding_limit(load(reading_path(file)) or {}, now)
+        reading = load(reading_path(file)) or {}
+        binding = binding_limit(reading, now)
         if binding:
             text, until = binding
+            limits = [name for _, _, name in used_up(reading, now)]
     elif reason == "billing_error":
         text, until = "ran out of credit", now + HOLDS["credit"]
     elif reason == "budget":
@@ -668,7 +703,10 @@ def command_refuse(arguments):
     else:
         print(f"{reason} is not a reason this knows.", file=sys.stderr)
         return 2
-    write_private(refusal_path(file), {"until": until, "reason": reason, "phrase": text, "at": now})
+    refusal = {"until": until, "reason": reason, "phrase": text, "at": now}
+    if limits:
+        refusal["limits"] = limits
+    write_private(refusal_path(file), refusal)
     print(phrase(text, until))
     return 0
 
@@ -1184,7 +1222,6 @@ def main(argv):
     read = commands.add_parser("read")
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
-    read.add_argument("--five-hour", action="store_true")
     read.add_argument("files", nargs="*")
     for name in ("left", "first"):
         command = commands.add_parser(name)
