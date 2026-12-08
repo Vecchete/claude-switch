@@ -48,8 +48,10 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           Elsewhere rename a session that was given a name on claude.ai once Remote
                                           Control is back, with the login of the account the machine is on.
                                           Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
-                                          shows its last reply again. Prints back, lost or told, a tab and the name of
-                                          each session, exit 1 when another restore runs
+                                          shows its last reply again. In tmux, answer Claude Code's question about
+                                          the account, when it names two accounts kept here, as the user would:
+                                          Continue, and don't ask again, then Continue. Prints back, lost or told, a
+                                          tab and the name of each session, exit 1 when another restore runs
     usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, one name a line, exit 1 when there are none
 """
@@ -107,6 +109,17 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
 DIALOG = "Remote Control isn't connected."
+# Claude Code's question when a session goes on with another account than the one it started on, 2.1.337 and later:
+# its title, the lines that name both accounts, its rows, among them the one that goes on and keeps the answer, and
+# the title and rows of the confirmation that row opens. It turns Remote Control off, opens on Exit Claude Code, and
+# Esc exits.
+QUESTION = "This session belongs to another "
+STARTED, LOGGED = "Started as ", "Logged in as "
+QUESTION_ROWS = ("Exit Claude Code", "Change login")
+KEEP_ANSWER = "Continue, and don't ask again for "
+CONFIRMATION = "Continue this session as "
+GO_ON, GO_BACK = "Continue", "Go Back"
+EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w")
 # What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
 # opens too early for one. Anything else, a permission prompt or a question, waits on you.
 OPEN_DIALOG = "dialog open"
@@ -812,6 +825,78 @@ def remote_dialog(pane, pid):
     return screen is not None and any(line.strip().endswith(DIALOG) for line in screen.splitlines())
 
 
+def question_of(pane, pid):
+    """Claude Code's question about the account as PANE shows it while it runs the Claude Code of PID, out of copy mode,
+    read below its title alone: whether it's the confirmation, its rows, the one chosen, None when none is, and the
+    texts that name its accounts. None when neither the question nor its confirmation shows."""
+    screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    if screen is None:
+        return None
+    lines = [line.replace(chr(0xA0), " ").strip() for line in screen.splitlines()]
+    titles = [index for index, line in enumerate(lines) if line.startswith((QUESTION, CONFIRMATION))]
+    if not titles:
+        return None
+    title = lines[titles[-1]]
+    confirming = title.startswith(CONFIRMATION)
+    rows, chosen, accounts = [], None, [title[len(CONFIRMATION):]] if confirming else []
+    for line in lines[titles[-1] + 1:]:
+        marked = line.startswith(f"{PROMPTS[0]} ")
+        text = line[2:] if marked else line
+        if not confirming and text.startswith((STARTED, LOGGED)):
+            accounts.append(text.partition(" as ")[2].strip())
+            continue
+        if confirming:
+            row = text in (GO_ON, GO_BACK)
+        else:
+            row = text in QUESTION_ROWS or text.startswith(KEEP_ANSWER) \
+                or (text.startswith("Copy to ") and text.endswith(" and continue"))
+        if row:
+            rows.append(text)
+            chosen = text if marked else chosen
+    return {"confirming": confirming, "rows": rows, "chosen": chosen, "accounts": accounts}
+
+
+def kept_emails():
+    """The emails of the claude.ai accounts kept here."""
+    emails = set()
+    for path in STORE.glob("*.json"):
+        email = ((load(path) or {}).get("oauthAccount") or {}).get("emailAddress")
+        if isinstance(email, str) and EMAIL.fullmatch(email):
+            emails.add(email)
+    return emails
+
+
+def answer_question(entry, session, now):
+    """Answers Claude Code's question about the account in the tmux pane of ENTRY as the user would, when it names only
+    accounts kept here: Continue, and don't ask again, then Continue. One key a step, chosen on what the pane shows:
+    Ctrl+N towards that row, as its list wraps around, Enter on it, Ctrl+P from Go Back to Continue, Enter on that.
+    Never Escape, which exits Claude Code. The question took Remote Control from a session that had it, which comes
+    back once it's answered, and a question it doesn't answer waits on you. Returns True while the question shows."""
+    pane = entry.get("pane")
+    if not pane or session.get("status") != "waiting" or session.get("waitingFor") != OPEN_DIALOG:
+        return False
+    shown = question_of(pane, entry.get("pid"))
+    if shown is None:
+        return False
+    if not entry.get("question"):
+        entry["question"] = now
+        if entry.get("remote", True):
+            entry.update(back=None, off=True, dropped=now, typed=None, tries=0)
+    entry["asked"] = now
+    kept = kept_emails()
+    named = [set(EMAIL.findall(text)) for text in shown["accounts"]]
+    if len(named) != (1 if shown["confirming"] else 2) or not all(emails and emails <= kept for emails in named):
+        return True
+    if shown["confirming"]:
+        key = {GO_ON: "Enter", GO_BACK: "C-p"}.get(shown["chosen"])
+    else:
+        keep = next((row for row in shown["rows"] if row.startswith(KEEP_ANSWER)), None)
+        key = None if keep is None or shown["chosen"] is None else "Enter" if shown["chosen"] == keep else "C-n"
+    if key:
+        tmux("send-keys", "-t", pane, key)
+    return True
+
+
 def pane_of(session):
     """The tmux pane a session runs in, %N, from the session:@window.%pane Claude Code records, None outside tmux."""
     return str(session.get("tmux") or "").rpartition(".")[2] or None
@@ -1100,6 +1185,8 @@ def remote_step(entry, now):
     session = live_session(SESSIONS / f"{entry.get('pid')}.json")
     if session is None or session.get("procStart") != entry.get("start"):
         return "gone"
+    if answer_question(entry, session, now):
+        return None
     if entry.get("remote", True) and entry.get("back") is None:
         outcome = remote_control_step(entry, session, now)
         if outcome != "back":

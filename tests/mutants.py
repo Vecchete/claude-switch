@@ -58,6 +58,13 @@ MUTANTS = [
     ("dialog-without-keys", "switch", "switch", '        is_key "$file" || continue\n        target=$(settings_target)\n',
      "        target=$(settings_target)\n"),
     ("first-match-wins", "switch", "switch", '    [ "${#found[@]}" -eq 1 ] || return 2\n', ""),
+    # Claude Code's question about the account, answered in tmux only between accounts kept here, never blind.
+    ("question-any-account", "usage", "usage",
+     ' or not all(emails and emails <= kept for emails in named):', ':'),
+    ("question-remote-stays-off", "usage", "usage",
+     '            entry.update(back=None, off=True, dropped=now, typed=None, tries=0)\n', '            pass\n'),
+    ("question-blind-enter", "usage", "usage",
+     '"Enter" if shown["chosen"] == keep else "C-n"', '"Enter"'),
     # The plan as claude.ai names it.
     ("ultra-not-named", "switch", "switch",
      '| if $plan == "max" and $tier == "default_claude_max_20x" then "ultra" else $plan end),',

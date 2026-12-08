@@ -108,6 +108,15 @@ through the endpoint Claude Code renames a session with (`PATCH /v1/sessions/ID`
 account the machine moved to, which goes to the Anthropic API alone. That endpoint isn't documented: when
 it changes, the session keeps the name Claude Code gave it. A session you didn't name gets that one too.
 
+A session can still show Claude Code's question `This session belongs to another account`: one left open by
+a switch an older claude-switch made, or one a `/login` of yours brought. It holds the next message, turns
+Remote Control off, and waits with `Exit Claude Code` chosen, where Esc exits too. In tmux, when the question
+names two accounts kept here, claude-switch answers it as you would, `Continue, and don't ask again for ...`,
+then `Continue`. It reads the pane before each key and presses one at a time: `Ctrl+N` down to that row, as
+the list wraps around to `Exit Claude Code`, Enter on it, `Ctrl+P` from `Go Back` to `Continue`, Enter there.
+Never Esc. Then the held message goes, and Remote Control comes back as above. A question about an account
+not kept here, or about a key, waits on you, and so does one outside tmux, where nothing shows the screen.
+
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
 It then types `/remote-control` in tmux at the empty prompt of a session that waits there only, and
 nothing reaches the sessions outside tmux. The same goes for `Ctrl+R` and `Ctrl+X Ctrl+R`, and without

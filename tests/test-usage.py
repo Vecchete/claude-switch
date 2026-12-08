@@ -224,7 +224,7 @@ def remote_checks(m, sessions):
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
              "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved",
              "grinding", "asking", "titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed",
-             "pondering", "lingering")
+             "pondering", "lingering", "questioned", "left open", "foreign", "keyed")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
@@ -659,6 +659,70 @@ def remote_checks(m, sessions):
               and statuses_in("%27", statuses) == ["busy", "busy"])
         check("remote restore: a dialog of the session's own holds the wait no longer than the wait",
               outcomes.get("lingering") == "lost" and "%28" not in keys)
+
+        # Claude Code 2.1.339 asks in a session that goes on with another account whether it may, opens on Exit Claude
+        # Code, exits on Esc, and turns Remote Control off meanwhile: at /after-switch, or open already from a switch
+        # made before. In tmux, when the question names accounts kept here, restore answers as the user would,
+        # Continue, and don't ask again, then Continue, one key a step on what the pane shows, and brings Remote
+        # Control back. A question about an account it doesn't keep waits on you.
+        for name in ("pondering", "lingering"):
+            records[name].unlink(missing_ok=True)
+        service.requests.clear()
+        (fake / "log").unlink(missing_ok=True)
+        started, logged = "m@example.com", "u@example.com"
+        rows = ["Exit Claude Code", "Change login", f"Copy to {logged} and continue",
+                f"Continue, and don't ask again for {started} → {logged}"]
+        session("questioned", "%29")
+        panes["%29"]["question"] = {"started": started, "logged": logged, "rows": rows}
+        session("left open", "%30", bridge=None, status="waiting")
+        update("left open", waitingFor="dialog open")
+        panes["%30"]["question"] = {"open": True, "started": started, "logged": logged, "rows": rows, "chosen": 1}
+        (fake / "panes.json").write_text(json.dumps(panes))
+        # Both keys bound again, and /after-switch written by the save.
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": bound}]}))
+        run("save")
+        update("questioned", bridgeSessionId=None)
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        out, _ = later.communicate(timeout=90)
+        outcomes = dict(reversed(line.split("\t")) for line in out.splitlines())
+        keys, _, _ = sent()
+        shown = json.loads((fake / "panes.json").read_text())
+        answer = [["C-p"], ["Enter"]]
+        check("remote restore: the question /after-switch met answered, Continue and don't ask again, then Remote "
+              "Control back", outcomes.get("questioned") == "back"
+              and keys.get("%29") == pressed + told + [["C-n"]] * 3 + [["Enter"]] + answer + pressed
+              and json.loads(records["questioned"].read_text()).get("bridgeSessionId") == "session_new")
+        check("remote restore: a question left open before answered from the row it was on",
+              keys.get("%30") == [["C-n"]] * 2 + [["Enter"]] + answer)
+        check("remote restore: each question answered once, nothing exited, picked or sent astray",
+              all(shown[pane].get("answered") == 1 and not {"exited", "picked", "astray"} & set(shown[pane])
+                  for pane in ("%29", "%30")))
+
+        records["questioned"].unlink(missing_ok=True)
+        records["left open"].unlink(missing_ok=True)
+        (fake / "log").unlink(missing_ok=True)
+        session("foreign", "%31", bridge=None, status="waiting")
+        update("foreign", waitingFor="dialog open")
+        panes["%31"]["question"] = {"open": True, "started": "x@elsewhere.example", "logged": logged,
+                                    "rows": rows[:3] + [f"Continue, and don't ask again for x@elsewhere.example "
+                                                        f"→ {logged}"]}
+        session("keyed", "%32", bridge=None, status="waiting")
+        update("keyed", waitingFor="dialog open")
+        panes["%32"]["question"] = {"open": True, "started": "a Console API key", "logged": logged,
+                                    "rows": ["Exit Claude Code", f"Copy to {logged} and continue"]}
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        time.sleep(6)
+        waits = later.poll() is None
+        later.kill()
+        later.communicate(timeout=30)
+        keys, _, _ = sent()
+        check("remote restore: no key in a question about an account not kept here, nor about a key, which wait on you",
+              waits and "%31" not in keys and "%32" not in keys)
+        (m.store / ".remote.json").unlink(missing_ok=True)
     finally:
         for process in processes.values():
             process.kill()
