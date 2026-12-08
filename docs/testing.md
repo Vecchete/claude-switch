@@ -164,6 +164,14 @@ real services and apps:
   `GET` of the same session then gave `myhost-project` for both. At the next switch, a session in tmux got
   `/remote-control myhost-project` typed and came back under that name, and one outside tmux got the key
   from the claude-switch-remote service, then the rename, and kept its name past its next message.
+- Claude Code 2.1.339: after a switch to another claude.ai account, a session that started on the account the
+  machine left stopped its next message, `/after-switch` or a background update, with `This session belongs to
+  another account` (`Exit Claude Code` chosen, Esc exits), turned its Remote Control off, and waited, `status`
+  at `waiting` and `waitingFor` at `dialog open` in its record. Its list wraps on `Ctrl+N` from the last row to
+  `Exit`. With `approvedAccountMoves` for both moves between the two accounts written in `~/.claude.json`, at
+  the next switch the seven sessions all got Remote Control back and none asked, among them one that started on
+  the account the machine moved away from, busy with a turn whose requests kept going out. Claude Code checks
+  the owner before each request, so without the approval that turn would have stopped.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+r` bound to `command:<name>` runs a skill of
   `~/.claude/skills` with `disable-model-invocation: true`, written after the session started, as a prompt
   typed at the prompt, and leaves the text at the prompt as it was. The record of the session in

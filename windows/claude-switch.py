@@ -1192,6 +1192,22 @@ def lock_live():
     take_lock(pathlib.Path(f"{CONFIG}.lock"))
 
 
+def account_moves():
+    """Every move between the claude.ai accounts of the store, as approvedAccountMoves of ~/.claude.json keeps the
+    answer "Continue, and don't ask again": login:ACCOUNT:ORGANIZATION>login:ACCOUNT:ORGANIZATION. Claude Code
+    2.1.337 and later stop the next message of a session that started on another account than the one the machine is
+    on, turn its Remote Control off and ask whether to exit, change the login, copy the session or continue, with exit
+    chosen. A switch between these accounts is the move the user asked for, so it is approved before the account
+    changes, and no session waits on the question. A key has no such answer: Claude Code asks about it each time."""
+    logins = set()
+    for path in accounts():
+        oauth = dig(load_or_none(path), "oauthAccount")
+        uuid = dig(oauth, "accountUuid")
+        if isinstance(uuid, str) and uuid:
+            logins.add(f"login:{uuid}:{alt(oauth.get('organizationUuid'), '')}")
+    return {f"{source}>{target}": True for source in sorted(logins) for target in sorted(logins) if source != target}
+
+
 def apply_account(file):
     """Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside first and
     renamed after, since running sessions read them at any moment: a failure on the way leaves the previous account
@@ -1206,6 +1222,10 @@ def apply_account(file):
     for key in CACHES:
         config.pop(key, None)
     config["oauthAccount"] = dig(account, "oauthAccount")
+    moves = account_moves()
+    if moves:
+        approved = config.get("approvedAccountMoves")
+        config["approvedAccountMoves"] = {**(approved if isinstance(approved, dict) else {}), **moves}
     WRITING[:] = [pathlib.Path(f"{CREDENTIALS}.switch"), pathlib.Path(f"{CONFIG}.switch")]
     write_private(f"{CREDENTIALS}.switch", dumps(credentials))
     write_private(f"{CONFIG}.switch", dumps(config))

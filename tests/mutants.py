@@ -30,7 +30,8 @@ TARGETS = {
 MUTANTS = [
     # The switch itself.
     ("apply-not-atomic", "switch", "switch",
-     '    jq --slurpfile account "$1" "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount" "$CONFIG" > "$CONFIG.switch"\n'
+     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
+     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"\n'
      "    # A stop between the renames would leave the login of one account under the name of the other, so\n"
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
@@ -39,7 +40,15 @@ MUTANTS = [
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
      '    mv "$CREDENTIALS.switch" "$CREDENTIALS"\n'
-     '    jq --slurpfile account "$1" "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount" "$CONFIG" > "$CONFIG.switch"\n'),
+     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
+     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"\n'),
+    # Claude Code 2.1.337 asks in each session that started on another account whether it goes on, Exit chosen, and
+    # turns its Remote Control off meanwhile, unless the move is approved in ~/.claude.json.
+    ("moves-not-approved", "switch", "switch",
+     '"$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES"',
+     '"$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount"'),
+    ("moves-one-way", "switch", "switch", "select($from != $to)", "select($from < $to)"),
+    ("moves-replace-own", "switch", "switch", "(((.approvedAccountMoves | objects) // {}) + $moves)", "$moves"),
     ("first-match-wins", "switch", "switch", '    [ "${#found[@]}" -eq 1 ] || return 2\n', ""),
     # The plan as claude.ai names it.
     ("ultra-not-named", "switch", "switch",

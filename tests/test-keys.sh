@@ -158,6 +158,9 @@ check "key to another login: switched" '[ "$(live_access)" = B-access ]'
 check "key to another login: the key is emptied" 'emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL'
 check "key to another login: marked" 'marked b@example.com'
 check "key to another login: claude takes the login" '[ "$(auth_method)" = claude.ai ]'
+check "key to another login: the moves between the logins are approved, none of a key" \
+    '[ "$(jq -c ".approvedAccountMoves | keys" "$HOME/.claude.json")" \
+        = "[\"login:acct-a:org-of-a-0000>login:acct-b:org-of-b-0000\",\"login:acct-b:org-of-b-0000>login:acct-a:org-of-a-0000\"]" ]'
 
 # A token no account keeps, as another tool writes one there: it's kept first, under the host of its gateway, so a
 # switch neither loses it nor stops, nor automatic switching after it.

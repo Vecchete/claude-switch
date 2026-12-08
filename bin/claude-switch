@@ -857,6 +857,25 @@ lock_live() {
     take_lock "$CONFIG.lock"
 }
 
+# Every move between the claude.ai accounts of the store, as approvedAccountMoves of ~/.claude.json keeps the
+# answer "Continue, and don't ask again": login:ACCOUNT:ORGANIZATION>login:ACCOUNT:ORGANIZATION. Claude Code 2.1.337
+# and later stop the next message of a session that started on another account than the one the machine is on,
+# turn its Remote Control off and ask whether to exit, change the login, copy the session or continue, with exit
+# chosen. A switch between these accounts is the move the user asked for, so it is approved before the account
+# changes, and no session waits on the question. A key has no such answer: Claude Code asks about it each time.
+account_moves() {
+    local files=("$STORE"/*.json)
+    [ "${#files[@]}" -gt 0 ] || { printf '{}\n'; return 0; }
+    jq -n '[inputs | .oauthAccount? | objects | select((.accountUuid | type) == "string" and .accountUuid != "")
+            | "login:\(.accountUuid):\(.organizationUuid // "")"] | unique
+        | [.[] as $from | .[] as $to | select($from != $to) | {key: "\($from)>\($to)", value: true}] | from_entries' \
+        "${files[@]}" 2>/dev/null || printf '{}\n'
+}
+
+# The moves of account_moves, added to those approved in ~/.claude.json already, the user's own included.
+APPROVE_MOVES='if $moves == {} then . else
+    .approvedAccountMoves = (((.approvedAccountMoves | objects) // {}) + $moves) end'
+
 # Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside
 # first and renamed after, since running sessions read them at any moment: a failure on the way leaves
 # the previous account whole, never half a switch.
@@ -866,7 +885,8 @@ apply_account() {
     [ -f "$CONFIG" ] || printf '{}\n' > "$CONFIG"
     WRITING=("$CREDENTIALS.switch" "$CONFIG.switch")
     jq --slurpfile account "$1" "$DROP_LOGIN + \$account[0].login" "$CREDENTIALS" > "$CREDENTIALS.switch"
-    jq --slurpfile account "$1" "$DROP_CACHES | .oauthAccount = \$account[0].oauthAccount" "$CONFIG" > "$CONFIG.switch"
+    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \
+        "$DROP_CACHES | .oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES" "$CONFIG" > "$CONFIG.switch"
     # A stop between the renames would leave the login of one account under the name of the other, so
     # it waits until both are done.
     trap 'stopped=1' TERM INT HUP

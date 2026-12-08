@@ -22,7 +22,8 @@ jq -n '{claudeAiOauth: {accessToken: "A-access", refreshToken: "A-refresh", expi
     mcpOAuth: {"gitlab|1": {accessToken: "mcp-token"}}}' > "$HOME/.claude/.credentials.json"
 jq -n '{oauthAccount: {emailAddress: "a@example.com", accountUuid: "acct-a", organizationUuid: "org-of-a-0000"},
     hasCompletedOnboarding: true, mcpServers: {x: {command: "y"}}, projects: {"/p": {t: 1}}, theme: "light", numStartups: 7,
-    modelAccessCache: ["old"], clientDataCacheSlots: {a: 1}}' > "$HOME/.claude.json"
+    modelAccessCache: ["old"], clientDataCacheSlots: {a: 1}, approvedAccountMoves: {"login:x:org-x>login:y:org-y": true}}' \
+    > "$HOME/.claude.json"
 chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json"
 
 fails=0 passes=0
@@ -69,6 +70,11 @@ check "mcp servers stay" '[ "$(live_conf .mcpServers.x.command)" = y ]'
 check "projects stay" '[ "$(live_conf ".projects[\"/p\"].t")" = 1 ]'
 check "settings stay" '[ "$(live_conf .theme)" = light ]'
 check "account caches cleared" '[ "$(live_conf .modelAccessCache)" = null ]'
+# Claude Code holds the next message of a session that started on another account, and asks whether it goes on,
+# unless the move is approved: every move between the accounts kept here is, and the user's own approvals stay.
+check "the moves between the accounts are approved, both ways, beside the user's own" \
+    '[ "$(jq -c ".approvedAccountMoves | with_entries(select(.value == true)) | keys" "$HOME/.claude.json")" \
+        = "[\"login:acct-a:org-of-a-0000>login:acct:org-of-b-0000\",\"login:acct:org-of-b-0000>login:acct-a:org-of-a-0000\",\"login:x:org-x>login:y:org-y\"]" ]'
 check "the rest of ~/.claude is untouched" '[ "$(tree_hash)" = "$BEFORE" ]'
 check "credentials stay private" '[ "$(stat -c %a "$HOME/.claude/.credentials.json")" = 600 ]'
 check "config stays private" '[ "$(stat -c %a "$HOME/.claude.json")" = 600 ]'

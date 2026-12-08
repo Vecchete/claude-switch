@@ -49,7 +49,13 @@ because it doesn't move it.
    account under the name of the other.
 6. It clears the caches Claude Code clears at its own logout, the model and usage caches of
    `~/.claude.json` for instance. Claude Code fetches them again.
-7. claude.ai in Chrome and Claude Desktop follow.
+7. In the same write, it approves every move between the claude.ai accounts of the store, both ways, in
+   `approvedAccountMoves` of `~/.claude.json`, where Claude Code keeps the answer `Continue, and don't ask
+   again`. Since 2.1.337, Claude Code stops the next message of a session that started on another account
+   than the one the machine is on, turns its Remote Control off and asks `This session belongs to another
+   account`, with `Exit Claude Code` chosen. A switch made here is the move you asked for, so no session asks:
+   each goes on, on the new account. The approvals you gave yourself stay.
+8. claude.ai in Chrome and Claude Desktop follow.
 
 A name or an email that matches several accounts is refused, for a switch, a sign-in and a rename. Name
 the accounts in the prompt (`r`) and use the names.

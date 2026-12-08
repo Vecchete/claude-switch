@@ -133,6 +133,17 @@ On a Claude Code older than 2.1.330, the mobile app can show a session as workin
 turned on mid-conversation, which is what `/remote-control` after a switch does. Exit such a session and
 resume it with `claude --resume` to run the installed version.
 
+### A session asks `This session belongs to another account` after a switch
+
+Claude Code 2.1.337 and later stop the next message of a session that started on another account than the
+one the machine is on, `/after-switch` or a background task's for instance, turn its Remote Control off,
+and ask whether to exit, change the login, copy the session or continue, with `Exit Claude Code` chosen and
+Esc exiting too. claude-switch approves every move between its claude.ai accounts with each switch, before
+the account changes, so its switches don't bring the question. You meet it after a switch made by an older
+claude-switch, or by `/login` in a session. Choose `Continue, and don't ask again for ...`, then
+`Continue`, and run `/remote-control` in the session. Claude Code offers `don't ask again` only between two
+claude.ai sign-ins, so a session that started on an API key can still ask.
+
 ### A session sends its last reply again after a switch
 
 That's `/after-switch`, which claude-switch runs in every running session once Remote Control is back, so
