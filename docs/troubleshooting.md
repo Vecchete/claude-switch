@@ -142,7 +142,8 @@ Esc exiting too. claude-switch approves every move between its claude.ai account
 the account changes, so its switches don't bring the question. You meet it after a switch made by an older
 claude-switch, or by `/login` in a session. Choose `Continue, and don't ask again for ...`, then
 `Continue`, and run `/remote-control` in the session. Claude Code offers `don't ask again` only between two
-claude.ai sign-ins, so a session that started on an API key can still ask.
+claude.ai sign-ins, so while a key is among the accounts, claude-switch turns the question off for the
+sessions that start after, see [gateway-keys.md](gateway-keys.md#the-question-about-the-account).
 
 ### A session sends its last reply again after a switch
 

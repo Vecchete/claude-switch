@@ -536,6 +536,28 @@ write_settings() {
     WRITING=()
 }
 
+# Claude Code 2.1.339 and later ask "This session belongs to another account" in a session that goes on after a
+# switch between a key and a claude.ai account too, and keep no "don't ask again" for a key, so account_moves
+# can't spare it. CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in the env of settings.json turns the question off in the
+# sessions that start after it. So while a key is among the accounts, a switch and a key kept set it to 1 there,
+# unless it's set already, in settings.json or in the environment claude-switch runs in, whatever its value: the
+# user's own stays. A settings.json this user can't write, or that isn't JSON, is left as it is.
+dialog_off() {
+    local file target
+    [ -z "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG+set}" ] || return 0
+    for file in "$STORE"/*.json; do
+        is_key "$file" || continue
+        target=$(settings_target)
+        [ -w "${target%/*}" ] || return 0
+        if [ -s "$target" ]; then
+            jq -e '.env // {} | objects | has("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG") | not' "$target" >/dev/null 2>&1 \
+                || return 0
+        fi
+        write_settings '.env = ((.env // {}) + {CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1"})'
+        return 0
+    done
+}
+
 # Claude Code takes an ANTHROPIC_API_KEY in an interactive session only once the key is approved: the
 # question it asks at the start of a session, and Use custom API key in /config, keep the last 20
 # characters of the key in customApiKeyResponses of ~/.claude.json. A session a switch brings a key to was
@@ -607,6 +629,7 @@ switch_to_key() {
     fi
     set_key_env "$file"
     note_switch
+    dialog_off
     warn_environment "$file"
     remind_overrides "$file"
     printf 'Switched to %s, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.\n' "$LABEL"
@@ -741,6 +764,7 @@ key_new() {
         *) key_usage ;;
     esac
     store_key "$file"
+    dialog_off
     after_adding "$file" "$switch" "Kept the gateway key $name."
 }
 
@@ -1036,6 +1060,7 @@ switch_to() {
         if [ -n "$key" ]; then
             set_key_env
             note_switch
+            dialog_off
             warn_environment "$file"
             remind_overrides "$file"
             printf 'Switched to %s.\n' "$LABEL"
@@ -1061,6 +1086,7 @@ switch_to() {
     [ "$(live_file || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
     [ -z "$key" ] || set_key_env
     note_switch
+    dialog_off
     warn_environment "$file"
     remind_overrides "$file"
     check_login_keys

@@ -131,6 +131,17 @@ approval at their next request. A bearer token, `ANTHROPIC_AUTH_TOKEN`, needs no
 can't be read as JSON stops the switch before anything changes. `claude auth status` doesn't show the
 approval: it says `api_key` for a key approved, declined or never asked about.
 
+## The question about the account
+
+Claude Code 2.1.339 and later stop a session that goes on after a switch to another account than the one it
+started on, and ask `This session belongs to another account`. Between two claude.ai accounts claude-switch
+approves the move with each switch, see [switch.md](switch.md#a-switch-step-by-step), but Claude Code keeps
+no such answer for a move to or from a key. So while a key is among the accounts, claude-switch sets
+`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` to `1` in the `env` of `settings.json` when it keeps a key and at each
+switch, which turns the question off in the sessions that start after it. A value you set yourself stays, in
+`settings.json` or in the environment claude-switch runs in. A session already running may still ask once.
+The entry stays once the keys are gone: take it out by hand to have the question back.
+
 ## How the active key is found
 
 `list` and the prompt mark the key whose entries are those of `settings.json`. A key is known by its

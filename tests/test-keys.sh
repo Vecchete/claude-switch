@@ -8,7 +8,8 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 REAL_CLAUDE=$(readlink -f "$HOME/.local/bin/claude")
 export HOME=$T/home SHELL=/bin/bash
 unset CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN \
-    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE \
+    CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG
 mkdir -p "$HOME/.claude" "$T/bin"
 # claude is never run for a key: this one logs any call.
 printf '#!/bin/sh\necho "$*" >> %q\n' "$T/calls" > "$T/bin/claude"
@@ -161,6 +162,22 @@ check "key to another login: claude takes the login" '[ "$(auth_method)" = claud
 check "key to another login: the moves between the logins are approved, none of a key" \
     '[ "$(jq -c ".approvedAccountMoves | keys" "$HOME/.claude.json")" \
         = "[\"login:acct-a:org-of-a-0000>login:acct-b:org-of-b-0000\",\"login:acct-b:org-of-b-0000>login:acct-a:org-of-a-0000\"]" ]'
+
+# Claude Code keeps no "don't ask again" for a session that moves to or from a key, so while a key is among the
+# accounts its question is turned off for the sessions that start after, unless the user set it.
+fresh dialog
+check "a key kept: the account question is off for new sessions" '[ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = 1 ]'
+set_env '.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG = "0"'
+"$SCRIPT" b@example.com >/dev/null 2>&1
+check "the account question: a value of the user's stays" \
+    '[ "$(live_access)" = B-access ] && [ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = 0 ]'
+set_env 'del(.env.CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)'
+CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG= "$SCRIPT" gw2 >/dev/null 2>&1
+check "the account question: set where claude-switch runs, not put in settings.json" \
+    'marked gw2 && [ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = none ]'
+"$SCRIPT" b@example.com >/dev/null 2>&1
+check "the account question: else the next switch turns it off" \
+    'marked b@example.com && [ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = 1 ]'
 
 # A token no account keeps, as another tool writes one there: it's kept first, under the host of its gateway, so a
 # switch neither loses it nor stops, nor automatic switching after it.
@@ -320,7 +337,8 @@ check "and key remove forgets it" '[ ! -e "$HOME/.claude-accounts/key_gw1.exampl
 fresh empty
 : > "$SETTINGS"
 "$SCRIPT" b@example.com >/dev/null 2>&1
-check "empty settings: a login switch leaves it alone" '[ "$(live_access)" = B-access ] && [ ! -s "$SETTINGS" ]'
+check "empty settings: a login switch puts no gateway entry there" \
+    '[ "$(live_access)" = B-access ] && [ "$(jq -c ".env | keys" "$SETTINGS")" = "[\"CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG\"]" ]'
 "$SCRIPT" gw2 > "$T/out" 2>&1
 check "empty settings: a key switch fills it" '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G2-secret ]'
 check "empty settings: then marked" 'marked gw2'
@@ -364,7 +382,7 @@ fi
 # A gateway that takes its key in headers.
 fresh headers
 jq -n '{env: {ANTHROPIC_BASE_URL: "https://hdr.example", ANTHROPIC_CUSTOM_HEADERS: "x-portkey-api-key: H-secret",
-        ENABLE_TOOL_SEARCH: "true"}}' > "$SETTINGS"
+        ENABLE_TOOL_SEARCH: "true", CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1"}}' > "$SETTINGS"
 BEFORE=$(md5sum < "$SETTINGS")
 "$SCRIPT" b@example.com > "$T/out" 2>&1
 check "headers no account keeps: no refusal" '[ "$(live_access)" = B-access ]'

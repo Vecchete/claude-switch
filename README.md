@@ -272,7 +272,9 @@ claude-switch personal                        # back to a claude.ai account
 A switch to a key puts its entries in `settings.json`, and a switch to a claude.ai account empties them
 again. Running sessions follow both ways. A switch to an Anthropic API key also approves it for Claude Code,
 as **Use custom API key** in `/config` does, since an interactive session uses no key it hasn't approved.
-claude.ai in Chrome and Claude Desktop stay on their account. [docs/gateway-keys.md](docs/gateway-keys.md)
+While a key is among the accounts, claude-switch also sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in that
+`env`, unless you set it, since Claude Code keeps no `don't ask again` for a session that moves to or from a
+key. claude.ai in Chrome and Claude Desktop stay on their account. [docs/gateway-keys.md](docs/gateway-keys.md)
 explains the rest.
 
 ## Automatic switching

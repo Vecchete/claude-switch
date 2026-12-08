@@ -782,6 +782,28 @@ def write_settings(settings):
     WRITING.clear()
 
 
+def dialog_off():
+    """Claude Code 2.1.339 and later ask "This session belongs to another account" in a session that goes on after a
+    switch between a key and a claude.ai account too, and keep no "don't ask again" for a key, so account_moves can't
+    spare it. CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG in the env of settings.json turns the question off in the sessions
+    that start after it. So while a key is among the accounts, a switch and a key kept set it to 1 there, unless it's
+    set already, in settings.json or in the environment claude-switch runs in, whatever its value: the user's own
+    stays. A settings.json this user can't write, or that isn't JSON, is left as it is."""
+    if "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG" in os.environ or not any(is_key(path) for path in accounts()):
+        return
+    target = settings_target()
+    if not folder_writable(target.parent) or (WINDOWS and target.is_file() and not os.access(target, os.W_OK)):
+        return
+    settings = settings_data()
+    if settings is None:
+        return
+    env = alt(settings.get("env"), {})
+    if not isinstance(env, dict) or "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG" in env:
+        return
+    settings["env"] = {**env, "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}
+    write_settings(settings)
+
+
 def approve_api_key(file):
     """Claude Code takes an ANTHROPIC_API_KEY in an interactive session only once the key is approved: the question it
     asks at the start of a session, and Use custom API key in /config, keep the last 20 characters of the key in
@@ -866,6 +888,7 @@ def switch_to_key(file, account):
         return
     set_key_env(file)
     note_switch()
+    dialog_off()
     warn_environment(file)
     remind_overrides(file)
     print(f"Switched to {account.label}, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.")
@@ -1010,6 +1033,7 @@ def key_new(action, name, options):
     else:
         key_usage()
     store_key(file, data)
+    dialog_off()
     after_adding(file, switch, f"Kept the gateway key {name}.")
 
 
@@ -1481,6 +1505,7 @@ def switch_to(file):
         if key is not None:
             set_key_env()
             note_switch()
+            dialog_off()
             warn_environment(file)
             remind_overrides(file)
             print(f"Switched to {account.label}.")
@@ -1505,6 +1530,7 @@ def switch_to(file):
     if key is not None:
         set_key_env()
     note_switch()
+    dialog_off()
     warn_environment(file)
     remind_overrides(file)
     check_login_keys()

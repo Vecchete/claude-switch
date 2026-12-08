@@ -49,6 +49,14 @@ MUTANTS = [
      '"$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount"'),
     ("moves-one-way", "switch", "switch", "select($from != $to)", "select($from < $to)"),
     ("moves-replace-own", "switch", "switch", "(((.approvedAccountMoves | objects) // {}) + $moves)", "$moves"),
+    # A move to or from a key has no "don't ask again": the question is off while a key is among the accounts.
+    ("dialog-stays-on", "switch", "keys",
+     "        write_settings '.env = ((.env // {}) + {CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: \"1\"})'\n", "        :\n"),
+    ("dialog-over-own", "switch", "keys", 'has("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG") | not', "true"),
+    ("dialog-over-environment", "switch", "keys",
+     '    [ -z "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG+set}" ] || return 0\n', ""),
+    ("dialog-without-keys", "switch", "switch", '        is_key "$file" || continue\n        target=$(settings_target)\n',
+     "        target=$(settings_target)\n"),
     ("first-match-wins", "switch", "switch", '    [ "${#found[@]}" -eq 1 ] || return 2\n', ""),
     # The plan as claude.ai names it.
     ("ultra-not-named", "switch", "switch",
