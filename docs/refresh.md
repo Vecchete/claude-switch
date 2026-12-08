@@ -20,7 +20,7 @@ the ones that are not due yet.
 
 Where no systemd runs for the user, in a dev container for instance, `install.sh` installs everything else and
 says the timers don't run. Run `claude-switch refresh` by hand then, before an account that is not active is
-needed, or from a scheduler of your own.
+needed, or from a scheduler of your own. A long-lived token needs no refresh.
 
 ## How an account is refreshed
 

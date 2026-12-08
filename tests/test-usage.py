@@ -82,18 +82,26 @@ class Server(http.server.BaseHTTPRequestHandler):
 
     do_PATCH = do_PUT = write
 
-    def do_GET(self):
+    def do_GET(self, body=None):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ") if hasattr(str, "removeprefix") else \
             self.headers.get("Authorization", "")[7:]
-        Server.requests.append({"path": self.path, "token": token,
+        Server.requests.append({"path": self.path, "token": token, "body": body,
                                 "headers": {name.lower(): value for name, value in self.headers.items()}})
-        status, body = Server.answers.get((self.path, token), (404, {"error": "not here"}))
-        payload = json.dumps(body).encode()
+        model = (body or {}).get("model")
+        status, answer, *headers = Server.answers.get((self.path, token, model)) \
+            or Server.answers.get((self.path, token), (404, {"error": "not here"}))
+        payload = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
+        for name, value in (headers[0] if headers else {}).items():
+            self.send_header(name, str(value))
         self.end_headers()
         self.wfile.write(payload)
+
+    def do_POST(self):
+        """The Anthropic API a long-lived token is read from: answered as a GET, by model first, with headers."""
+        self.do_GET(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}"))
 
     def log_message(self, *arguments):
         pass
@@ -112,6 +120,24 @@ def usage(limits=None, week=None, window=None, scoped=None, old=False):
                         "scope": {"model": {"id": None, "display_name": name}}})
     return {"five_hour": None if window is None else {"utilization": window[0], "resets_at": iso(window[1])},
             "seven_day": {"utilization": week[0], "resets_at": iso(week[1])}, "limits": entries}
+
+
+def unified(week, window=None, scoped=(), rejected=()):
+    """The anthropic-ratelimit-unified-* headers the Anthropic API answers a subscription with: WEEK and WINDOW are
+    (fraction used, resets ms), WINDOW None for no 5-hour one, SCOPED (window, fraction, resets ms) for the weekly
+    limits of models, REJECTED the windows used up."""
+    headers = {}
+    for window_name, limit in (("7d", week), ("5h", window), *((name, (used, resets)) for name, used, resets in scoped)):
+        if limit is None:
+            continue
+        headers[f"anthropic-ratelimit-unified-{window_name}-utilization"] = str(limit[0])
+        headers[f"anthropic-ratelimit-unified-{window_name}-reset"] = str(limit[1] // 1000)
+        headers[f"anthropic-ratelimit-unified-{window_name}-status"] = "rejected" if window_name in rejected else "allowed"
+    headers["anthropic-ratelimit-unified-status"] = "rejected" if rejected else "allowed"
+    headers["anthropic-ratelimit-unified-representative-claim"] = "five_hour" if window else "seven_day"
+    headers["anthropic-ratelimit-unified-overage-status"] = "rejected"
+    headers["anthropic-ratelimit-unified-fallback-percentage"] = "0.5"
+    return headers
 
 
 class Machine:
@@ -389,6 +415,12 @@ def remote_checks(m, sessions):
         rc, out = run("held", CLAUDE_SWITCH_REMOTE_SOCKET=str(m.home.parent / "none.sock"))
         check("remote held: outside tmux without the root service", rc == 0
               and sorted(out.split()) == ["elsewhere", "frozen", "other", "rushing", "terminal", "watching"])
+        # Remote Control can't run on a long-lived token: a switch there takes it from each session, in tmux too.
+        rc, out = run("held", "--all")
+        check("remote held --all: every session with Remote Control on, in tmux too", rc == 0
+              and sorted(out.splitlines()) == ["asking", "busy", "deaf", "elsewhere", "frozen", "grinding", "idle",
+                                               "keeps", "monitoring", "other", "rushing", "scrolled", "stuck",
+                                               "terminal", "typing", "unmoved", "watching"])
         # Claude Code drops Remote Control within seconds of the switch, but in a session that keeps it.
         for name in ("idle", "busy", "typing", "elsewhere", "scrolled", "other", "stuck", "terminal", "frozen", "deaf",
                      "monitoring", "unmoved", "watching", "grinding", "rushing", "asking"):
@@ -1101,6 +1133,114 @@ def main():
         check("left --five-hour: no week left, the week", "\tnone until " in out)
         os.remove(path)
 
+        # A long-lived token can't read the usage endpoint: it's read from the headers the Anthropic API answers the
+        # smallest request with, one that asks for no output, and it ranks as the plan it was made on.
+        token = m.key("tok", {"CLAUDE_CODE_OAUTH_TOKEN": "T-token"})
+        token_ends, token_window_ends = now_ms() + 4 * DAY, now_ms() + 2 * HOUR
+        Server.answers[("/v1/messages", "T-token")] = (200, {"type": "message"},
+                                                       unified((0.25, token_ends), (0.5, token_window_ends)))
+        Server.requests.clear()
+        rc, out, err = m.run("read", token)
+        t = m.reading(token)
+        check("token: the week and the 5 hours, from the headers", rc == 0 and t and t["weekly"]["used"] == 25
+              and abs(t["weekly"]["resets"] - token_ends) < 1000 and t["window"]["used"] == 50
+              and abs(t["window"]["resets"] - token_window_ends) < 1000 and t["source"] == "headers")
+        asked = [r for r in Server.requests if r["token"] == "T-token"]
+        body = asked[0]["body"] if asked else {}
+        check("token: one request, for no output, of the smallest model, as Claude Code makes it", len(asked) == 1
+              and asked[0]["path"] == "/v1/messages" and body.get("max_tokens") == 0
+              and body.get("model") == "claude-haiku-5-5"
+              and body.get("system") == [{"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude."}]
+              and asked[0]["headers"].get("anthropic-beta") == "oauth-2025-04-20"
+              and asked[0]["headers"].get("anthropic-version") == "2023-06-01")
+        check("token: no usage endpoint, nothing said", out == "" and err == ""
+              and not any(r["path"] == "/api/oauth/usage" for r in asked))
+        rc, out, _ = m.run("left", token)
+        token_when = datetime.datetime.fromtimestamp(token_ends / 1000).strftime("%a %H:%M")
+        check("token: what it has left", out.strip().endswith(f"\t75% until {token_when}"))
+        Server.requests.clear()
+        m.run("read", token)
+        check("token: a fresh reading is not read again", not Server.requests)
+        rc, out, _ = m.run("order", "--order", "ultra,max,key", gw, token)
+        check("token: with a 5-hour window, it ranks as max, not as a key", out.split() == [token, gw])
+        rc, out, _ = m.run("order", "--order", "ultra,key,max", gw, token)
+        check("token: after the keys when max comes after them", out.split() == [gw, token])
+        weekly_only = m.key("tokw", {"CLAUDE_CODE_OAUTH_TOKEN": "TW-token"})
+        Server.answers[("/v1/messages", "TW-token")] = (200, {}, unified((0.1, token_ends)))
+        m.run("read", weekly_only)
+        rc, out, _ = m.run("order", "--order", "ultra,max,key", token, weekly_only)
+        check("token: without a 5-hour window, it ranks as ultra", out.split() == [weekly_only, token])
+        # A token never goes to a gateway, its own URL included: only to the API that issued it.
+        routed = m.key("tokg", {"CLAUDE_CODE_OAUTH_TOKEN": "TG-token", "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{port}/gw"})
+        Server.answers[("/v1/messages", "TG-token")] = (200, {}, unified((0.1, token_ends)))
+        Server.requests.clear()
+        m.run("read", routed)
+        check("token: read from the Anthropic API alone, never its gateway",
+              [r["path"] for r in Server.requests] == ["/v1/messages"] and m.reading(routed)["weekly"]["used"] == 10)
+        # A model the API retired gives way to the next one.
+        Server.answers[("/v1/messages", "T-token", "claude-haiku-5-5")] = (404, {"type": "error",
+                                                                              "error": {"type": "not_found_error"}})
+        Server.answers[("/v1/messages", "T-token")] = (200, {}, unified((0.3, token_ends), (0.1, token_window_ends)))
+        Server.requests.clear()
+        m.run("read", "--max-age", "0", token)
+        check("token: a retired model, the next one", [r["body"]["model"] for r in Server.requests]
+              == ["claude-haiku-5-5", "claude-haiku-4-5"] and m.reading(token)["weekly"]["used"] == 30)
+        del Server.answers[("/v1/messages", "T-token", "claude-haiku-5-5")]
+        # A limit used up answers 429, with the same headers. Its status says it's used up, whatever its utilization.
+        Server.answers[("/v1/messages", "T-token")] = (
+            429, {"type": "error", "error": {"type": "rate_limit_error"}},
+            unified((0.6, token_ends), (0.99, token_window_ends), rejected=("5h",)))
+        m.run("read", "--max-age", "0", token)
+        t = m.reading(token)
+        check("token: a 429 is read too", t["window"]["used"] == 100 and t["weekly"]["used"] == 60 and not t.get("error"))
+        window_moment = datetime.datetime.fromtimestamp(token_window_ends / 1000)
+        window_when = window_moment.strftime("%H:%M" if window_moment.date() == datetime.date.today() else "%a %H:%M")
+        rc, out, _ = m.run("why", "--five-hour", token)
+        check("token: its 5 hours used up", out.strip() == f"reached its 5-hour limit, until {window_when}")
+        rc, out, _ = m.run("best", "--five-hour", token, pro)
+        check("token: no room while its 5 hours count", out.strip() == pro)
+        rc, out, _ = m.run("best", token, pro)
+        check("token: room for the week alone", out.strip() == token)
+        rc, out, _ = m.run("refuse", token, "rate_limit", "You've hit your limit")
+        check("token: a refusal holds until the limit its headers name resets",
+              out.strip() == f"reached its 5-hour limit, until {window_when}")
+        os.remove(m.store / ".usage" / "key_tok.refused.json")
+        Server.answers[("/v1/messages", "T-token")] = (
+            429, {}, unified((0.2, token_ends), (0.1, token_window_ends), scoped=(("7d_opus", 1.0, token_ends),),
+                             rejected=("7d_opus",)))
+        rc, out, _ = m.run("refuse", token, "rate_limit", "")
+        check("token: a model's weekly limit", out.startswith("reached its Opus limit, until "))
+        os.remove(m.store / ".usage" / "key_tok.refused.json")
+        # A 429 without the headers says so, and keeps what was known.
+        Server.answers[("/v1/messages", "T-token")] = (429, {"type": "error", "error": {"type": "rate_limit_error"}})
+        m.run("read", "--max-age", "0", token)
+        t = m.reading(token)
+        check("token: a 429 without headers, said, the last values stay", t["error"] == "HTTP 429" and t["weekly"]["used"] == 20)
+        # The API refuses a token revoked, past its year or whose plan ended: never chosen until a reading takes it.
+        Server.answers[("/v1/messages", "T-token")] = (401, {"type": "error", "error": {"type": "authentication_error"}})
+        m.run("read", "--max-age", "0", token)
+        rc, out, _ = m.run("left", token)
+        check("token: refused, said", out.strip().endswith("\ttoken refused"))
+        rc, out, _ = m.run("why", token)
+        check("token: refused, why", rc == 0 and out.strip() == "had its token refused")
+        rc, out, _ = m.run("best", token, pro)
+        check("token: refused, never chosen", out.strip() == pro)
+        rc, out, _ = m.run("first", token)
+        check("token: refused, no time it has room again", rc == 1)
+        Server.answers[("/v1/messages", "T-token")] = (200, {}, unified((0.25, token_ends), (0.5, token_window_ends)))
+        m.run("read", "--max-age", "0", token)
+        rc, out, _ = m.run("best", token, pro)
+        check("token: taken again once a reading takes it", out.strip() == token)
+        rc, out, _ = m.run("refuse", gw, "rate_limit", "")
+        check("a gateway key's rate limit stays a few minutes beside a token", out.startswith("hit a rate limit"))
+        for stem in ("key_tok", "key_tokw", "key_tokg", "key_gw"):
+            for suffix in (".json", ".refused.json"):
+                if (m.store / ".usage" / f"{stem}{suffix}").exists():
+                    os.remove(m.store / ".usage" / f"{stem}{suffix}")
+        for path in (weekly_only, routed):
+            os.remove(path)
+        everyone.append(token)
+
         # A session is open while its process runs, started at the moment the session file says.
         sessions = m.home / ".claude" / "sessions"
         rc, _, _ = m.run("sessions")
@@ -1125,7 +1265,8 @@ def main():
         # No token ever reaches the output.
         everything = "".join(m.run(*command)[1] + m.run(*command)[2] for command in
                              (("read", "--max-age", "0", *everyone), ("left", *everyone), ("best", *everyone)))
-        check("no token in the output", not any(token in everything for token in ("U-token", "M-token", "G-token", "K-token")))
+        check("no token in the output", not any(token in everything for token in ("U-token", "M-token", "G-token", "K-token",
+                                                                                "T-token")))
     server.shutdown()
     print(f"{passes} passed, {len(failures)} failed")
     return 1 if failures else 0

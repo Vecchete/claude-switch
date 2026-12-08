@@ -720,5 +720,67 @@ check "a login renewed: the machine goes to it when it comes first" \
     'marked ultra2 && grep -q "^Switched to ultra2: " "$T/out"'
 close_session
 
+# A long-lived token, on a machine of its own: read from the headers the Anthropic API answers, and ranked as the plan
+# it was made on, an Ultra here, with no 5-hour window. Remote Control can't run on it, so going there waits while a
+# session has Remote Control on, in tmux too, as long as the account in use has room. A limit a session meets goes.
+export HOME=$T/home3
+SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude/sessions" "$STORE" "$SHARE"
+chmod 700 "$STORE"
+cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
+chmod +x "$SHARE/usage.py" "$SHARE/desktop.py"
+printf '{}\n' > "$SETTINGS"
+jq -n '{claudeAiOauth: {accessToken: "P3-token", refreshToken: "P3-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$HOME/.claude/.credentials.json"
+jq -n '{oauthAccount: {emailAddress: "p@example.com", accountUuid: "acct-p", organizationUuid: "org-p-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}, hasCompletedOnboarding: true}' \
+    > "$HOME/.claude.json"
+jq -n '{kind: "key", name: "tok", env: {CLAUDE_CODE_OAUTH_TOKEN: "T3-secret"}}' > "$STORE/key_tok.json"
+chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$STORE"/*.json
+# The headers the Anthropic API answers a subscription with: its week at FRACTION until MS. FRACTION MS [STATUS]
+unified() {
+    jq -n --arg used "$1" --arg resets "$(($2 / 1000))" --arg status "${3:-allowed}" \
+        '{"anthropic-ratelimit-unified-7d-utilization": $used, "anthropic-ratelimit-unified-7d-reset": $resets,
+        "anthropic-ratelimit-unified-7d-status": $status, "anthropic-ratelimit-unified-status": $status}'
+}
+# What the stand-in answers for PATH and TOKEN, with HEADERS. PATH TOKEN STATUS HEADERS
+answer_headers() {
+    jq --arg key "$1 $2" --argjson status "$3" --argjson headers "$4" '.[$key] = [$status, {}, $headers]' \
+        "$T/answers.json" > "$T/answers.tmp" && mv "$T/answers.tmp" "$T/answers.json"
+}
+answer /api/oauth/usage P3-token 200 "$(week 40 $(($(now) + 3 * DAY)) 10)"
+answer_headers /v1/messages T3-secret 200 "$(unified 0.2 $(($(now) + 2 * DAY)))"
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: what it has left, from the headers of the Anthropic API" \
+    'grep -E "^  tok " "$T/out" | grep -qE " 80% until " && grep -qx "/v1/messages T3-secret" "$T/requests"'
+sleep 300 &
+TOK_PID=$!
+TOK_RECORD=$HOME/.claude/sessions/$TOK_PID.json
+jq -n --argjson pid "$TOK_PID" --arg started "$(sed 's/.*) //' "/proc/$TOK_PID/stat" | cut -d' ' -f20)" \
+    '{pid: $pid, procStart: $started, kind: "interactive", status: "idle", name: "in-tmux",
+      bridgeSessionId: "session_tmux", tmux: "claude-t:@1.%1"}' > "$TOK_RECORD"
+jq -n --argjson pid "$TOK_PID" --arg record "$TOK_RECORD" \
+    '{"%1": {pane_pid: $pid, x: 2, y: 40, mode: "0", line: ([10095, 160] | implode), record: $record, reconnects: true}}' \
+    > "$FAKE_TMUX/panes.json"
+"$SCRIPT" auto on > "$T/out" 2>&1
+check "token: going there waits while a session has Remote Control on, in tmux too" \
+    'marked p@example.com \
+    && grep -qx "It stays on p@example.com while Remote Control is on in in-tmux, where a switch would take it for good." "$T/out"'
+kill "$TOK_PID" 2>/dev/null
+rm -f "$TOK_RECORD"
+open_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "token: once no session has Remote Control on, the machine goes to it" \
+    'marked tok && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$SETTINGS")" = T3-secret ] && grep -q "^Switched to tok: " "$T/out"'
+answer_headers /v1/messages T3-secret 429 "$(unified 1.0 $(($(now) + 2 * DAY)) rejected)"
+old_switch
+hook '{"session_id": "t1", "error": "rate_limit", "last_assistant_message": "You have hit your limit"}'
+check "token: a limit a session meets on it moves the machine on, the token emptied" \
+    '[ "$RC" -eq 2 ] && marked p@example.com && refused key_tok && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$SETTINGS")" = "" ]'
+check "token: refused until its week resets, as its headers say" \
+    '[ "$(jq -r .phrase "$STORE/.usage/key_tok.refused.json")" = "reached its weekly limit" ]'
+close_session
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

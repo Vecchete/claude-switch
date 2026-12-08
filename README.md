@@ -52,9 +52,10 @@ sign-in, and everything else stays shared.
   Claude Code sessions move to the new account at their next request.
 - The accounts that are not active stay signed in. A systemd user timer refreshes their logins in the
   background, and claude-switch reminds you a week before a sign-in ends.
-- Keys of LLM gateways such as LiteLLM, and Anthropic API keys, are accounts too.
-- `list` and the prompt show what each account has left: of its week for a subscription, of its budget for a
-  gateway key. The credit of an Anthropic API key is not readable, and they say so.
+- Keys of LLM gateways such as LiteLLM, Anthropic API keys, and the long-lived tokens `claude setup-token`
+  prints are accounts too.
+- `list` and the prompt show what each account has left: of its week for a subscription or a long-lived token,
+  of its budget for a gateway key. The credit of an Anthropic API key is not readable, and they say so.
 - Automatic switching, once you turn it on: the machine stays on the first account with room in the order
   you set, and a session that meets a limit moves to the next account and carries on by itself. It can
   count the 5-hour limit of Max and Pro too.
@@ -188,9 +189,9 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch rename NAME NEW_NAME` | Renames an account. |
 | `claude-switch delete NAME` | Deletes an account: a gateway key as `key remove` does, a claude.ai account with its login saved here and its saved sessions of Chrome and Desktop. Not the account Claude Code is on. |
 | `claude-switch key import NAME` | Saves the gateway key in `~/.claude/settings.json` as the account `NAME`. |
-| `claude-switch key add NAME [--switch] [OPTIONS]` | Saves another gateway key, and switches to it with `--switch`. Its token is asked on the terminal, where it shows as you type or paste it, or read from the standard input. |
-| `claude-switch key renew NAME` | Gives a gateway key a new token. |
-| `claude-switch key remove NAME` | Forgets a gateway key. |
+| `claude-switch key add NAME [--switch] [OPTIONS]` | Saves another gateway key, or a long-lived token of `claude setup-token`, and switches to it with `--switch`. Its token is asked on the terminal, where it shows as you type or paste it, or read from the standard input. |
+| `claude-switch key renew NAME` | Gives a gateway key or a long-lived token a new token. |
+| `claude-switch key remove NAME` | Forgets a gateway key or a long-lived token. |
 | `claude-switch refresh [--force]` | Refreshes the logins of the accounts that are not active. The timer runs it for you. |
 | `claude-switch auto [on\|off]` | Turns automatic switching on or off, or says how it stands. |
 | `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. It takes the place of an order of your own. |
@@ -223,7 +224,7 @@ Claude Code accounts
 | Up, Down, a number | Chooses an account or a checkbox. It opens on the active account. |
 | Enter | Switches to the account chosen, as `claude-switch NAME` does, and ends. On a checkbox, turns it on or off, as Space does. |
 | Shift+Up, Shift+Down | Moves the account chosen up or down in the order, kept at once. Alt or Ctrl with Up and Down, and `+` and `-`, do the same, for a terminal that doesn't send Shift with an arrow. |
-| `a` | Adds an account: `s` signs in a subscription, `k` keeps an API key or a gateway key. |
+| `a` | Adds an account: `s` signs in a subscription, `k` keeps an API key or a gateway key, `t` a long-lived token. |
 | `r`, `d` | Renames the account chosen, or deletes it, no by default. |
 | `q`, Esc, Ctrl+D | Ends it. With automatic switching on, after a move, the machine goes to the first account with room in the new order then, not at each move. |
 
@@ -249,7 +250,7 @@ active mark stay.
 - **Claude Desktop**: its claude.ai session and the tokens of its Code tab. Desktop has to be closed for
   that, so when it's open, claude-switch asks whether to restart it, Yes by default, and an automatic
   switch restarts it without asking. See [docs/desktop.md](docs/desktop.md).
-- **A gateway key**: its entries in the `env` of `~/.claude/settings.json`. See
+- **A gateway key** or **a long-lived token**: its entries in the `env` of `~/.claude/settings.json`. See
   [Gateway keys](#gateway-keys).
 
 When `~/.claude.json` or the login in `~/.claude` is a symbolic link, to a file a dev container shares with
@@ -282,6 +283,18 @@ While a key is among the accounts, claude-switch also sets `CLAUDE_CODE_DISABLE_
 key. claude.ai in Chrome and Claude Desktop stay on their account. [docs/gateway-keys.md](docs/gateway-keys.md)
 explains the rest.
 
+A long-lived token, which `claude setup-token` prints for a machine without a browser, is kept the same way, in
+`CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code takes before the claude.ai login:
+
+```bash
+claude-switch key add ci                      # paste the token, sk-ant-oat01-...
+claude-switch ci                              # switch to it
+```
+
+It ranks as the plan it was made on, and what it has left is read from the headers the Anthropic API answers a
+request for no output with. Remote Control doesn't run on it. See
+[docs/gateway-keys.md](docs/gateway-keys.md#a-long-lived-token).
+
 ## Automatic switching
 
 ```bash
@@ -293,9 +306,10 @@ From then on, the machine stays on the best account that has room left:
 - The best is the first one with room in the order you set, by moving the accounts in
   [the list](#the-list) or with `claude-switch order NAME...`. An account you add comes last.
 - Until you set one, an Ultra subscription comes first, then a key, then Max and the other plans, which
-  have a 5-hour limit. `claude-switch auto order max` puts Max first on this machine, for instance, and
-  takes the place of an order of your own. Within a kind, the account in use stays until it runs out, so
-  one is used up before the next starts. Otherwise the allowance that resets first goes first.
+  have a 5-hour limit. A long-lived token ranks as the plan it was made on. `claude-switch auto order max`
+  puts Max first on this machine, for instance, and takes the place of an order of your own. Within a kind,
+  the account in use stays until it runs out, so one is used up before the next starts. Otherwise the
+  allowance that resets first goes first.
 - Only the week counts, unless `claude-switch auto 5-hour on`, or the second checkbox of the list, counts
   the 5-hour limit of Max, Pro and the other plans too: an account that used up its 5 hours has no room
   until they reset, so the machine moves to the next one, and comes back then.
@@ -339,7 +353,7 @@ mode 600):
 | Path | What it holds |
 |---|---|
 | `<email>_<organization>.json` | A claude.ai account: its name and its login |
-| `key_<name>.json` | A gateway key account |
+| `key_<name>.json` | A gateway key or a long-lived token |
 | `.web/<account>.json` | The claude.ai session cookies saved for Chrome |
 | `.desktop/<account>.json` | The Claude Desktop sign-in, still encrypted by Desktop |
 | `.usage/<account>.json` | What the account had left when it was last read |
@@ -350,11 +364,12 @@ Chrome host, a switch that waits for Chrome, and what automatic switching keeps,
 share and out of any repository.
 
 `claude` signs you in and renews the logins. claude-switch itself asks a server for what an account has
-left: `https://api.anthropic.com/api/oauth/usage` with the login of that account, and the `/key/info` of a
-gateway with that gateway's own key. After a switch, it gives a session of Remote Control back the name of
-its Claude Code session, through `https://api.anthropic.com/v1/sessions/ID` with the login of the account
-the machine moved to. The Chrome host only asks `https://claude.ai/api/account` which account a session
-belongs to, with that session's own cookies. [SECURITY.md](SECURITY.md) has the details and says how to
+left: `https://api.anthropic.com/api/oauth/usage` with the login of that account, the headers of
+`https://api.anthropic.com/v1/messages` for a request that asks for no output with a long-lived token, and the
+`/key/info` of a gateway with that gateway's own key. After a switch, it gives a session of Remote Control
+back the name of its Claude Code session, through `https://api.anthropic.com/v1/sessions/ID` with the login
+of the account the machine moved to. The Chrome host only asks `https://claude.ai/api/account` which account a
+session belongs to, with that session's own cookies. [SECURITY.md](SECURITY.md) has the details and says how to
 report a problem.
 
 ## Limitations
@@ -372,6 +387,9 @@ report a problem.
   changes, those sessions come back under a name Claude Code makes up. While one it can't reach has
   Remote Control on, automatic switching doesn't go to a better claude.ai account until the one in use
   runs out. A phone or another browser shows the sessions once it's signed in to the new account.
+- Remote Control doesn't run on a long-lived token, so automatic switching doesn't go to a better one while a
+  session has Remote Control on. Each reading of a long-lived token counts a few tokens of input against its
+  subscription.
 - After that switch, every running session it can reach gets `/after-switch`, which tells it the account
   changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
   turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change

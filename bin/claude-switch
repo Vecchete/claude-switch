@@ -84,18 +84,22 @@ DROP_CACHES='del(.managedSettingsNoticeSeenOrg, .additionalModelOptionsCache,
 
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there
 # goes before the claude.ai login, and the model names and the URL belong to the gateway. A switch
-# replaces all of them, the other entries of env stay.
+# replaces all of them, the other entries of env stay. A long-lived token, from claude setup-token, is a key
+# account too, its token in CLAUDE_CODE_OAUTH_TOKEN, which claude also takes before the claude.ai login.
 KEY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
     "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS"]'
+    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN"]'
 # The gateway entries of an env that hold a value. claude takes an empty one as unset, and a switch leaves
 # "" in place of an entry it takes out: a running session takes in an entry that changes, but keeps one
 # that is gone.
 KEY_SET="with_entries(select((.key | IN($KEY_ENV[])) and .value != \"\"))"
 # After KEY_SET: the token, which claude takes before the claude.ai login, and what a gateway knows its key
 # by, the token or else the headers of a gateway that takes the key there.
-KEY_TOKEN='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // "")'
-KEY_CREDENTIAL='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .ANTHROPIC_CUSTOM_HEADERS // "")'
+KEY_TOKEN='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .CLAUDE_CODE_OAUTH_TOKEN // "")'
+KEY_CREDENTIAL='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .CLAUDE_CODE_OAUTH_TOKEN // .ANTHROPIC_CUSTOM_HEADERS
+    // "")'
+# What a long-lived token starts with, which claude setup-token prints.
+TOKEN_PREFIX=sk-ant-oat
 
 # A stored access token with less than this left is refreshed. The timer runs every 4 hours.
 REFRESH_AHEAD_MS=$((270 * 60 * 1000))
@@ -157,15 +161,19 @@ Usage:
                                          login.
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
-  claude-switch key add NAME [--switch] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
+  claude-switch key add NAME [--switch] [--token] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
                                          Keep a gateway key as the account NAME, and switch to it with
                                          --switch. The token is asked on the terminal, where it shows as
                                          you type or paste it, or read from the standard input. --like
                                          takes the URL and model names of KEY, --api-key sends the token
                                          as an Anthropic API key, x-api-key, rather than a bearer token.
-  claude-switch key renew NAME           Give the gateway key NAME a new token, asked the same way.
-  claude-switch key remove NAME          Forget the gateway key NAME, and take it out of
-                                         ~/.claude/settings.json when it is active.
+                                         A long-lived token, which claude setup-token prints, sk-ant-oat...,
+                                         is kept as the login of its subscription, and so is any token
+                                         with --token.
+  claude-switch key renew NAME           Give the gateway key or the long-lived token NAME a new token,
+                                         asked the same way.
+  claude-switch key remove NAME          Forget the gateway key or the long-lived token NAME, and take it
+                                         out of ~/.claude/settings.json when it is active.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
                                          the first account with room in it.
@@ -229,6 +237,12 @@ in every running session, bound to /after-switch, a skill it writes in ~/.claude
 sends its last reply again, which the Claude app may not show, or carries on where it stopped.
 claude-switch names the sessions it can't bring back. While one it can't reach has Remote Control on,
 automatic switching doesn't go to a better claude.ai account, only away from one that runs out.
+
+A long-lived token goes in the env of ~/.claude/settings.json too, in CLAUDE_CODE_OAUTH_TOKEN, which
+claude takes before the claude.ai login. It ranks as the plan it was made on, and what it has left is
+read from the headers of a request to the Anthropic API that asks for no output. Remote Control doesn't
+run on it: automatic switching doesn't go to it while a session has Remote Control on and the account
+in use has room.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page of
 the Claude Console shows it.
@@ -318,7 +332,9 @@ repair_live() {
 # and the tier of the profile, which claude fetches again at each start, come before the login's,
 # which a token refresh leaves as it was.
 read_account() {
-    IFS=$'\x1f' read -r NAME EMAIL PLAN ENDS < <(jq -r 'if .kind == "key" then
+    IFS=$'\x1f' read -r NAME EMAIL PLAN ENDS < <(jq -r 'if .kind == "key" and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != ""
+        and (.env.ANTHROPIC_AUTH_TOKEN // "") == "" and (.env.ANTHROPIC_API_KEY // "") == "" then
+        [.name, "long-lived token", "token", "-"] | join("\u001f") elif .kind == "key" then
         [.name, (.env.ANTHROPIC_BASE_URL // "gateway key"), "key", "-"] | join("\u001f") else
         [.name, .oauthAccount.emailAddress,
         (((.oauthAccount.organizationType | strings | select(startswith("claude_")) | ltrimstr("claude_")
@@ -388,9 +404,25 @@ set_name() {
     mv "$1.tmp" "$1"
 }
 
-# True when FILE is a gateway key account.
+# True when FILE is a gateway key account, a long-lived token included.
 is_key() {
     jq -e '.kind == "key"' "$1" >/dev/null 2>&1
+}
+
+# True when FILE is a long-lived token: a key account with a token in CLAUDE_CODE_OAUTH_TOKEN, and none claude takes
+# before it.
+is_token() {
+    jq -e '.kind == "key" and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != "" and (.env.ANTHROPIC_AUTH_TOKEN // "") == ""
+        and (.env.ANTHROPIC_API_KEY // "") == ""' "$1" >/dev/null 2>&1
+}
+
+# What the key account FILE is, as messages name it.
+key_noun() {
+    if is_token "$1"; then
+        printf 'long-lived token'
+    else
+        printf 'gateway key'
+    fi
 }
 
 # True when the env of settings.json holds a gateway token, or the gateway key EXPR names (KEY_TOKEN by
@@ -460,7 +492,8 @@ keep_unkept_key() {
         | sub(\":[0-9]*\$\"; \"\")) as \$host
         | if \$host != \"\" and (\$host | startswith(\"-\") | not)
             and (\$host | explode | all(. > 32 and (. < 127 or . > 159))) then \$host
-        elif .ANTHROPIC_AUTH_TOKEN then \"gateway key\" else \"API key\" end" "$SETTINGS")
+        elif .ANTHROPIC_AUTH_TOKEN then \"gateway key\" elif .ANTHROPIC_API_KEY then \"API key\"
+        else \"long-lived token\" end" "$SETTINGS")
     name=$base
     file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
     while [ -n "$(name_problem "$name")" ] || [ -e "$file" ]; do
@@ -471,7 +504,7 @@ keep_unkept_key() {
     jq -s --arg name "$name" "{kind: \"key\", name: \$name, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
         "$SETTINGS" > "$file.tmp"
     mv "$file.tmp" "$file"
-    warn "~/.claude/settings.json held a gateway key no account kept: it is kept as $name. Rename it with:" \
+    warn "~/.claude/settings.json held a $(key_noun "$file") no account kept: it is kept as $name. Rename it with:" \
         "claude-switch rename $(printf %q "$name") NEW_NAME"
 }
 
@@ -651,7 +684,13 @@ switch_to_key() {
     dialog_off
     warn_environment "$file"
     remind_overrides "$file"
-    printf 'Switched to %s, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.\n' "$LABEL"
+    if is_token "$file"; then
+        printf "Switched to %s, a long-lived token. Remote Control doesn't run on one, and claude.ai in Chrome and\n" \
+            "$LABEL"
+        printf 'Claude Desktop stay on their account.\n'
+    else
+        printf 'Switched to %s, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.\n' "$LABEL"
+    fi
 }
 
 # When the last switch happened, for automatic switching: a session that failed before it only has to send
@@ -661,17 +700,17 @@ note_switch() {
 }
 
 key_usage() {
-    die "Usage: claude-switch key import NAME, key add NAME [--switch] [--like KEY] [--api-key] [--base-url URL]" \
-        "[--env VAR=VALUE]..., key renew NAME or key remove NAME"
+    die "Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key]" \
+        "[--base-url URL] [--env VAR=VALUE]..., key renew NAME or key remove NAME"
 }
 
 # Sets TOKEN to a token asked on the terminal, where it shows as it's typed or pasted, or read from the standard
-# input. The store is unlocked while someone types it. FOR
+# input. The store is unlocked while someone types it. WHAT is what it asks for, a gateway key by default. FOR [WHAT]
 read_token() {
     TOKEN=""
     unlock_store
     if [ -t 0 ]; then
-        read -r -p "Gateway key for $1: " TOKEN || true
+        read -r -p "${2:-Gateway key} for $1: " TOKEN || true
     else
         IFS= read -r TOKEN || true
     fi
@@ -708,7 +747,7 @@ store_key() {
 # Keeps a gateway key as the account NAME: the one in settings.json (import), or a token asked on the terminal
 # or read from the standard input (add). ACTION NAME [OPTIONS]
 key_new() {
-    local action=$1 name=$2 file problem held like="" like_name="" base="" api="" switch="" pair var
+    local action=$1 name=$2 file problem held like="" like_name="" base="" api="" switch="" oauth="" pair var
     local extra=()
     shift 2
     problem=$(name_problem "$name")
@@ -738,12 +777,18 @@ key_new() {
                     shift
                     continue
                 fi
+                if [ "$1" = --token ]; then
+                    oauth=yes
+                    shift
+                    continue
+                fi
                 [ $# -ge 2 ] || key_usage
                 case $1 in
                     --like)
                         like=$(require_account "$2") || exit 1
                         like_name=$2
                         is_key "$like" || die "$2 is a claude.ai account, --like takes a gateway key."
+                        ! is_token "$like" || die "$2 is a long-lived token, --like takes a gateway key."
                         ;;
                     --base-url) base=$2 ;;
                     --env)
@@ -760,73 +805,92 @@ key_new() {
                 esac
                 shift 2
             done
-            read_token "$name"
+            read_token "$name" "${oauth:+Long-lived token}"
             # The store was unlocked while the token was typed.
             problem=$(name_problem "$name")
             [ -z "$problem" ] || die "$problem"
             [ ! -e "$file" ] || die "Another account is kept as ${file##*/}, choose another name."
             [ -z "$like" ] || [ -f "$like" ] || die "$like_name is gone, nothing changed."
-            # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a
-            # bearer token.
-            CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg base "$base" --arg api "$api" \
-                --slurpfile like "${like:-/dev/null}" "(\$like[0].env // {} | $KEY_SET) as \$like_env
-                | (if \$api != \"\" or (\$like_env.ANTHROPIC_API_KEY != null and \$like_env.ANTHROPIC_AUTH_TOKEN == null)
-                    then \"ANTHROPIC_API_KEY\" else \"ANTHROPIC_AUTH_TOKEN\" end) as \$var
-                | {kind: \"key\", name: \$name, env: ((\$like_env | del(.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY))
-                    + (if \$base == \"\" then {} else {ANTHROPIC_BASE_URL: \$base} end)
-                    + {(\$var): env.CLAUDE_SWITCH_TOKEN})}" > "$file.tmp"
-            for pair in "${extra[@]}"; do
-                jq --arg var "${pair%%=*}" --arg value "${pair#*=}" '.env[$var] = $value' "$file.tmp" > "$file.tmp2"
-                mv "$file.tmp2" "$file.tmp"
-            done
+            if [ -n "$oauth" ] || [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then
+                # A long-lived token is the login of a claude.ai subscription, which claude sends to the Anthropic API
+                # alone, with no model name of a gateway.
+                [ -z "$like$base$api" ] && [ "${#extra[@]}" -eq 0 ] \
+                    || die "A long-lived token goes to the Anthropic API as it is: --like, --base-url, --api-key and" \
+                        "--env don't go with it. Nothing changed."
+                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" \
+                    '{kind: "key", name: $name, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}' > "$file.tmp"
+            else
+                # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a
+                # bearer token.
+                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg base "$base" --arg api "$api" \
+                    --slurpfile like "${like:-/dev/null}" "(\$like[0].env // {} | $KEY_SET) as \$like_env
+                    | (if \$api != \"\" or (\$like_env.ANTHROPIC_API_KEY != null and \$like_env.ANTHROPIC_AUTH_TOKEN == null)
+                        then \"ANTHROPIC_API_KEY\" else \"ANTHROPIC_AUTH_TOKEN\" end) as \$var
+                    | {kind: \"key\", name: \$name, env: ((\$like_env | del(.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY))
+                        + (if \$base == \"\" then {} else {ANTHROPIC_BASE_URL: \$base} end)
+                        + {(\$var): env.CLAUDE_SWITCH_TOKEN})}" > "$file.tmp"
+                for pair in "${extra[@]}"; do
+                    jq --arg var "${pair%%=*}" --arg value "${pair#*=}" '.env[$var] = $value' "$file.tmp" > "$file.tmp2"
+                    mv "$file.tmp2" "$file.tmp"
+                done
+            fi
             ;;
         *) key_usage ;;
     esac
     store_key "$file"
     dialog_off
-    after_adding "$file" "$switch" "Kept the gateway key $name."
+    after_adding "$file" "$switch" "Kept the $(key_noun "$file") $name."
 }
 
 # A new token for the gateway key NAME, in the variable its token is in. Its URL and model names stay, and
-# settings.json takes the new token too when NAME is the active key.
+# settings.json takes the new token too when NAME is the active key. A long-lived token gets a new one the same way.
 key_renew() {
-    local file active=""
+    local file active="" token=""
     file=$(require_account "$1") || exit 1
     is_key "$file" || die "$1 is a claude.ai account, renew it with: claude-switch login $(printf %q "$1")"
     read_account "$file"
     jq -e ".env | $KEY_SET | $KEY_TOKEN | length > 0" "$file" >/dev/null \
         || die "$LABEL has no token, its key is in its headers. Keep new headers with: claude-switch key import NAME"
-    read_token "$LABEL"
+    ! is_token "$file" || token=yes
+    read_token "$LABEL" "${token:+Long-lived token}"
     # The store was unlocked while the token was typed.
     [ -f "$file" ] || die "$LABEL is gone, nothing changed."
+    if [ -z "$token" ] && [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then
+        die "That is a long-lived token, and $LABEL is a gateway key, nothing changed. Keep the token as an account" \
+            "of its own: claude-switch key add NAME"
+    fi
     [ "$(live_key || true)" != "$file" ] || active=yes
     CLAUDE_SWITCH_TOKEN=$TOKEN jq ".env |= if ($KEY_SET | .ANTHROPIC_AUTH_TOKEN) != null
-        then .ANTHROPIC_AUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN else .ANTHROPIC_API_KEY = env.CLAUDE_SWITCH_TOKEN end" \
+        then .ANTHROPIC_AUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN elif ($KEY_SET | .ANTHROPIC_API_KEY) != null
+        then .ANTHROPIC_API_KEY = env.CLAUDE_SWITCH_TOKEN else .CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN end" \
         "$file" > "$file.tmp"
     store_key "$file"
     forget_refusal "$file"
+    # A token the API refused at its last reading is known by that reading: the new one starts without it.
+    [ -z "$token" ] || forget_reading "$file"
     if [ -n "$active" ]; then
         set_key_env "$file"
         printf 'Renewed %s. Running sessions take the new token at their next request.\n' "$LABEL"
     else
-        printf 'Renewed the gateway key %s.\n' "$LABEL"
+        printf 'Renewed the %s %s.\n' "$(key_noun "$file")" "$LABEL"
     fi
 }
 
 # Forgets the gateway key NAME. The active key is emptied in settings.json first, as on a switch to the
 # claude.ai login.
 key_remove() {
-    local file
+    local file noun
     file=$(require_account "$1") || exit 1
     is_key "$file" || die "$1 is a claude.ai account. To forget it: claude-switch delete $(printf %q "$1")"
     read_account "$file"
+    noun=$(key_noun "$file")
     if [ "$(live_key || true)" = "$file" ]; then
         set_key_env
         rm -f "$file"
-        printf 'Removed the gateway key %s, and emptied its entries in ~/.claude/settings.json.\n' "$LABEL"
+        printf 'Removed the %s %s, and emptied its entries in ~/.claude/settings.json.\n' "$noun" "$LABEL"
     else
         rm -f "$file"
-        printf 'Removed the gateway key %s.\n' "$LABEL"
+        printf 'Removed the %s %s.\n' "$noun" "$LABEL"
     fi
 }
 
@@ -854,6 +918,12 @@ cmd_key() {
 forget_refusal() {
     local stem=${1##*/}
     rm -f "$STORE/.usage/${stem%.json}.refused.json"
+}
+
+# What the account FILE was read to have left: the next reading starts anew. FILE
+forget_reading() {
+    local stem=${1##*/}
+    rm -f "$STORE/.usage/${stem%.json}.json"
 }
 
 # One switch, sign-in or refresh at a time on the store. A refresh holds it while its folder has the
@@ -1050,12 +1120,13 @@ warn_environment() {
 # What settings.json sets that claude takes before the account FILE, ranked as claude ranks them: a cloud
 # provider before everything, then a gateway token, then apiKeyHelper, CLAUDE_CODE_OAUTH_TOKEN and a
 # profile named in ANTHROPIC_PROFILE, then the claude.ai login. A gateway key that sends only headers
-# ranks with the login.
+# ranks with the login, a long-lived token with CLAUDE_CODE_OAUTH_TOKEN, its own entry.
 remind_overrides() {
     local rank=7 override
     read_account "$1"
     if is_key "$1"; then
-        rank=$(jq -r ".env | $KEY_SET | if $KEY_TOKEN != \"\" then 2 else 7 end" "$1")
+        rank=$(jq -r ".env | $KEY_SET | if (.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // \"\") != \"\" then 2
+            elif (.CLAUDE_CODE_OAUTH_TOKEN // \"\") != \"\" then 5 else 7 end" "$1")
     fi
     override=$(jq -r -s --argjson rank "$rank" '(.[0] // {}) as $settings | ($settings.env // {}) as $vars
         | [(("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
@@ -1172,7 +1243,7 @@ cmd_login() {
     set -- ${options[@]+"${options[@]}"}
     if [ $# -ge 1 ] && [ "${1#-}" = "$1" ]; then
         wanted=$(require_account "$1") || exit 1
-        ! is_key "$wanted" || die "$1 is a gateway key, it has no sign-in. Give it a new token with:" \
+        ! is_key "$wanted" || die "$1 is a $(key_noun "$wanted"), it has no sign-in. Give it a new token with:" \
             "claude-switch key renew $(printf %q "$1")"
         shift
         read_account "$wanted"
@@ -1899,14 +1970,20 @@ nothing_left() {
 }
 
 # Names the sessions a move from ACTIVE to BEST would take Remote Control from for good, the ones nothing can reach:
-# outside tmux, without the claude-switch-remote service. Only when BEST is another claude.ai account and ACTIVE still
-# has room, so the move isn't needed. Fails when there are none.
+# outside tmux, without the claude-switch-remote service. Every one when BEST is a long-lived token, where Remote Control
+# can't run at all. Only when BEST is another claude.ai account or a long-lived token and ACTIVE still has room, so the
+# move isn't needed. Fails when there are none.
 # BEST ACTIVE
 remote_holds() {
-    local names
-    [ -n "$2" ] && [ -x "$USAGE_HELPER" ] && ! is_key "$1" && [ "$1" != "$(live_file || true)" ] || return 1
+    local names every=()
+    [ -n "$2" ] && [ -x "$USAGE_HELPER" ] || return 1
+    if is_token "$1"; then
+        every=(--all)
+    else
+        ! is_key "$1" && [ "$1" != "$(live_file || true)" ] || return 1
+    fi
     ! "$USAGE_HELPER" why $(window_flag) "$2" >/dev/null 2>&1 || return 1
-    names=$("$USAGE_HELPER" remote held 2>/dev/null) || return 1
+    names=$("$USAGE_HELPER" remote held ${every[@]+"${every[@]}"} 2>/dev/null) || return 1
     printf '%s\n' "${names//$'\n'/, }"
 }
 
@@ -2157,10 +2234,22 @@ prompt_delete() {
 prompt_add() {
     local kind name url problem answer
     local command=()
-    printf '\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n\n'
+    printf '\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n'
+    printf '   t) A long-lived token of a subscription, from claude setup-token\n\n'
     IFS= read -r -p 'Which kind of account? ' kind || return 0
     case $kind in
         s|S) command=(login) ;;
+        t|T)
+            read -r -p 'Name of the token: ' name || return 0
+            name=$(trim "$name")
+            [ -n "$name" ] || return 0
+            problem=$(name_problem "$name")
+            if [ -n "$problem" ]; then
+                printf '%s\n' "$problem"
+                return 0
+            fi
+            command=(key add "$name" --token)
+            ;;
         k|K)
             read -r -p 'Name of the key: ' name || return 0
             name=$(trim "$name")
@@ -2183,7 +2272,7 @@ prompt_add() {
             ;;
         "") return 0 ;;
         *)
-            printf 'Type s or k.\n'
+            printf 'Type s, k or t.\n'
             return 0
             ;;
     esac
@@ -2257,7 +2346,7 @@ menu_rows() {
             cells+=("$EMAIL")
         fi
         cells+=("$PLAN")
-        if [ "$PLAN" = key ]; then
+        if [ "$PLAN" = key ] || [ "$PLAN" = token ]; then
             cells+=("")
         elif [ "$ENDS" = "signed out" ]; then
             cells+=("$ENDS")

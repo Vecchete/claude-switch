@@ -32,7 +32,8 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
 - `claude` signs in and refreshes the logins. claude-switch itself asks for what an account has left,
   and gives a session of Remote Control back the name of its Claude Code session after a switch: the
   access token of a claude.ai account goes to `https://api.anthropic.com/api/oauth/usage` and
-  `https://api.anthropic.com/v1/sessions/ID` only, never to `ANTHROPIC_BASE_URL`, and a gateway key to the
+  `https://api.anthropic.com/v1/sessions/ID` only, never to `ANTHROPIC_BASE_URL`, a long-lived token to
+  `https://api.anthropic.com/v1/messages` only, in a request that asks for no output, and a gateway key to the
   `/key/info` of its own gateway. The Chrome host sends the claude.ai cookies of the browser to
   `https://claude.ai/api/account` only, to learn which account a session belongs to.
 - With automatic switching on, `~/.claude/settings.json` holds a hook that runs `claude-switch hook` when

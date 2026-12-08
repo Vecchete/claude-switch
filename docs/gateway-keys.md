@@ -3,7 +3,8 @@
 Claude Code can reach Claude through an LLM gateway such as LiteLLM instead of a claude.ai login. The
 key, the URL and the model names of the gateway go in the `env` of `~/.claude/settings.json`, and Claude
 Code takes that key before the claude.ai login. claude-switch keeps such a key as an account, so a
-switch moves between gateway keys and claude.ai accounts the same way.
+switch moves between gateway keys and claude.ai accounts the same way. It keeps a
+[long-lived token](#a-long-lived-token) of a subscription, which `claude setup-token` prints, the same way too.
 
 ## What a key holds
 
@@ -17,6 +18,7 @@ A gateway key account is the set of these entries of the `env`:
 | `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL` | The models the gateway serves |
 | `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` | What the aliases `haiku`, `sonnet` and `opus` mean on that gateway |
 | `ANTHROPIC_CUSTOM_HEADERS` | Headers, for a gateway that takes its key in a header |
+| `CLAUDE_CODE_OAUTH_TOKEN` | A long-lived token of a subscription, alone, see [A long-lived token](#a-long-lived-token) |
 
 The other entries of `env` and the rest of `settings.json` are yours, not the key's, and a switch leaves
 them alone. Each key is one file, `~/.claude-accounts/key_<name>.json`, mode 600.
@@ -75,6 +77,45 @@ and model names stay. When the key is the active one, `settings.json` gets the n
 `key remove NAME` forgets a key. When it's the active one, its entries are emptied in `settings.json`
 first, so Claude Code uses the claude.ai login again. `claude-switch delete NAME`, or `d` in the prompt,
 does the same, and takes the key's readings with it.
+
+## A long-lived token
+
+`claude setup-token` signs in a Pro, Max, Ultra, Team or Enterprise subscription in the browser and prints a
+token that lasts a year, `sk-ant-oat01-...`, for a machine where no browser can sign in, CI or a dev container
+for instance. Claude Code takes it from `CLAUDE_CODE_OAUTH_TOKEN`, after a gateway token, an API key and
+`apiKeyHelper`, and before the claude.ai login, see
+[Claude Code's authentication](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token).
+claude-switch keeps it as a key whose one entry is `CLAUDE_CODE_OAUTH_TOKEN`:
+
+```bash
+claude setup-token                     # prints the token, in the browser of a machine that has one
+claude-switch key add ci               # paste it: sk-ant-oat01-... is known as a long-lived token
+pass show claude/ci | claude-switch key add ci2 --token
+claude-switch ci                       # switch to it
+```
+
+A token that starts with `sk-ant-oat` is a long-lived token, and `--token` takes any other as one. It goes
+to the Anthropic API as it is, so `--like`, `--base-url`, `--api-key` and `--env` are refused with it, and a
+gateway key never takes it with `key renew`. In the prompt, `a` then `t` asks for one. `key renew NAME` gives it
+a new token, `key remove NAME` forgets it, and `list` shows it as `token`, with `long-lived token` in place of an
+email.
+
+A switch to it puts the token in the `env` of `settings.json` and empties the gateway entries there, a switch
+away empties it to `""`. Running sessions follow both ways at their next request, as with a key: checked with
+Claude Code 2.1.339, which took the token in, then lost it to `Not logged in` once emptied, then took it again.
+The claude.ai login in `~/.claude` stays as it was. `claude auth status` says `oauth_token` while the token is
+the active account.
+
+What it has left is read from the `anthropic-ratelimit-unified-*` headers the Anthropic API answers with, since
+the usage endpoint refuses such a token: a request with the token that asks for no output, which counts a few
+tokens of input against its subscription. See [auto.md](auto.md#what-it-reads-and-from-where). It ranks as the
+plan it was made on, Ultra or Max, never as a key.
+
+Remote Control can't run on a long-lived token: the token can't start it, `/remote-control` needs the claude.ai
+login. A session that has Remote Control on can lose it once the machine is on the token, and `/remote-control`
+in that session brings it back once the machine is on a claude.ai account again. So
+[automatic switching](auto.md) doesn't go to a better long-lived token while a session has Remote Control on,
+until the account in use runs out. Its claude.ai connectors don't load either. MCP servers of your own do.
 
 ## Switching
 
@@ -242,12 +283,15 @@ gateway with the key itself, LiteLLM's: what it spent, its budget and when the b
 gateway may not answer it, so `LEFT` shows `-` for its keys. No API gives out the credit an Anthropic API
 key has left, so `LEFT` shows `not readable` for one: the Billing page of the Claude Console shows it.
 [Automatic switching](auto.md) counts a key as having room while it's under its budget, and an Anthropic
-API key until a request says its credit is too low.
+API key until a request says its credit is too low. A long-lived token shows what its subscription has left
+of its week, and counts as having room while it has some, as a claude.ai account does.
 
 ## Limits
 
 - claude.ai in Chrome and Claude Desktop don't use gateway keys, so a switch to a key leaves them on
   their account.
+- Remote Control and claude.ai connectors don't run on a long-lived token.
+- The [Windows port](../windows/README.md) has no long-lived tokens yet.
 - The [Windows port](../windows/README.md) has gateway keys too. There `settings.json` takes the ACL of its
   folder rather than a mode, owner and group, and one marked read-only stops a switch to or from a key
   before anything changes, see [What differs from Linux](../windows/README.md#what-differs-from-linux).

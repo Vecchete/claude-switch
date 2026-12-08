@@ -21,8 +21,8 @@ tests/run.sh switch keys     # some of them
 |---|---|---|
 | `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status`, and `~/.claude.json` and the login behind symbolic links, shared in a group |
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
-| `test-keys.sh` | `keys` | Gateway keys: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
-| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint and a stand-in gateway, Claude Code's own reading, the order of the accounts, refusals, open sessions |
+| `test-keys.sh` | `keys` | Gateway keys and long-lived tokens: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
+| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions |
 | `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
 | `test-prompt.sh` | `prompt` | The list `claude-switch` opens in a terminal, driven by its keys through `script`: choosing, switching, moving the accounts and keeping their order, the checkboxes, `a`, `r` and `d`, Esc, Ctrl+D and Ctrl+C, how it draws over itself, in a narrow terminal and with `TERM=dumb` |
 | `test-chrome-host.py` | `chrome-host` | The Chrome host, with a stand-in extension, a stand-in claude.ai and a cookie jar |
@@ -172,6 +172,15 @@ real services and apps:
   the next switch the seven sessions all got Remote Control back and none asked, among them one that started on
   the account the machine moved away from, busy with a turn whose requests kept going out. Claude Code checks
   the owner before each request, so without the approval that turn would have stopped.
+- Claude Code 2.1.339, with a long-lived token of `claude setup-token` in a configuration folder of its own: an
+  interactive session started on `CLAUDE_CODE_OAUTH_TOKEN` in the `env` of its `settings.json` answered, said
+  `Not logged in` at its next message once the entry was emptied to `""`, and answered again once the token was
+  back, without a restart. `claude auth status` says `oauth_token` for the token, before a claude.ai login, and
+  `claude.ai` once it's emptied. With the token, `/api/oauth/usage` and `/api/oauth/profile` answer 403,
+  `claude remote-control` can't start, and a `POST /v1/messages` with `max_tokens` 0, Claude Code's system prompt
+  and `anthropic-beta: oauth-2025-04-20` answers 200 with no output and the `anthropic-ratelimit-unified-*`
+  headers: the 5-hour and the 7-day windows, each with its utilization, a fraction, its reset in seconds and its
+  status. A model that doesn't exist answers 404 without them.
 - Claude Code 2.1.327 and 2.1.330: `ctrl+x ctrl+r` bound to `command:<name>` runs a skill of
   `~/.claude/skills` with `disable-model-invocation: true`, written after the session started, as a prompt
   typed at the prompt, and leaves the text at the prompt as it was. The record of the session in

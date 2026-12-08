@@ -46,7 +46,9 @@ Until you set an order of your own, the accounts are of three kinds, ranked by d
 | `max` | Max, Pro, Team and the other plans, which have a 5-hour limit |
 
 A subscription counts as `ultra` when its plan is Ultra, or when its usage shows no 5-hour window. An Ultra
-account that isn't verified yet still has a 5-hour limit, and when it meets it, it's refused like any other.
+account that isn't verified yet still has a 5-hour limit, and when it meets it, it's refused like any other. A
+[long-lived token](gateway-keys.md#a-long-lived-token) is the login of a subscription, so it's of the kind of its
+plan, never `key`: `ultra` when its reading shows no 5-hour window, `max` when it shows one.
 
 `claude-switch auto order KIND...` puts those kinds first, in the order given, on this machine. The kinds left
 out follow in the default order, so `claude-switch auto order max` ranks Max and the other plans first, then
@@ -187,7 +189,9 @@ of a turn: in tmux, and outside tmux once the claude-switch-remote service is in
 session gets `/after-switch`, which tells it the account changed: the session a limit stopped carries on with its
 work, wrapped up or cut off, and another sends its last reply again. While a session nothing can reach has
 Remote Control on, the machine doesn't go to a better claude.ai account until the one in use runs out, since
-nothing could bring Remote Control back there. See [switch.md](switch.md#running-sessions).
+nothing could bring Remote Control back there. See [switch.md](switch.md#running-sessions). Remote Control can't
+run on a long-lived token at all, so while any session has it on, in tmux too, the machine doesn't go to a better
+long-lived token either until the account in use runs out.
 
 When the session that met the limit runs in Claude Desktop, in its Code tab, the hook runs inside Desktop, and
 closing Desktop would end the hook with the session. So the machine moves on, Desktop stays on its account, and
@@ -200,14 +204,19 @@ comes along.
 | Account | What it reads | From |
 |---|---|---|
 | claude.ai subscription | The week, the 5-hour window and the weekly limits of models, with their reset times | `https://api.anthropic.com/api/oauth/usage`, the endpoint the `/usage` of Claude Code reads, with the access token of that account. For the account Claude Code is on, Claude Code's own last reading in `~/.claude.json` first, when it's the newer one |
+| Long-lived token | The week, the 5-hour window and the weekly limits of models, with their reset times | The `anthropic-ratelimit-unified-*` headers of `https://api.anthropic.com/v1/messages`, answered to a request with the token itself that asks for no output, `max_tokens` 0, of Claude Haiku. The usage endpoint refuses such a token |
 | Gateway key | What the key spent, its budget and when it resets | `<gateway>/key/info`, then `/key/info` at the root of the gateway, with the key itself. LiteLLM answers it, other gateways may not |
 | Anthropic API key, key in headers | Nothing | |
 
-A login goes to Anthropic only, never to `ANTHROPIC_BASE_URL`, and a key only to its own gateway. Anthropic
-doesn't document the usage endpoint and refuses frequent calls, so it's read at most every 4 minutes per account
-while the watch runs, a full account too, since a limit reset can give it room before its reset time. `list` and
-the prompt read it again when the last reading is older than 5 minutes. An access token that ran out is left to
-the background refresh. A reading that fails keeps what was known.
+A login goes to Anthropic only, never to `ANTHROPIC_BASE_URL`, a long-lived token too, and a key only to its own
+gateway. Anthropic doesn't document the usage endpoint and refuses frequent calls, so it's read at most every 4
+minutes per account while the watch runs, a full account too, since a limit reset can give it room before its
+reset time. `list` and the prompt read it again when the last reading is older than 5 minutes. A long-lived token
+is read as often, and each reading counts a few tokens of input against its subscription, about 30 on Claude
+Haiku. A limit used up answers `429` with the same headers, which are read too. An access token that ran out is
+left to the background refresh. A reading that fails keeps what was known. A long-lived token the API refuses,
+revoked, past its year or of a plan that ended, is never chosen until a reading takes it again: `claude-switch
+key renew NAME` gives it a new one.
 
 ## What list shows
 
@@ -222,6 +231,7 @@ the background refresh. A reading that fails keeps what was known.
 | `refused until 17:20` | A session met a limit of this account, which waits until then |
 | `5-hour limit until 17:20` | With the 5-hour limit counted, its 5 hours are used up until then, while its week still has room |
 | `signed out` | It needs a new sign-in, see [refresh.md](refresh.md) |
+| `token refused` | The API refused the long-lived token at its last reading: `claude-switch key renew NAME` gives it a new one |
 | `not readable` | An Anthropic API key: no API gives out the credit it has left, the Billing page of the Claude Console shows it |
 | `-` | Nothing to read: a key in headers only, or no answer |
 

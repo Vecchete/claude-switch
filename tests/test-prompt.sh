@@ -257,9 +257,22 @@ check "a, a name already used: refused before the URL" 'plain | grep -q "Another
 drive "$KEYS" a "$KIND" 'k\n' "$NAME" 'k11\n' "$URL" 'ftp://gw11.example\n' "$KEYS" q
 check "a, a URL without http: refused" 'plain | grep -q "A gateway URL starts with https:// or http://." && [ ! -e "$STORE/key_k11.json" ]'
 drive "$KEYS" a "$KIND" '\n' "$KEYS" q
-check "a, Enter: back to the list, nothing said" '! plain | grep -q "Type s or k" && [ "$(listings)" = 2 ]'
+check "a, Enter: back to the list, nothing said" '! plain | grep -q "Type s, k or t" && [ "$(listings)" = 2 ]'
 drive "$KEYS" a "$KIND" 'x\n' "$KEYS" q
-check "a, another answer: says what to type" 'plain | grep -q "Type s or k."'
+check "a, another answer: says what to type" 'plain | grep -q "Type s, k or t."'
+# t keeps a long-lived token of a subscription, which claude setup-token prints, asked as one.
+drive "$KEYS" a "$KIND" 't\n' 'Name of the token: ' 'tk1\n' "$SWITCH" '\n' "Long-lived token for tk1: " \
+    'tk1-secret\n' "$KEYS" q
+check "a: the question offers a long-lived token" 'plain | grep -q "t) A long-lived token of a subscription, from claude setup-token"'
+check "a, t: kept as a long-lived token, whatever it starts with" \
+    '[ "$(jq -c .env "$STORE/key_tk1.json")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"tk1-secret\"}" ] \
+    && plain | grep -q "Kept the long-lived token tk1" && [ "$(listings)" = 2 ]'
+check "a, t: its row says token, and no sign-in end" \
+    'plain | grep -E "^ [ >] +[0-9]+\) tk1 " | tail -n 1 | grep -q " token " \
+    && ! plain | grep -E "^ [ >] +[0-9]+\) tk1 " | grep -q "until"'
+drive "$KEYS" a "$KIND" 'T\n' 'Name of the token: ' 'gw1\n' "$KEYS" q
+check "a, t, a name already used: refused at once" \
+    'plain | grep -q "Another account is already called gw1" && ! plain | grep -q "Long-lived token for"'
 rm -f "$T/calls"
 drive "$KEYS" a "$KIND" 's\n' "$SWITCH" '\n' "$KEYS" q
 check "a, s: a sign-in" 'grep -qx "auth login" "$T/calls"'

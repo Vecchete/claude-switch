@@ -3,9 +3,11 @@
 
 A claude.ai account is read from the endpoint Claude Code's /usage reads, with the account's own access token.
 Claude Code keeps its last reading of the account it is on in ~/.claude.json, which goes first while it is the
-newer one. A gateway key is read from the /key/info of its gateway, LiteLLM's, with the key itself. An Anthropic
-API key has nothing to read: Anthropic gives out no remaining credit, so left says it's not readable, and it
-counts as available until a request says otherwise. Nothing here sends a login anywhere but to the one that
+newer one. A gateway key is read from the /key/info of its gateway, LiteLLM's, with the key itself. A long-lived
+token, from claude setup-token, can't read that endpoint: it's read from the anthropic-ratelimit-unified-* headers
+the Anthropic API answers the smallest request with, one that asks for no output, made with the token itself. An
+Anthropic API key has nothing to read: Anthropic gives out no remaining credit, so left says it's not readable, and
+it counts as available until a request says otherwise. Nothing here sends a login anywhere but to the one that
 issued it.
 
 The readings are kept in ~/.claude-accounts/.usage, one file per account, and a refusal a session met beside it.
@@ -15,9 +17,10 @@ The week counts, and with --five-hour the 5-hour window of a plan too. The best 
 with room in an order of your own, the file --saved names, one account file name a line: the accounts it names
 come first, in its order, the others after them. Without one, or for the accounts it doesn't name, the order is by
 kind, by default: ultra, a subscription with no 5-hour window, then key, an API or gateway key, then max, a
-subscription with a 5-hour window (Max, Pro, Team). Within a kind, the account the machine is on stays while it
-has room, so one runs out before the next one starts. Among the others, what expires first goes first: the week
-that resets soonest, a gateway budget that resets before one that doesn't, credit nobody can read last.
+subscription with a 5-hour window (Max, Pro, Team). A long-lived token is the subscription it was made on, ultra or
+max as its reading shows. Within a kind, the account the machine is on stays while it has room, so one runs out
+before the next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway
+budget that resets before one that doesn't, credit nobody can read last.
 
     usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not
     usage.py read [--max-age S] [--timeout S] FILE...
@@ -53,8 +56,9 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           the account, when it names two accounts kept here, as the user would:
                                           Continue, and don't ask again, then Continue. Prints back, lost or told, a
                                           tab and the name of each session, exit 1 when another restore runs
-    usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
-                                          without the service, one name a line, exit 1 when there are none
+    usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
+                                          without the service, or with --all every one: Remote Control can't run on
+                                          a long-lived token. One name a line, exit 1 when there are none
 """
 import argparse
 import concurrent.futures
@@ -87,7 +91,14 @@ ANTHROPIC = (os.environ.get("CLAUDE_SWITCH_ANTHROPIC_URL") or "https://api.anthr
 AGENT = "claude-switch"
 KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
            "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-           "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS")
+           "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN")
+# What a long-lived token is read with: the headers of a request to the Anthropic API that asks for no output, which the
+# API takes from a token of Claude Code only with Claude Code's system prompt. The model is the smallest, the next one
+# when the API retired it.
+PROBE_MODELS = tuple(dict.fromkeys(filter(None, (os.environ.get("CLAUDE_SWITCH_PROBE_MODEL"), "claude-haiku-5-5",
+                                                 "claude-haiku-4-5"))))
+CLAUDE_CODE = "You are Claude Code, Anthropic's official CLI for Claude."
+UNIFIED = "anthropic-ratelimit-unified-"
 ULTRA_TIER = "default_claude_max_20x"
 # The kinds of account, in the order they rank by default.
 KINDS = ("ultra", "key", "max")
@@ -232,6 +243,13 @@ def epoch_ms(value):
 
 def is_key(account):
     return account.get("kind") == "key"
+
+
+def is_token(account):
+    """True for a long-lived token, from claude setup-token, which a key account keeps in CLAUDE_CODE_OAUTH_TOKEN: the
+    login of a claude.ai subscription, which Claude Code takes after a gateway token or an API key."""
+    env = key_env(account) if is_key(account) else {}
+    return "CLAUDE_CODE_OAUTH_TOKEN" in env and not (env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY"))
 
 
 def key_env(account):
@@ -384,6 +402,66 @@ def read_gateway(account, timeout):
     raise ValueError("no key info")
 
 
+def parse_unified(headers):
+    """The week, the 5-hour window and the weekly limits of models, shaped as parse_usage shapes them, from the
+    anthropic-ratelimit-unified-* headers the Anthropic API answers a subscription with: for each window, 7d, 5h or
+    7d_MODEL, its utilization, a fraction, its reset, in seconds, and its status, rejected once it's used up."""
+    windows = {}
+    for name, value in headers.items():
+        name = name.lower()
+        if name.startswith(UNIFIED):
+            window, _, field = name[len(UNIFIED):].rpartition("-")
+            windows.setdefault(window, {})[field] = str(value).strip()
+
+    def limit(fields):
+        used = number(fields.get("utilization"))
+        used = None if used is None else used * 100
+        if fields.get("status") == "rejected":
+            used = max(used or 0.0, 100.0)
+        resets = number(fields.get("reset"))
+        return {"used": used, "resets": int(resets * 1000) if resets else None}
+
+    weekly = limit(windows["7d"]) if "7d" in windows else None
+    if weekly is None or weekly["used"] is None:
+        raise ValueError("no week in it")
+    scoped = [{**limit(fields), "name": window[3:].replace("_", " ").capitalize()}
+              for window, fields in sorted(windows.items()) if window.startswith("7d_") and len(window) > 3]
+    return {"weekly": weekly, "window": limit(windows["5h"]) if "5h" in windows else None, "scoped": scoped}
+
+
+def post_headers(url, body, headers, timeout):
+    """The headers of the answer to a POST of BODY, as JSON."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"User-Agent": AGENT, "Accept": "application/json",
+                                              "Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(1_000_000)
+        return response.headers
+
+
+def read_token(account, timeout):
+    """What the subscription of a long-lived token has left. Its token may not read the usage endpoint, so it asks the
+    Anthropic API for no output, which costs a few tokens of input, and reads the headers of the answer. A limit used
+    up answers 429, with the same headers. The request goes to the Anthropic API alone, the one that issued the
+    token, never to a gateway. A model the API retired gives way to the next one."""
+    headers = {"Authorization": f"Bearer {key_env(account)['CLAUDE_CODE_OAUTH_TOKEN']}",
+               "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20"}
+    for model in PROBE_MODELS:
+        body = {"model": model, "max_tokens": 0, "system": [{"type": "text", "text": CLAUDE_CODE}],
+                "messages": [{"role": "user", "content": "hi"}]}
+        try:
+            return parse_unified(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                try:
+                    return parse_unified(error.headers)
+                except ValueError:
+                    raise error from None
+            if error.code != 404 or model == PROBE_MODELS[-1]:
+                raise
+    raise ValueError("no model to ask")
+
+
 def spent(limit, now):
     """When LIMIT, a week or a 5-hour window, has room again once it's used up, None while it has room or after its
     reset. One used up that says no reset waits a quarter of an hour."""
@@ -416,11 +494,14 @@ def reset_since(reading, now):
 
 
 def read_one(file, account, previous, timeout):
-    """Reads FILE from its endpoint or its gateway. A reading that fails keeps what was known, and says why."""
+    """Reads FILE from its endpoint, its gateway or the headers of the API. A reading that fails keeps what was known,
+    and says why."""
     now = now_ms()
     reading = dict(previous)
     try:
-        if is_key(account):
+        if is_token(account):
+            reading.update(read_token(account, timeout), at=now, source="headers", error=None, rejected=None)
+        elif is_key(account):
             reading.update(read_gateway(account, timeout), at=now, source="gateway", error=None)
         else:
             reading.update(read_claude(account, timeout), at=now, source="endpoint", error=None)
@@ -428,6 +509,9 @@ def read_one(file, account, previous, timeout):
         reading.update(error=str(error), errorAt=now)
     except Exception as error:
         reading.update(error=failure(error), errorAt=now)
+        if is_token(account) and isinstance(error, urllib.error.HTTPError) and error.code in (401, 403):
+            # The API refused the token itself: revoked, past its year, or its plan ended. key renew gives a new one.
+            reading["rejected"] = now
     write_private(reading_path(file), reading)
 
 
@@ -446,7 +530,7 @@ def command_read(arguments):
     jobs = []
     for file in arguments.files:
         account = load(file)
-        if account is None or (is_key(account) and gateway_of(account) is None):
+        if account is None or (is_key(account) and not is_token(account) and gateway_of(account) is None):
             continue
         previous = latest(file, account)
         newest = max(previous.get("at") or 0, previous.get("errorAt") or 0)
@@ -491,9 +575,11 @@ def refused_until(file, now):
     return None
 
 
-def signed_out(account, now):
+def signed_out(account, now, reading=None):
+    """True for an account whose login is no more: a claude.ai account signed out or past the end of its sign-in, a
+    long-lived token the API refused at its last READING."""
     if is_key(account):
-        return False
+        return is_token(account) and bool((reading or {}).get("rejected"))
     login = (account.get("login") or {}).get("claudeAiOauth") or {}
     ends = login.get("refreshTokenExpiresAt") or 0
     return bool(account.get("dead")) or not login.get("refreshToken") or (0 < ends < now)
@@ -510,7 +596,7 @@ def no_window(account, reading):
 
 
 def kind_of(account, reading):
-    if is_key(account):
+    if is_key(account) and not is_token(account):
         return "key"
     return "ultra" if no_window(account, reading) else "max"
 
@@ -528,7 +614,7 @@ def rank(file, account, reading, now, order=KINDS, active=None):
     """(the place of its kind in the order, then whether the machine is on it, then what expires first) for an
     account with room, smaller first."""
     place = (order.index(kind_of(account, reading)), 0 if active is not None and file == active else 1)
-    if is_key(account):
+    if is_key(account) and not is_token(account):
         budget = (reading or {}).get("budget")
         if budget and budget.get("max") is not None:
             expires = (0, budget["resets"]) if budget.get("resets") else (1, 0)
@@ -545,9 +631,10 @@ def rank(file, account, reading, now, order=KINDS, active=None):
 
 
 def usable(file, account, now, window=False):
-    if signed_out(account, now) or refused_until(file, now):
+    reading = load(reading_path(file))
+    if signed_out(account, now, reading) or refused_until(file, now):
         return False
-    return full_until(load(reading_path(file)), now, window) is None
+    return full_until(reading, now, window) is None
 
 
 def saved_order(path):
@@ -607,10 +694,10 @@ def left_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return f"refused until {when(refusal['until'])}"
-    if signed_out(account, now):
-        return "signed out"
     reading = load(reading_path(file)) or {}
-    if is_key(account):
+    if signed_out(account, now, reading):
+        return "token refused" if is_token(account) else "signed out"
+    if is_key(account) and not is_token(account):
         budget = reading.get("budget")
         if not budget:
             return "not readable" if anthropic_api_key(account) else "-"
@@ -649,9 +736,9 @@ def why_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return phrase(refusal.get("phrase") or "refused a session", refusal["until"])
-    if signed_out(account, now):
-        return "is signed out"
     reading = load(reading_path(file))
+    if signed_out(account, now, reading):
+        return "had its token refused" if is_token(account) else "is signed out"
     until = full_until(reading, now, window)
     if until is None:
         return None
@@ -703,7 +790,7 @@ def command_refuse(arguments):
     text, until = "hit a usage limit", now + HOLDS["limit"]
     # The limits that stopped the account, which a limit reset can give back before they reset.
     limits = []
-    if reason == "rate_limit" and is_key(account):
+    if reason == "rate_limit" and is_key(account) and not is_token(account):
         text, until = "hit a rate limit", now + HOLDS["rate"]
     elif reason == "rate_limit":
         read_one(file, account, latest(file, account), arguments.timeout)
@@ -739,10 +826,11 @@ def command_first(arguments):
     soonest = None
     for file in arguments.files:
         account = load(file)
-        if not account or signed_out(account, now):
+        reading = load(reading_path(file))
+        if not account or signed_out(account, now, reading):
             continue
         refusal = refused_until(file, now)
-        full = full_until(load(reading_path(file)), now, arguments.five_hour)
+        full = full_until(reading, now, arguments.five_hour)
         until = max(refusal["until"] if refusal else 0, full or 0)
         if until and (soonest is None or until < soonest[0]):
             soonest = (until, label(account))
@@ -1181,9 +1269,9 @@ def command_remote_save(arguments):
 
 def command_remote_held(arguments):
     """The sessions a switch would take Remote Control from for good: outside tmux, unless the root service can press
-    the key there."""
+    the key there, or with --all every one, as a switch to a long-lived token does, where Remote Control can't run."""
     held = [name_of(session) for session in with_remote_control()
-            if not in_its_pane(session) and not through_root(session, ("bound", "free"))]
+            if arguments.all or (not in_its_pane(session) and not through_root(session, ("bound", "free")))]
     for name in held:
         print(name)
     return 0 if held else 1
@@ -1341,7 +1429,9 @@ def main(argv):
     why = commands.add_parser("why")
     why.add_argument("--five-hour", action="store_true")
     why.add_argument("file")
-    commands.add_parser("remote").add_argument("step", choices=("save", "restore", "held"))
+    remote = commands.add_parser("remote")
+    remote.add_argument("step", choices=("save", "restore", "held"))
+    remote.add_argument("--all", action="store_true")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
         return {"save": command_remote_save, "restore": command_remote_restore,

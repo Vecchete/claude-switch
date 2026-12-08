@@ -568,5 +568,90 @@ check "key remove of a claude.ai account: says how to forget it" \
 
 # A key another tool writes while the prompt waits is in test-prompt.sh too.
 
+# A long-lived token, which claude setup-token prints, is the login of a subscription that claude takes from
+# CLAUDE_CODE_OAUTH_TOKEN, before the claude.ai login and after a gateway token. It's kept as a key, and goes to the
+# Anthropic API as it is.
+fresh token
+TOK=$HOME/.claude-accounts/key_tok.json
+printf 'sk-ant-oat01-T1-secret\n' | "$SCRIPT" key add tok > "$T/out" 2>&1
+check "token: known by its prefix, kept in CLAUDE_CODE_OAUTH_TOKEN alone" \
+    '[ "$(jq -c ".env | keys" "$TOK")" = "[\"CLAUDE_CODE_OAUTH_TOKEN\"]" ] && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$TOK")" = sk-ant-oat01-T1-secret ]'
+check "token: says what it kept" 'grep -q "^Kept the long-lived token tok. Switch to it with: claude-switch tok$" "$T/out"'
+check "token: the file is private" '[ "$(stat -c %a "$TOK")" = 600 ]'
+check "token: add prints no token" no_secret
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: listed as a long-lived token" 'grep -qE "^  tok +long-lived token +token " "$T/out"'
+(cd / && "$SCRIPT" tok) > "$T/out" 2>&1
+check "token: switched, and said Remote Control doesn't run on it" \
+    'grep -q "^Switched to tok, a long-lived token. Remote Control doesn.t run on one" "$T/out"'
+check "token: in settings, the gateway entries emptied" \
+    '[ "$(env_of CLAUDE_CODE_OAUTH_TOKEN)" = sk-ant-oat01-T1-secret ] \
+    && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_SONNET_MODEL'
+check "token: claude takes it before the login" '[ "$(auth_method)" = oauth_token ]'
+check "token: marked, the login untouched" 'marked tok && [ "$(live_access)" = A-access ]'
+check "token: the account question off for new sessions" '[ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = 1 ]'
+check "token: the switch prints no token" no_secret
+"$SCRIPT" tok > "$T/out" 2>&1
+check "token: the same token again" 'grep -q "Already on tok" "$T/out"'
+"$SCRIPT" b@example.com > "$T/out" 2>&1
+check "token to a login: the token emptied, not taken out" '[ "$(live_access)" = B-access ] && emptied CLAUDE_CODE_OAUTH_TOKEN'
+check "token to a login: claude takes the login" '[ "$(auth_method)" = claude.ai ]'
+"$SCRIPT" tok >/dev/null 2>&1
+"$SCRIPT" gw1 > "$T/out" 2>&1
+check "token to a gateway key: the token emptied" \
+    '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G1-secret ] && emptied CLAUDE_CODE_OAUTH_TOKEN && marked gw1'
+printf 'sk-ant-oat01-T2-secret\n' | "$SCRIPT" key add tok2 --base-url https://gw.example > "$T/out" 2>&1
+check "token: an option of a gateway is refused" \
+    '[ ! -e "$HOME/.claude-accounts/key_tok2.json" ] && grep -q "A long-lived token goes to the Anthropic API as it is" "$T/out"'
+printf 'other-T3-secret\n' | "$SCRIPT" key add tok3 --token > "$T/out" 2>&1
+check "token: --token keeps one whatever it starts with" \
+    '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_tok3.json")" = other-T3-secret ]'
+printf 'x\n' | "$SCRIPT" key add like-tok --like tok > "$T/out" 2>&1
+check "token: --like a token is refused" '[ ! -e "$HOME/.claude-accounts/key_like-tok.json" ] && grep -q "tok is a long-lived token" "$T/out"'
+"$SCRIPT" tok >/dev/null 2>&1
+printf 'sk-ant-oat01-T4-secret\n' | "$SCRIPT" key renew tok > "$T/out" 2>&1
+check "token renew: the new token, in settings too, in the same entry" \
+    '[ "$(jq -c ".env" "$TOK")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"sk-ant-oat01-T4-secret\"}" ] \
+    && [ "$(env_of CLAUDE_CODE_OAUTH_TOKEN)" = sk-ant-oat01-T4-secret ] && marked tok'
+check "token renew: prints no token" no_secret
+mkdir -p "$HOME/.claude-accounts/.usage"
+printf '{"rejected": 1}\n' > "$HOME/.claude-accounts/.usage/key_tok3.json"
+printf 'sk-ant-oat01-T5-secret\n' | "$SCRIPT" key renew tok3 > "$T/out" 2>&1
+check "token renew: what the old token was read to have, a refusal of it, goes" \
+    'grep -q "^Renewed the long-lived token tok3.$" "$T/out" && [ ! -e "$HOME/.claude-accounts/.usage/key_tok3.json" ]'
+printf 'sk-ant-oat01-T6-secret\n' | "$SCRIPT" key renew gw2 > "$T/out" 2>&1
+check "renew a gateway key with a long-lived token: refused" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_gw2.json")" = G2-secret ] && grep -q "gw2 is a gateway key, nothing changed" "$T/out"'
+rm -f "$T/calls"
+"$SCRIPT" login tok > "$T/out" 2>&1
+check "login with a token: refused, says what renews it" \
+    'grep -q "tok is a long-lived token, it has no sign-in" "$T/out" && grep -q "key renew tok" "$T/out" && [ ! -e "$T/calls" ]'
+# A token another tool writes in settings.json, or one written there by hand: kept as an account first.
+set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T7-secret"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "an unkept token: kept as long-lived token" \
+    '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_long-lived_token.json")" = sk-ant-oat01-T7-secret ] \
+    && grep -q "held a long-lived token no account kept: it is kept as long-lived token" "$T/out" && marked "long-lived token"'
+check "an unkept token: prints no token" no_secret
+"$SCRIPT" key remove "long-lived token" > "$T/out" 2>&1
+check "token remove: the active one emptied in settings" \
+    'grep -q "^Removed the long-lived token long-lived token, and emptied its entries" "$T/out" && emptied CLAUDE_CODE_OAUTH_TOKEN \
+    && marked b@example.com'
+# Behind a token, what settings.json sets that claude takes first: apiKeyHelper, not CLAUDE_CODE_OAUTH_TOKEN itself.
+"$SCRIPT" tok >/dev/null 2>&1
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: its own entry is no override" '! grep -q "which claude uses before" "$T/out"'
+set_env '.apiKeyHelper = "echo helper"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: apiKeyHelper goes before it, said" 'grep -q "sets apiKeyHelper, which claude uses before tok" "$T/out"'
+set_env 'del(.apiKeyHelper)'
+ANTHROPIC_API_KEY=shell-key "$SCRIPT" b@example.com >/dev/null 2>&1
+ANTHROPIC_API_KEY=shell-key "$SCRIPT" tok > "$T/out" 2>&1
+check "token: an API key in the shell that settings.json doesn't cancel, warned" \
+    'grep -q "ANTHROPIC_API_KEY is set in this shell" "$T/out"'
+CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" b@example.com >/dev/null 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" tok > "$T/out" 2>&1
+check "token: another token in the shell, no warning, settings.json goes first" '! grep -q "set in this shell" "$T/out"'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]
