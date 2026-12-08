@@ -38,6 +38,21 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+# What claude-switch wrote in ~/.claude/skills/after-switch/SKILL.md from 23/11/2026 to 08/12/2026.
+EARLIER_MESSAGE = """---
+description: What claude-switch sends to each running session once it moved this machine to another Claude account
+disable-model-invocation: true
+---
+
+claude-switch moved this machine to another Claude account. If Remote Control was on here, it reconnected under
+that account, so the Claude app may be missing your last reply.
+
+If your last turn ended with a reply, send that reply again in full, as it was, without running anything. If it
+stopped before you could reply, because of an error or a usage limit, carry on from where it stopped. If I
+interrupted you, don't carry on: just say where you stopped. If there is nothing to repeat yet, say so in one line.
+"""
+
+
 def iso(ms):
     return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).isoformat()
 
@@ -306,7 +321,8 @@ def remote_checks(m, sessions):
               keybindings.stat().st_mode & 0o777 == 0o644)
         text = message.read_text() if message.exists() else ""
         check("remote save: writes /after-switch, a skill Claude doesn't run on its own",
-              "\ndisable-model-invocation: true\n" in text and "send that reply again in full" in text)
+              "\ndisable-model-invocation: true\n" in text and "send that reply again in full" in text
+              and "carry on with that work now" in text)
         check("remote save: /after-switch readable, as Claude Code writes its files",
               message.exists() and message.stat().st_mode & 0o777 == 0o644)
         message.write_text("my own words\n")
@@ -358,6 +374,15 @@ def remote_checks(m, sessions):
               == [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor", **bound}}]
               and keybindings.stat().st_mode & 0o777 == 0o600)
         check("remote save: an /after-switch the user changed stays as it is", message.read_text() == "my own words\n")
+        # The words of an earlier version give way: they had a session a usage limit stopped send its wrap-up again
+        # rather than carry on with the work (08/12/2026). The sessions it remembered stay as the switch above left them.
+        remembered = (m.store / ".remote.json").read_text()
+        message.write_text(EARLIER_MESSAGE)
+        run("save")
+        check("remote save: the words of an earlier version give way to these",
+              "carry on with that work now" in message.read_text() and message.stat().st_mode & 0o777 == 0o644)
+        message.write_text("my own words\n")
+        (m.store / ".remote.json").write_text(remembered)
         rc, out = run("held")
         check("remote held: what a switch would take for good, with no terminal of its own or in another pane",
               rc == 0 and sorted(out.split()) == ["elsewhere", "other"])

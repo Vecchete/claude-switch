@@ -848,7 +848,9 @@ MUTANTS = [
     ("message-not-written", "usage", "auto",
      '    if kept and key_bindings(write=True)[TELL] == "bound":\n        write_message()\n',
      "    if kept:\n        key_bindings(write=True)\n"),
-    ("message-over-the-users", "usage", "auto", "        if MESSAGE.exists():\n            return\n", ""),
+    ("message-over-the-users", "usage", "auto",
+     "        if MESSAGE.exists() and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:\n"
+     "            return\n", ""),
     ("message-written-crlf", "usage", "auto",
      '                  newline="\\n") as handle:\n            handle.write(MESSAGE_TEXT)\n',
      "                  newline=None) as handle:\n            handle.write(MESSAGE_TEXT)\n"),

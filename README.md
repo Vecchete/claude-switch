@@ -367,9 +367,10 @@ report a problem.
   changes, those sessions come back under a name Claude Code makes up. While one it can't reach has
   Remote Control on, automatic switching doesn't go to a better claude.ai account until the one in use
   runs out. A phone or another browser shows the sessions once it's signed in to the new account.
-- After that switch, every running session it can reach gets `/after-switch`, which asks for its last
-  reply again: one turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again)
-  says how to change its words or turn it off.
+- After that switch, every running session it can reach gets `/after-switch`, which tells it the account
+  changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
+  turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change
+  its words or turn it off.
 - What a subscription has left comes from an endpoint Anthropic doesn't document. When it changes, `list`
   shows `-` and automatic switching moves on only when a session meets a limit.
 - Automatic switching wakes a session through a `StopFailure` hook with `asyncRewake`, checked with Claude

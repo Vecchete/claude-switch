@@ -770,7 +770,14 @@ MUTANTS = [
     ("message-not-written", "usage", "usage",
      '    if kept and key_bindings(write=True)[TELL] == "bound":\n        write_message()\n',
      "    if kept:\n        key_bindings(write=True)\n"),
-    ("message-over-the-users", "usage", "usage", "        if MESSAGE.exists():\n            return\n", ""),
+    ("message-over-the-users", "usage", "usage",
+     "        if MESSAGE.exists() and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:\n"
+     "            return\n", ""),
+    # The words of an earlier version had a session a usage limit stopped send its wrap-up again (08/12/2026).
+    ("message-earlier-kept", "usage", "usage",
+     " and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:", ":"),
+    ("message-wrap-up-sent-again", "usage", "usage", "carry on with that work now, from where it stopped",
+     "send that reply again, from where it stopped"),
     ("message-unreadable", "usage", "usage", "        os.chmod(temporary, 0o644)\n", ""),
     ("message-run-by-claude", "usage", "usage", "disable-model-invocation: true\n---\n", "---\n"),
     ("usage-window-refusal-unnamed", "usage", "usage",

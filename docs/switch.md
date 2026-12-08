@@ -134,18 +134,26 @@ browsers keep the account they're on.
 
 ### The last reply again
 
-The Claude app can miss the last reply of a session once Remote Control is back, so claude-switch asks
-every running session for it. A few seconds after Remote Control is back, or right after the switch in a
-session that didn't have it, it presses `Ctrl+X Ctrl+R` the same way as the other key. That runs
-`/after-switch`, a skill it writes in `~/.claude/skills/after-switch/SKILL.md`, as if you typed it:
+The Claude app can miss the last reply of a session once Remote Control is back, and a session a usage limit
+stopped waits for that limit to reset, so claude-switch tells every running session that the account changed. A
+few seconds after Remote Control is back, or right after the switch in a session that didn't have it, it presses
+`Ctrl+X Ctrl+R` the same way as the other key. That runs `/after-switch`, a skill it writes in
+`~/.claude/skills/after-switch/SKILL.md`, as if you typed it:
 
-> claude-switch moved this machine to another Claude account. If Remote Control was on here, it
-> reconnected under that account, so the Claude app may be missing your last reply.
+> claude-switch moved this machine to another Claude account, so a usage limit of the account it left doesn't
+> stop you anymore. If Remote Control was on here, it reconnected under that account, so the Claude app may be
+> missing your last reply.
 >
-> If your last turn ended with a reply, send that reply again in full, as it was, without running
-> anything. If it stopped before you could reply, because of an error or a usage limit, carry on from
-> where it stopped. If I interrupted you, don't carry on: just say where you stopped. If there is nothing
-> to repeat yet, say so in one line.
+> If a usage limit stopped your last turn with work still to do, whether it cut you off or you wrapped up early
+> with a summary of what's left, carry on with that work now, from where it stopped, as if the limit had reset.
+> Do the same if an error stopped it. If it ended with a reply and nothing was left to do, send that reply again
+> in full, as it was, without running anything. If I interrupted you, don't carry on: just say where you
+> stopped. If there is nothing to repeat yet, say so in one line.
+
+At its 5-hour limit Claude Code lets a turn wrap up: Claude stops at a point it can, and ends the turn with what's
+done and what's left. Claude Code goes on with the task by itself when the limit of that account resets, not when
+the machine moves to another account. So a session that wrapped up carries on, on the account the machine moved to,
+when `/after-switch` comes.
 
 Each session gets it once, and it takes a turn there, on the account the machine moved to. It goes
 nowhere Remote Control didn't come back, and not to a session busy with a turn when Remote Control came
@@ -153,8 +161,10 @@ back, or that started one meanwhile, from the app or at its prompt, since what t
 it happens. When the key didn't take, it tries again a little later, 3 times in all. A session nothing
 can reach, of Desktop or of an IDE, or outside tmux without the service, doesn't get it.
 
-Change the words of that file as you like: claude-switch writes it only when it isn't there. To turn
-`/after-switch` off, bind `ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`.
+Change the words of that file as you like: claude-switch writes it only when it isn't there, or when it holds the
+words of an earlier version, which a switch replaces. Those words, from 23/11/2026 to 08/12/2026, had a session
+that wrapped up at its usage limit send its wrap-up again instead of carrying on. To turn `/after-switch` off, bind
+`ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`.
 
 ### The claude-switch-remote service
 

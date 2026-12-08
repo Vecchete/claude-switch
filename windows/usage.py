@@ -63,6 +63,7 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
 import argparse
 import concurrent.futures
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -144,20 +145,28 @@ TELL = "ctrl+x ctrl+r"
 BINDINGS = {CHORD: COMMAND, TELL: "command:after-switch"}
 # What every running session gets once a switch to another claude.ai account is done, a few seconds after Remote
 # Control is back where it was on: a skill of Claude Code, which runs it as a prompt typed by the user. Claude Code
-# reads a new skill in the sessions already open too. One the user changed stays as it is.
+# reads a new skill in the sessions already open too. A session a usage limit stopped, cut off or wrapped up early
+# with work left, carries on with that work: Claude Code continues such a task on its own only once that limit resets,
+# and its wrap-up ends with a reply, which the earlier text had the session send again instead (08/12/2026).
 MESSAGE = HOME / ".claude" / "skills" / "after-switch" / "SKILL.md"
 MESSAGE_TEXT = """---
 description: What claude-switch sends to each running session once it moved this machine to another Claude account
 disable-model-invocation: true
 ---
 
-claude-switch moved this machine to another Claude account. If Remote Control was on here, it reconnected under
-that account, so the Claude app may be missing your last reply.
+claude-switch moved this machine to another Claude account, so a usage limit of the account it left doesn't stop
+you anymore. If Remote Control was on here, it reconnected under that account, so the Claude app may be missing your
+last reply.
 
-If your last turn ended with a reply, send that reply again in full, as it was, without running anything. If it
-stopped before you could reply, because of an error or a usage limit, carry on from where it stopped. If I
-interrupted you, don't carry on: just say where you stopped. If there is nothing to repeat yet, say so in one line.
+If a usage limit stopped your last turn with work still to do, whether it cut you off or you wrapped up early with a
+summary of what's left, carry on with that work now, from where it stopped, as if the limit had reset. Do the same
+if an error stopped it. If it ended with a reply and nothing was left to do, send that reply again in full, as it
+was, without running anything. If I interrupted you, don't carry on: just say where you stopped. If there is nothing
+to repeat yet, say so in one line.
 """
+# The texts earlier versions wrote, by their SHA-256, which a switch replaces with this one. One the user changed stays
+# as it is.
+EARLIER_MESSAGES = {"25d2d7ee3973259294e9cbaa9d8698e1f42c55cc5c0e9edad87374dcadea8ec6"}
 # The claude-switch-remote service, which runs as root: only root can press a key in a session outside tmux. Windows
 # needs none, since a console takes key presses from any process of the same user.
 REMOTE_SOCKET = os.environ.get("CLAUDE_SWITCH_REMOTE_SOCKET") or "/run/claude-switch-remote.sock"
@@ -1011,11 +1020,12 @@ def key_bindings(write=False):
 
 
 def write_message():
-    """Writes /after-switch when it isn't there, readable as Claude Code writes its files. One the user changed stays
-    as it is. On Windows it's written as UTF-8 with LF line ends, and it gets the ACL of its folder."""
+    """Writes /after-switch when it isn't there, or holds the text of an earlier version, readable as Claude Code writes
+    its files. One the user changed stays as it is. On Windows it's written as UTF-8 with LF line ends, and it gets the
+    ACL of its folder."""
     temporary = MESSAGE.with_name(f"{MESSAGE.name}.{os.getpid()}.tmp")
     try:
-        if MESSAGE.exists():
+        if MESSAGE.exists() and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:
             return
         MESSAGE.parent.mkdir(parents=True, exist_ok=True)
         with open(os.open(temporary, os.O_WRONLY | os.O_TRUNC | os.O_CREAT, 0o600), "w", encoding="utf-8",

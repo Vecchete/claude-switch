@@ -184,7 +184,8 @@ without asking when the switch goes from one claude.ai account to another. Its C
 it. A switch to or from a key leaves Desktop and Chrome alone. Every automatic switch shows a desktop
 notification. Remote Control comes back by itself in the sessions that had it, at their prompt or in the middle
 of a turn: in tmux, and outside tmux once the claude-switch-remote service is installed. Then every running
-session gets `/after-switch`, which asks it for its last reply again. While a session nothing can reach has
+session gets `/after-switch`, which tells it the account changed: the session a limit stopped carries on with its
+work, wrapped up or cut off, and another sends its last reply again. While a session nothing can reach has
 Remote Control on, the machine doesn't go to a better claude.ai account until the one in use runs out, since
 nothing could bring Remote Control back there. See [switch.md](switch.md#running-sessions).
 

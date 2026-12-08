@@ -149,9 +149,17 @@ for the sessions that start after, see [gateway-keys.md](gateway-keys.md#the-que
 ### A session sends its last reply again after a switch
 
 That's `/after-switch`, which claude-switch runs in every running session once Remote Control is back, so
-the Claude app shows the last reply. Change what it asks in `~/.claude/skills/after-switch/SKILL.md`, or
-turn it off: bind `ctrl+x ctrl+r` to `null` in the `Chat` context of `~/.claude/keybindings.json`. See
-[switch.md](switch.md#the-last-reply-again).
+the Claude app shows the last reply, and a session a usage limit stopped carries on with its work. Change what
+it asks in `~/.claude/skills/after-switch/SKILL.md`, or turn it off: bind `ctrl+x ctrl+r` to `null` in the `Chat`
+context of `~/.claude/keybindings.json`. See [switch.md](switch.md#the-last-reply-again).
+
+### A session that met its usage limit doesn't carry on after the switch
+
+At the limit, Claude Code lets the turn wrap up, and the session ends it with what's done and what's left.
+`/after-switch` tells it the account changed, so it carries on with what's left. Before 08/12/2026 its words had
+the session send that wrap-up again instead, and stop: the next switch replaces those words, unless you changed
+them. A session claude-switch can't reach, outside tmux without the claude-switch-remote service, gets nothing:
+type `continue` there.
 
 ### The machine stays on an account while a better one has room
 
