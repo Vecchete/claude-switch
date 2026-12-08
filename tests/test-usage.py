@@ -1191,8 +1191,9 @@ def main():
             429, {"type": "error", "error": {"type": "rate_limit_error"}},
             unified((0.6, token_ends), (0.99, token_window_ends), rejected=("5h",)))
         m.run("read", "--max-age", "0", token)
-        t = m.reading(token)
-        check("token: a 429 is read too", t["window"]["used"] == 100 and t["weekly"]["used"] == 60 and not t.get("error"))
+        t = m.reading(token) or {}
+        check("token: a 429 is read too", (t.get("window") or {}).get("used") == 100
+              and (t.get("weekly") or {}).get("used") == 60 and not t.get("error"))
         window_moment = datetime.datetime.fromtimestamp(token_window_ends / 1000)
         window_when = window_moment.strftime("%H:%M" if window_moment.date() == datetime.date.today() else "%a %H:%M")
         rc, out, _ = m.run("why", "--five-hour", token)
@@ -1214,8 +1215,9 @@ def main():
         # A 429 without the headers says so, and keeps what was known.
         Server.answers[("/v1/messages", "T-token")] = (429, {"type": "error", "error": {"type": "rate_limit_error"}})
         m.run("read", "--max-age", "0", token)
-        t = m.reading(token)
-        check("token: a 429 without headers, said, the last values stay", t["error"] == "HTTP 429" and t["weekly"]["used"] == 20)
+        t = m.reading(token) or {}
+        check("token: a 429 without headers, said, the last values stay", t.get("error") == "HTTP 429"
+              and (t.get("weekly") or {}).get("used") == 20)
         # The API refuses a token revoked, past its year or whose plan ended: never chosen until a reading takes it.
         Server.answers[("/v1/messages", "T-token")] = (401, {"type": "error", "error": {"type": "authentication_error"}})
         m.run("read", "--max-age", "0", token)
