@@ -220,7 +220,8 @@ MUTANTS = [
      "        jq -e -s --arg var \"$var\" '(.[0] // {}) | .env // {} | has($var)' \"$SETTINGS\" >/dev/null 2>&1 && continue\n",
      ""),
     ("key-switch-no-env-warning", "switch", "keys",
-     '    set_key_env "$file"\n    note_switch\n    warn_environment "$file"\n', '    set_key_env "$file"\n    note_switch\n'),
+     '    set_key_env "$file"\n    note_switch\n    dialog_off\n    warn_environment "$file"\n',
+     '    set_key_env "$file"\n    note_switch\n    dialog_off\n'),
     ("key-overrides-unsaid", "switch", "keys",
      '    remind_unkept_key\n    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n}\n',
      '    remind_unkept_key\n    remind_signins\n}\n'),
@@ -766,7 +767,7 @@ MUTANTS = [
     ("message-unreadable", "usage", "usage", "        os.chmod(temporary, 0o644)\n", ""),
     ("message-run-by-claude", "usage", "usage", "disable-model-invocation: true\n---\n", "---\n"),
     ("usage-window-refusal-unnamed", "usage", "usage",
-     '("weekly", reading.get("weekly")), ("5-hour", reading.get("window"))', '("weekly", reading.get("weekly")),'),
+     '(("weekly", "weekly"), ("window", "5-hour"))', '(("weekly", "weekly"),)'),
     ("usage-files-readable", "usage", "usage", "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)",
      "os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)"),
     # An account signed in again is ranked with the others at once, as one added is: on 2026-12-07 the machine stayed on
