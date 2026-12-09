@@ -901,9 +901,16 @@ check("add --backup-of: kept as the backup of that account", lambda: status == 0
       and answer["account"]["backup_of"] == ids["a@example.com"] and valid(answer, "account-answer"))
 token_id = ((answer or {}).get("account") or {}).get("id") or "none"
 status, answer = run(home, "backup", token_id, "--of", ids.get("b@example.com") or "none")
-check("backup --of: backs up that account now", lambda: status == 0 and answer["account"]["backup_of"] == ids["b@example.com"])
+check("backup --of: backs up that account now", lambda: status == 0 and answer["account"]["backup_of"] == ids["b@example.com"]
+      and answer["changed"] is True)
+status, answer = run(home, "backup", token_id, "--of", ids.get("b@example.com") or "none")
+check("backup --of the account it backs up already: nothing changed", lambda: status == 0
+      and answer["changed"] is False and answer["account"]["backup_of"] == ids["b@example.com"])
 status, answer = run(home, "backup", token_id, "--none")
-check("backup --none: backs up no account", lambda: status == 0 and answer["account"]["backup_of"] is None)
+check("backup --none: backs up no account", lambda: status == 0 and answer["account"]["backup_of"] is None
+      and answer["changed"] is True)
+status, answer = run(home, "backup", token_id, "--none")
+check("backup --none of a token that backs up none: nothing changed", lambda: status == 0 and answer["changed"] is False)
 status, answer = run(home, "backup", ids.get("b@example.com") or "none", "--of", ids.get("a@example.com") or "none")
 check("backup with a claude.ai account: refused, only a long-lived token backs up", lambda: status == 1
       and code_of(answer) == "invalid")

@@ -1866,7 +1866,7 @@ delete_account() {
 # automatic switching ranks it right after ACCOUNT and goes to it when the sign-in of ACCOUNT ends, and a limit one of
 # them meets holds for both, see usage.py. --none ends it. NAME (--of ACCOUNT | --none)
 cmd_backup() {
-    local file account
+    local file account="" id="" before
     if ! { [ $# -eq 3 ] && [ "$2" = --of ]; } && ! { [ $# -eq 2 ] && [ "$2" = --none ]; }; then
         fail usage "Usage: claude-switch backup NAME --of ACCOUNT, or claude-switch backup NAME --none"
     fi
@@ -1874,21 +1874,25 @@ cmd_backup() {
     read_account "$file"
     is_token "$file" \
         || fail invalid "$LABEL is no long-lived token: only one backs up a claude.ai account, nothing changed."
-    if [ "$2" = --none ]; then
-        jq 'del(.backup_of)' "$file" > "$file.tmp"
-        mv "$file.tmp" "$file"
-        printf '%s backs up no account now.\n' "$LABEL"
-    else
+    before=$(jq -r '.backup_of // ""' "$file")
+    if [ "$2" = --of ]; then
         account=$(require_account "$3") || exit 1
         ! is_key "$account" \
             || fail invalid "$3 is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
-        jq --arg id "$(jq -r '.id // ""' "$account")" '.backup_of = $id' "$file" > "$file.tmp"
+        id=$(jq -r '.id // ""' "$account")
+    fi
+    if [ "$id" != "$before" ]; then
+        jq --arg id "$id" 'if $id == "" then del(.backup_of) else .backup_of = $id end' "$file" > "$file.tmp"
         mv "$file.tmp" "$file"
+        CHANGED=yes
+    fi
+    if [ -z "$account" ]; then
+        printf '%s backs up no account now.\n' "$LABEL"
+    else
         read_account "$account"
         printf '%s backs up %s now: it comes right after it, and takes its place when its sign-in ends.\n' \
             "$(jq -r .name "$file")" "$LABEL"
     fi
-    CHANGED=yes
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
 }
 

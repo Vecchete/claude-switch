@@ -1392,8 +1392,9 @@ MUTANTS = [
      '        true \\\n            || fail invalid "$3 is no claude.ai'),
     ("backup-by-an-account", "switch", "protocol", '    is_token "$file" \\\n        || fail invalid "$LABEL is no long-lived token',
      '    true \\\n        || fail invalid "$LABEL is no long-lived token'),
-    ("backup-none-ignored", "switch", "protocol", "        jq 'del(.backup_of)' \"$file\" > \"$file.tmp\"\n",
-     "        jq '.' \"$file\" > \"$file.tmp\"\n"),
+    ("backup-none-ignored", "switch", "protocol", "'if $id == \"\" then del(.backup_of) else", "'if $id == \"\" then . else"),
+    # Asked again, it changes nothing and says so (dev-ai, 2026-12-09).
+    ("backup-same-said-changed", "switch", "protocol", '    if [ "$id" != "$before" ]; then\n', "    if true; then\n"),
     ("backup-added-unkept", "switch", "protocol", ' + (if $backed == "" then {} else {backup_of: $backed} end)', ''),
     ("backup-added-to-a-gateway-key", "switch", "protocol",
      '        [ "$method" = long-lived-token ] || fail invalid "Only a long-lived token backs up a claude.ai account."\n', ''),
