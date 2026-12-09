@@ -3247,8 +3247,8 @@ cmd_protocol() {
             + (if $start == "" then {} else {prefix: $start, placeholder: $example} end);
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
-            capabilities: ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                "refresh"],
+            capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
+                "rename", "refresh"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],

@@ -106,7 +106,8 @@ so.
 {"protocol": 1, "ok": true, "changed": false, "message": "...", "notes": [],
  "versions": [1],
  "tool": {"name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"},
- "capabilities": ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename", "refresh"],
+ "capabilities": ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
+                  "refresh"],
  "groups": ["own", "proxy"],
  "kinds": [{"id": "claude-ai", "label": "Claude subscription"}, ...],
  "methods": [{"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key",
@@ -120,7 +121,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |

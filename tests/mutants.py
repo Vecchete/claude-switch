@@ -1310,6 +1310,8 @@ MUTANTS = [
     ("token-login-kept-at-each-run", "switch", "protocol", '    ! live_token >/dev/null || return 0\n', ''),
     ("unkept-login-switched-over", "switch", "protocol",
      '        fail unwritable "~/.claude/.credentials.json holds a login no account keeps', '        : "'),
+    # Another program adds its key to the person's own group too only where the switch says it keeps one per group.
+    ("copies-unsaid", "switch", "protocol", 'capabilities: ["groups", "copies", "login",', 'capabilities: ["groups", "login",'),
 ]
 
 

@@ -236,6 +236,7 @@ check("protocol: claude-switch, the version install.sh wrote, Claude Code", answ
     "name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"})
 check("protocol: version 1", answer["versions"] == [1] and answer["protocol"] == 1)
 check("protocol: the groups own and proxy", answer["groups"] == ["own", "proxy"])
+check("protocol: copies, a key kept once in each group", "copies" in answer["capabilities"])
 check("protocol: the four ways to add an account",
       [method["id"] for method in answer["methods"]] == ["claude-ai", "long-lived-token", "api-key", "gateway-key"])
 check("protocol: a sign-in with a code, the others with a secret",
