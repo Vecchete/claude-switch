@@ -185,9 +185,11 @@ check "an option it doesn't know: usage" '[ "$rc" -eq 2 ] && grep -q "^Usage: .*
 check "--check and --root together: usage" '[ "$rc" -eq 2 ]'
 
 # The version claude-switch protocol gives: the commit of a git checkout, the one git archive wrote in an archive.
+# A copy gets files of its own, which the checks change, even where the folders next to the installer are links, as
+# tests/mutants.py lays out a mutant.
 copy_of() {
     mkdir -p "$1"
-    cp -r "$(dirname "$INSTALL")"/{bin,share,systemd} "$1"/
+    cp -rL "$(dirname "$INSTALL")"/{bin,share,systemd} "$1"/
     cp "$INSTALL" "$1/install.sh"
 }
 copy_of "$T/archive"

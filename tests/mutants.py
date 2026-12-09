@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Breaks one guard at a time and runs the suite that must catch it. A mutant that stays green is a guard
-no test holds. Every mutant undoes a behavior that a review or a live incident asked for.
+no test holds. Every mutant undoes a behavior that a review or a live incident asked for. Each suite runs first on
+its target as it is: one that fails there would kill every mutant, so its mutants count as unproven.
 
 Usage: tests/mutants.py [-j JOBS] [NAME_OR_TARGET...]   (targets: switch, host, install, desktop, worker,
 completion, usage, remote-keys, signin). The mutants of remote-keys are all killed only as root with CAP_SYS_ADMIN.
@@ -1271,11 +1272,8 @@ def suite_command(suite, target, path):
     return [str(part) for part in commands[suite]]
 
 
-def run(mutant, folder):
-    name, target, suite, old, new = mutant
-    source = TARGETS[target].read_text()
-    if source.count(old) != 1:
-        return name, suite, f"stale: the text is found {source.count(old)} times in {TARGETS[target].name}"
+def passes(name, target, suite, text, folder):
+    """True when the suite passes on TEXT in the place of the target."""
     path = pathlib.Path(folder) / f"{name}{TARGETS[target].suffix}"
     if target == "install":
         # The installer finds what it installs next to itself.
@@ -1283,11 +1281,27 @@ def run(mutant, folder):
         path.parent.mkdir()
         for part in ("bin", "share", "systemd"):
             (path.parent / part).symlink_to(ROOT / part)
-    path.write_text(source.replace(old, new))
+    path.write_text(text)
     path.chmod(0o755)
     result = subprocess.run(suite_command(suite, target, path), capture_output=True, timeout=1200,
                             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    return name, suite, "SURVIVED" if result.returncode == 0 else "killed"
+    return result.returncode == 0
+
+
+def run(mutant, folder, failing):
+    name, target, suite, old, new = mutant
+    if (target, suite) in failing:
+        return name, suite, "unproven"
+    source = TARGETS[target].read_text()
+    if source.count(old) != 1:
+        return name, suite, f"stale: the text is found {source.count(old)} times in {TARGETS[target].name}"
+    return name, suite, "SURVIVED" if passes(name, target, suite, source.replace(old, new), folder) else "killed"
+
+
+def unbroken(target, suite, folder):
+    """True when the suite passes on the target as it is, laid out as a mutant is. Where it fails, a kill proves
+    nothing."""
+    return passes(f"unbroken-{target}-{suite}", target, suite, TARGETS[target].read_text(), folder)
 
 
 def main():
@@ -1300,7 +1314,13 @@ def main():
     bad = []
     with tempfile.TemporaryDirectory(prefix="claude-switch-mutants.") as folder:
         with concurrent.futures.ThreadPoolExecutor(wanted.jobs) as pool:
-            for name, suite, outcome in pool.map(lambda m: run(m, folder), chosen):
+            pairs = sorted({(target, suite) for _, target, suite, _, _ in chosen})
+            passed = pool.map(lambda pair: unbroken(*pair, folder), pairs)
+            failing = [pair for pair, fine in zip(pairs, passed) if not fine]
+            for target, suite in failing:
+                print(f"The suite {suite} fails on {TARGETS[target].name} as it is: its mutants prove nothing.",
+                      flush=True)
+            for name, suite, outcome in pool.map(lambda m: run(m, folder, failing), chosen):
                 print(f"{outcome:8} {name} ({suite})", flush=True)
                 if outcome != "killed":
                     bad.append(name)
