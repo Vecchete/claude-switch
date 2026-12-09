@@ -1153,6 +1153,24 @@ def main():
         check("best: an order that names nothing, as without one", out.strip() == ultra)
         rc, out, _ = m.run("best", "--saved", str(m.home.parent / "none"), gw, pro, ultra)
         check("best: no order, as without one", out.strip() == ultra)
+        # A key another program adds as a fallback, last: after every account an order of your own doesn't name,
+        # whatever the kinds, until such an order names it.
+        fallback = m.key("fallback", {"ANTHROPIC_AUTH_TOKEN": "FB-token", "ANTHROPIC_BASE_URL": "https://fb.example"})
+        pathlib.Path(fallback).write_text(json.dumps({**json.loads(pathlib.Path(fallback).read_text()), "last": True}))
+        rc, out, _ = m.run("order", fallback, ultra, gw, pro)
+        check("order: a key added last after the others, a plan with a window too", out.split() == [ultra, gw, pro, fallback])
+        rc, out, _ = m.run("best", fallback, pro)
+        check("best: a key added last after a plan with a window that has room", out.strip() == pro)
+        saved.write_text(f"{pathlib.Path(gw).name}\n")
+        rc, out, _ = m.run("order", "--saved", str(saved), fallback, ultra, pro, gw)
+        check("order: a key added last after the ones your order doesn't name too", out.split() == [gw, ultra, pro, fallback])
+        saved.write_text(f"{pathlib.Path(fallback).name}\n")
+        rc, out, _ = m.run("order", "--saved", str(saved), ultra, gw, pro, fallback)
+        check("order: a key added last where your order puts it", out.split() == [fallback, ultra, gw, pro])
+        rc, out, _ = m.run("accounts", fallback, gw)
+        check("accounts: a key added last says so, another doesn't",
+              [entry.get("last") for entry in json.loads(out or "[]")] == [True, False])
+        os.remove(fallback)
 
         # With --five-hour the 5 hours of a plan count too: a window used up is no room until it resets.
         window_ends = now_ms() + 2 * HOUR

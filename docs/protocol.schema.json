@@ -181,6 +181,7 @@
             }
           }
         },
+        "last": {"type": "boolean"},
         "removable": {"type": "boolean"},
         "renamable": {"type": "boolean"}
       }

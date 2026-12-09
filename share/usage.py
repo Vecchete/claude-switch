@@ -17,7 +17,8 @@ The week counts, and with --five-hour the 5-hour window of a plan too. The best 
 with room in an order of your own, the file --saved names, one account file name a line: the accounts it names
 come first, in its order, the others after them. Without one, or for the accounts it doesn't name, the order is by
 kind, by default: ultra, a subscription with no 5-hour window, then key, an API or gateway key, then max, a
-subscription with a 5-hour window (Max, Pro, Team). A long-lived token is the subscription it was made on, ultra or
+subscription with a 5-hour window (Max, Pro, Team). An account another program added last, as a fallback, comes after
+all of those, until an order of your own names it. A long-lived token is the subscription it was made on, ultra or
 max as its reading shows. Within a kind, the account the machine is on stays while it has room, so one runs out
 before the next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway
 budget that resets before one that doesn't, credit nobody can read last.
@@ -660,7 +661,7 @@ def saved_order(path):
 
 def prioritized(files, accounts, now, order, active, saved):
     """FILES in the order the best account is taken from: the ones SAVED names first, in its order, whatever their
-    kind and whichever the machine is on, then the others as rank puts them."""
+    kind and whichever the machine is on, then the others as rank puts them, those added last after them all."""
     place = {}
     for index, name in enumerate(saved):
         place.setdefault(name, index)
@@ -669,7 +670,9 @@ def prioritized(files, accounts, now, order, active, saved):
         name = pathlib.Path(file).name
         if name in place:
             return (0, place[name])
-        return (1,) + rank(file, accounts.get(file) or {}, load(reading_path(file)), now, order, active)
+        account = accounts.get(file) or {}
+        return (2 if account.get("last") is True else 1,) + rank(file, account, load(reading_path(file)), now, order,
+                                                                  active)
 
     return sorted(files, key=key)
 
@@ -949,6 +952,7 @@ def account_answer(file, account, now, window=False):
         "file": file, "id": account.get("id") or "", "name": label(account), "group": account.get("group") or "own",
         "kind": kind, "title": title, "detail": detail, "logo": logo,
         "room": state in ("ok", "unreadable", "unknown"), "state": state, "until": seconds(until), "words": words,
+        "last": account.get("last") is True,
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
         "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
                                            "max": None if budget.get("max") is None else float(budget["max"]),

@@ -1350,6 +1350,15 @@ MUTANTS = [
      '            || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."\n',
      ''),
     ("token-shell-token-unwarned", "switch", "keys", '    ! is_token "$1" || account=/dev/null\n', ''),
+    # Another program's copy of its LLM proxy key in the person's own group ranked as a key, before their Pro and Max,
+    # so rotation took the machine there at the add (2026-12-09): one added last ranks after their accounts.
+    ("last-ranked-by-kind", "usage", "usage", '        return (2 if account.get("last") is True else 1,) + rank(',
+     '        return (1,) + rank('),
+    ("last-before-your-order", "usage", "usage", '        if name in place:\n            return (0, place[name])\n',
+     '        if name in place and (accounts.get(file) or {}).get("last") is not True:\n            return (0, place[name])\n'),
+    ("last-unlisted", "usage", "usage", '        "last": account.get("last") is True,\n', ''),
+    ("last-not-kept", "switch", "protocol", '        + (if $last == "" then {} else {last: true} end)\n', ''),
+    ("last-unsaid", "switch", "protocol", '"rename", "refresh", "last"],', '"rename", "refresh"],'),
 ]
 
 

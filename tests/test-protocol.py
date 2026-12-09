@@ -864,6 +864,27 @@ check("a token where .claude.json names an account: kept as a token, the account
       status == 0 and not list((home / ".claude-accounts").glob("a@example.com_*.json"))
       and [account["kind"] for account in answer["accounts"] if account["active"]] == ["long-lived-token"])
 
+# A key another program adds to the person's own group as a fallback, --last: it ranks after the person's accounts,
+# whatever the kinds, so rotation goes there only once they have no room, and the machine stays where it is at the add.
+home = fresh("last")
+run(home, "auto", "on")
+FALLBACK = "sk-fallback-0123456789"
+SECRETS.add(FALLBACK)
+status, answer = run(home, "protocol")
+check("the protocol says an account can be added last", lambda: "last" in answer["capabilities"])
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "proxy-copy", "--group", "own", "--last",
+                     "--field", "base_url=https://proxy.example", stdin=FALLBACK + "\n")
+status2, listed = run(home, "list")
+ranked = [(account.get("kind"), account.get("active"), account.get("last")) for account in (listed or {}).get("accounts", [])]
+check("a key added --last with rotation on: kept, last, the machine still on its account", lambda: status == 0
+      and answer["account"]["last"] is True and ranked == [("claude-ai", True, False), ("claude-ai", False, False),
+                                                          ("gateway-key", False, True)]
+      and "ANTHROPIC_AUTH_TOKEN" not in env_of(home))
+status, answer = run(home, "order", ((listed or {}).get("accounts") or [{}])[-1].get("id", "none"))
+status2, listed = run(home, "list")
+check("...named first in an order of the person's own, it goes there", lambda: status == 0
+      and listed["accounts"][0]["name"] == "proxy-copy" and listed["accounts"][0]["position"] == 1)
+
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.
 home = fresh("own-values")

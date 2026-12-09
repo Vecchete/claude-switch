@@ -322,7 +322,8 @@ From then on, the machine stays on the best account that has room left:
   have a 5-hour limit. A long-lived token ranks as the plan it was made on. `claude-switch auto order max`
   puts Max first on this machine, for instance, and takes the place of an order of your own. Within a kind,
   the account in use stays until it runs out, so one is used up before the next starts. Otherwise the
-  allowance that resets first goes first.
+  allowance that resets first goes first. A key another program adds as a fallback, with `add --last`, comes
+  after all of them until your order names it.
 - Only the week counts, unless `claude-switch auto 5-hour on`, or the second checkbox of the list, counts
   the 5-hour limit of Max, Pro and the other plans too: an account that used up its 5 hours has no room
   until they reset, so the machine moves to the next one, and comes back then.

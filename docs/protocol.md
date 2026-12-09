@@ -77,7 +77,7 @@ never repeat the `use`.
 | `protocol --json` | no | the versions, the switch, what it does, its kinds of accounts and the ways to add one |
 | `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
 | `use ID --json` | no | the account the AI tool uses now |
-| `add --method M --name NAME [--group G] [--field K=V]... [--switch] --json` | the secret | the account added |
+| `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
 | `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
 | `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
@@ -107,7 +107,7 @@ so.
  "versions": [1],
  "tool": {"name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"},
  "capabilities": ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                  "refresh"],
+                  "refresh", "last"],
  "groups": ["own", "proxy"],
  "kinds": [{"id": "claude-ai", "label": "Claude subscription"}, ...],
  "methods": [{"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key",
@@ -121,7 +121,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -158,6 +158,7 @@ so.
 | `held` | the account a switch by hand holds while rotation is on, or null |
 | `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
 | `.position` | 1 for the first in the order of its group |
+| `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order of the person's own names it |
 | `.title`, `.detail` | what a person reads: the plan or the kind, then an email, a masked key, a host |
 | `.logo` | a mark to draw: `claude`, `anthropic`, `gateway` |
 | `.room` | it could take requests now |
@@ -183,6 +184,12 @@ It refuses a second account with the same credential in the same group, `exists`
 that keeps it. The other group may keep the same key: each group keeps it once, as an account of its own. It
 switches to the new account with `--switch` alone. With rotation on in the active group, and the account added
 there, the new account ranks with the others at once.
+
+With `--last` the account is a fallback: it ranks after the other accounts of its group, whatever their kinds, so
+rotation goes to it only once they have no room, and the add moves the machine to it only then. A program adds a
+key of its own to the person's accounts this way, a copy of its LLM proxy key in `own` for instance. It ranks there
+until an order of the person's own names it, `order ID...` or a move in claude-switch's list, which puts it where
+they put it. `list` says so in `.last`.
 
 ## `login`
 

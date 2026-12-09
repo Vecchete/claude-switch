@@ -3312,7 +3312,7 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh"],
+                "rename", "refresh", "last"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -3397,16 +3397,23 @@ cmd_use() {
 }
 
 # Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
-# The fields of the method go as --field ID=VALUE. --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]...
-# [--switch]
+# The fields of the method go as --field ID=VALUE. With --last it ranks after the other accounts of GROUP, a fallback
+# another program adds, until an order of your own names it. --method METHOD --name NAME [--group GROUP]
+# [--field ID=VALUE]... [--switch] [--last]
 cmd_add() {
-    local method="" name="" group=$ACTIVE_GROUP switch="" pair field value var problem file other secret
+    local method="" name="" group=$ACTIVE_GROUP switch="" last="" pair field value var problem file other secret
     local base="" auth=bearer headers="" extra='{}'
-    local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch]"
+    local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]..."
+    usage_text+=" [--switch] [--last]"
     while [ $# -gt 0 ]; do
         case $1 in
             --switch)
                 switch=yes
+                shift
+                continue
+                ;;
+            --last)
+                last=yes
                 shift
                 continue
                 ;;
@@ -3482,9 +3489,10 @@ cmd_add() {
             fail exists "The same key is kept already as $LABEL, in the group $group, nothing changed."
         fi
     done
-    CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
+    CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" --arg last "$last" \
         --arg method "$method" --arg base "$base" --arg auth "$auth" --arg headers "$headers" --argjson extra "$extra" '
         {kind: "key", name: $name, id: $id} + (if $group == "own" then {} else {group: $group} end)
+        + (if $last == "" then {} else {last: true} end)
         + {env: (if $method == "long-lived-token" then {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}
             elif $method == "api-key" then {ANTHROPIC_API_KEY: env.CLAUDE_SWITCH_TOKEN}
             else {(if $auth == "x-api-key" then "ANTHROPIC_API_KEY" else "ANTHROPIC_AUTH_TOKEN" end): env.CLAUDE_SWITCH_TOKEN,

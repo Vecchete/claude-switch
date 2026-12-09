@@ -54,6 +54,10 @@ plan, never `key`: `ultra` when its reading shows no 5-hour window, `max` when i
 out follow in the default order, so `claude-switch auto order max` ranks Max and the other plans first, then
 Ultra, then keys. `api` is taken as `key`. Without kinds, `claude-switch auto order` prints the order.
 
+A key another program adds as a fallback, with [`add --last`](protocol.md#add), ranks after all of them, whatever
+the kinds: rotation goes to it only once your accounts have no room. An order of your own that names it puts it
+where you put it.
+
 Within a kind, the account the machine is on stays while it has room, so one account is used up before the next
 one starts. Between the others of that kind, the allowance that expires first goes first, so nothing that resets
 goes unused:
