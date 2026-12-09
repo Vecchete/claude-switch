@@ -162,6 +162,16 @@ stale "$U"
 before=$(requests)
 "$SCRIPT" watch > "$T/out" 2>&1; rc=$?
 check "watch, no session: nothing read" '[ "$rc" -eq 0 ] && [ "$(requests)" = "$before" ] && [ "$(live_access)" = U-token ]'
+# A program that runs sessions as other users, whose records this user can't read, says one is open: the rest as
+# watch does. In a copy of this home, which this suite goes on without.
+cp -a "$HOME" "$T/open-home"
+HOME=$T/open-home "$SCRIPT" watch --open > "$T/out" 2>&1; rc=$?
+check "watch --open: a session the caller vouches for, then the best account with room" \
+    '[ "$rc" -eq 0 ] && [ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$T/open-home/.claude/settings.json")" = G-secret ] \
+    && grep -qE "^Switched to gw: ultra reached its weekly limit, until " "$T/out"'
+HOME=$T/open-home "$SCRIPT" watch --opened > "$T/out" 2>&1; rc=$?
+check "watch with another option: refused" '[ "$rc" -ne 0 ] && grep -q "Usage: claude-switch watch \[--open\]" "$T/out"'
+rm -rf "$T/open-home"
 open_session
 rm -f "$T/desktop.log"
 stale "$U"
@@ -450,6 +460,17 @@ answer /api/oauth/usage U-token 200 "$(week 30 $(($(now) + 2 * DAY)))"
 stale "$U"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "auto off: the watch does nothing" '[ ! -s "$T/out" ] && [ "$(live_access)" = "$before" ]'
+# Off, the watch leaves before it would wait for the store another run holds, --open or not.
+flock -o "$STORE/.lock" sleep 30 &
+HELD=$!
+for _ in $(seq 200); do
+    flock -n "$STORE/.lock" true || break
+    sleep 0.05
+done
+timeout 10 "$SCRIPT" watch --open > "$T/out" 2>&1; rc=$?
+kill "$HELD" 2>/dev/null
+wait "$HELD" 2>/dev/null
+check "auto off: the watch leaves before it waits for the store" '[ "$rc" -eq 0 ] && [ ! -s "$T/out" ]'
 "$SCRIPT" auto off > "$T/out" 2>&1
 check "auto off twice: settings left alone" '[ "$(jq "[.hooks.StopFailure[]] | length" "$SETTINGS")" = 1 ]'
 

@@ -501,10 +501,17 @@ MUTANTS = [
     ("auto-hold-outlives-its-room", "switch", "auto",
      '    [ -z "$hold" ] || [ "$best" = "$hold" ] || rm -f "$HOLD"\n', "    true\n"),
     ("auto-watch-without-session", "switch", "auto",
-     '        auto_on && [ -x "$USAGE_HELPER" ] && "$USAGE_HELPER" sessions || exit 0\n', "        auto_on || exit 0\n"),
+     '        auto_on && [ -x "$USAGE_HELPER" ] && { [ $# -eq 2 ] || "$USAGE_HELPER" sessions; } || exit 0\n',
+     "        auto_on || exit 0\n"),
     ("auto-watch-when-off", "switch", "auto",
-     '        auto_on && [ -x "$USAGE_HELPER" ] && "$USAGE_HELPER" sessions || exit 0\n',
-     '        [ -x "$USAGE_HELPER" ] && "$USAGE_HELPER" sessions || exit 0\n'),
+     '        auto_on && [ -x "$USAGE_HELPER" ] && { [ $# -eq 2 ] || "$USAGE_HELPER" sessions; } || exit 0\n',
+     '        [ -x "$USAGE_HELPER" ] && { [ $# -eq 2 ] || "$USAGE_HELPER" sessions; } || exit 0\n'),
+    # A program that runs Claude Code as other users can't show their sessions here: it says one is open (2026-12-09).
+    ("watch-open-ignored", "switch", "auto", '{ [ $# -eq 2 ] || "$USAGE_HELPER" sessions; }', '"$USAGE_HELPER" sessions'),
+    ("watch-takes-any-option", "switch", "auto",
+     '        [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --open ]; } || fail usage "Usage: claude-switch watch [--open]"\n',
+     ''),
+    ("watch-open-unsaid", "switch", "protocol", '"refresh", "last", "watch-open"],', '"refresh", "last"],'),
     ("auto-watch-reads-too-seldom", "switch", "auto", "read --max-age 240 --timeout 10 ${GROUP_FILES",
      "read --max-age 300 --timeout 10 ${GROUP_FILES"),
     ("auto-hook-when-off", "switch", "auto", '    input=$(head -c 1048576 || true)\n    auto_on || return 0\n',
@@ -1301,9 +1308,7 @@ MUTANTS = [
     # watch rotated there, or where rotation is off.
     ("group-read-before-the-store", "switch", "auto",
      '        fi\n    fi\n    ACTIVE_GROUP=$(read_active_group)\n}\n', '        fi\n    fi\n}\n'),
-    ("watch-rotates-where-auto-is-off", "switch", "auto",
-     '    [ $# -eq 0 ] || die "Usage: claude-switch watch"\n    auto_on || return 0\n',
-     '    [ $# -eq 0 ] || die "Usage: claude-switch watch"\n'),
+    ("watch-rotates-where-auto-is-off", "switch", "auto", 'cmd_watch() {\n    auto_on || return 0\n', 'cmd_watch() {\n'),
     # Claude Code signed in with a long-lived token in .credentials.json was kept by no account: the page showed nothing,
     # and a switch to a claude.ai account would have written over it (2026-12-09, a shared server).
     ("token-login-taken-for-an-account", "switch", "protocol",
@@ -1358,7 +1363,7 @@ MUTANTS = [
      '        if name in place and (accounts.get(file) or {}).get("last") is not True:\n            return (0, place[name])\n'),
     ("last-unlisted", "usage", "usage", '        "last": account.get("last") is True,\n', ''),
     ("last-not-kept", "switch", "protocol", '        + (if $last == "" then {} else {last: true} end)\n', ''),
-    ("last-unsaid", "switch", "protocol", '"rename", "refresh", "last"],', '"rename", "refresh"],'),
+    ("last-unsaid", "switch", "protocol", '"rename", "refresh", "last", "watch-open"],', '"rename", "refresh", "watch-open"],'),
 ]
 
 

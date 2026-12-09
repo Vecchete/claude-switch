@@ -2681,10 +2681,10 @@ trim_log() {
     tail -n 2000 "$AUTO_LOG" > "$AUTO_LOG.$$" && mv "$AUTO_LOG.$$" "$AUTO_LOG"
 }
 
-# The timer runs this every 5 minutes. Without automatic switching or an open session it never gets here. Another
-# run may have moved the machine to a group where it's off while this one waited for the store.
+# The timer runs this every 5 minutes. Without automatic switching or an open session it never gets here, and its
+# options are checked before the store is held. Another run may have moved the machine to a group where it's off
+# while this one waited for the store.
 cmd_watch() {
-    [ $# -eq 0 ] || die "Usage: claude-switch watch"
     auto_on || return 0
     trim_log
     route || true
@@ -3313,7 +3313,7 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh", "last"],
+                "rename", "refresh", "last", "watch-open"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -3942,8 +3942,10 @@ command -v claude >/dev/null || fail not-installed "claude is not in the PATH."
 
 case ${1:-} in
     watch)
-        # The timer runs this every 5 minutes: nothing to do without automatic switching or an open session.
-        auto_on && [ -x "$USAGE_HELPER" ] && "$USAGE_HELPER" sessions || exit 0
+        # The timer runs this every 5 minutes: nothing to do without automatic switching or an open session. With
+        # --open the caller says one is open that this user can't see: a session another user runs for it.
+        [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --open ]; } || fail usage "Usage: claude-switch watch [--open]"
+        auto_on && [ -x "$USAGE_HELPER" ] && { [ $# -eq 2 ] || "$USAGE_HELPER" sessions; } || exit 0
         ;;
     remote)
         # It waits for the sessions for minutes, so it doesn't lock the store.

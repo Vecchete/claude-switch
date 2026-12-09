@@ -129,7 +129,9 @@ Two things move the machine:
 - **The watch.** The `claude-switch-watch` timer runs `claude-switch watch` every 5 minutes. It does nothing
   unless automatic switching is on and Claude Code has a session open: `~/.claude/sessions` lists one whose
   process still runs. Then it reads what the accounts have left and moves the machine when the best account
-  isn't the active one, which is how it goes back to a better account once its limit resets.
+  isn't the active one, which is how it goes back to a better account once its limit resets. A program that
+  runs Claude Code sessions for you as other users, whose sessions this user can't see, says one is open with
+  `claude-switch watch --open`, and the rest goes the same way.
 - **The hook.** `claude-switch auto on` adds a `StopFailure` hook to `~/.claude/settings.json`. Claude Code runs
   it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, or an unknown error
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
@@ -298,7 +300,7 @@ brings Remote Control back, and `Ctrl+X Ctrl+R` to `/after-switch`, which
   session stopped on a limit needs a `continue`.
 - The usage endpoint isn't documented. When it changes or refuses, `list` shows `-` and only a limit a session
   meets switches.
-- The watch runs only while a Claude Code session is open. Claude Desktop alone, or claude.ai in Chrome, doesn't
-  count.
+- The watch runs only while a Claude Code session is open, or a program says one is with `--open`. Claude
+  Desktop alone, or claude.ai in Chrome, doesn't count.
 - A turn under way keeps the account it started on until its next request.
 - Vertex and Bedrock are not kinds of account.

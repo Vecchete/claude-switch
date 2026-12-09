@@ -872,6 +872,7 @@ FALLBACK = "sk-fallback-0123456789"
 SECRETS.add(FALLBACK)
 status, answer = run(home, "protocol")
 check("the protocol says an account can be added last", lambda: "last" in answer["capabilities"])
+check("the protocol says watch takes --open", lambda: "watch-open" in answer["capabilities"])
 status, answer = run(home, "add", "--method", "gateway-key", "--name", "proxy-copy", "--group", "own", "--last",
                      "--field", "base_url=https://proxy.example", stdin=FALLBACK + "\n")
 status2, listed = run(home, "list")

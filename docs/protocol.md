@@ -107,7 +107,7 @@ so.
  "versions": [1],
  "tool": {"name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"},
  "capabilities": ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
-                  "refresh", "last"],
+                  "refresh", "last", "watch-open"],
  "groups": ["own", "proxy"],
  "kinds": [{"id": "claude-ai", "label": "Claude subscription"}, ...],
  "methods": [{"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key",
@@ -121,7 +121,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -190,6 +190,14 @@ rotation goes to it only once they have no room, and the add moves the machine t
 key of its own to the person's accounts this way, a copy of its LLM proxy key in `own` for instance. It ranks there
 until an order of the person's own names it, `order ID...` or a move in claude-switch's list, which puts it where
 they put it. `list` says so in `.last`.
+
+## Rotation for sessions of other users
+
+Rotation checks every 5 minutes, `claude-switch watch`, only while a Claude Code session of the user it runs as is
+open: it reads `~/.claude/sessions`. A program that runs Claude Code sessions for that person as other users, whose
+records the person can't read, says one is open instead: `claude-switch watch --open`, run as the person, every 5
+minutes while such a session runs. The rest goes as the timer's watch: nothing without rotation on, else the best
+account with room. It takes no other option, `usage` otherwise.
 
 ## `login`
 
