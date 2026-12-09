@@ -130,6 +130,8 @@ PROXY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "
 GROUP_FILE=$STORE/.group
 # The account that was active in a group when the machine left it, which group use goes back to.
 LAST=.last
+# The values you had of the gateway entries, kept while the machine is on a key: see set_key_env.
+OWN_ENV=$STORE/.own-env
 # The names that are commands of this script, which no account may take: claude-switch NAME switches.
 VERBS="list login key rename delete order refresh help auto watch hook remote use add renew group protocol start
 state input cancel worker"
@@ -984,9 +986,11 @@ approve_api_key() {
 # Puts the entries of the key account FILE in the env of settings.json in place of the gateway entries
 # there, or only empties those without FILE: an entry taken out stays as "", which claude takes as unset,
 # so running sessions leave it too. The token never goes on a command line. A session keeps the
-# ANTHROPIC_MODEL it started on, and a conversation resumed later the model it used, which are said. [FILE]
+# ANTHROPIC_MODEL it started on, and a conversation resumed later the model it used, which are said. The values
+# you had of those entries before the machine went to a key, a model name set by hand for instance, are kept in
+# OWN_ENV then, and put back once no key is in use again: one you didn't have stays "". [FILE]
 set_key_env() {
-    local target source=/dev/null model new_model gone live from to emptied
+    local target source=/dev/null model new_model gone live from to emptied account
     target=$(settings_target)
     # What the group the machine leaves owns goes, the key it's on telling which, and what the group it goes to
     # owns: own owns every gateway entry, proxy its credential, URL and headers, never the model names.
@@ -1007,12 +1011,15 @@ set_key_env() {
         emptied=$PROXY_ENV
     fi
     [ ! -s "$target" ] || source=$target
+    # Without a key, the values you had come back, when the machine left them for a key.
+    account=${1:-/dev/null}
+    [ -n "${1:-}" ] || [ ! -f "$OWN_ENV" ] || account=$OWN_ENV
     # Of the entries that go: a model name another program writes stays, and changes nothing.
     model=$(jq -r -s --argjson emptied "$emptied" "(.[0] // {}) | .env // {} | $KEY_SET
         | with_entries(select(.key | IN(\$emptied[]))) | .ANTHROPIC_MODEL // empty" "$source" 2>/dev/null || true)
     # The model names of the gateway left that the account switched to doesn't share, as a conversation sends
     # them: without the [1m] that only asks for the longer context.
-    gone=$(jq -r -s --slurpfile account "${1:-/dev/null}" --argjson emptied "$emptied" \
+    gone=$(jq -r -s --slurpfile account "$account" --argjson emptied "$emptied" \
         --argjson owned "$(owned_env "$to")" "((.[0] // {}) | .env // {} | $KEY_SET
             | with_entries(select(.key | IN(\$emptied[])))) as \$old
         | ((\$account[0] // {}) | .env // {} | $OWNED_SET) as \$new
@@ -1022,12 +1029,26 @@ set_key_env() {
         # Approved before it is in settings.json, so no running session meets the key unapproved.
         require_writable_settings
         approve_api_key "$1"
+        # From no key to a key: the values you have of the entries that go are kept until no key is in use again. A
+        # token there is a key in use, even one whose new token is in its file already, as key renew writes it. A
+        # settings.json that isn't JSON is refused just below.
+        if ! key_in_settings; then
+            if jq -s --argjson emptied "$emptied" '{env: ((.[0] // {}) | .env // {}
+                | with_entries(select((.key | IN($emptied[])) and .value != "")))}' "$source" > "$OWN_ENV.tmp" \
+                2>/dev/null; then
+                mv "$OWN_ENV.tmp" "$OWN_ENV"
+            else
+                rm -f "$OWN_ENV.tmp"
+            fi
+        fi
     fi
     write_settings "((.env // {} | with_entries(if .key | IN(\$emptied[]) then .value = \"\" else . end))
         + (\$account[0].env // {} | $OWNED_SET)) as \$env | if \$env == {} then del(.env) else .env = \$env end" \
-        --slurpfile account "${1:-/dev/null}" --argjson emptied "$emptied" --argjson owned "$(owned_env "$to")"
+        --slurpfile account "$account" --argjson emptied "$emptied" --argjson owned "$(owned_env "$to")"
     new_model=$(jq -r --argjson owned "$(owned_env "$to")" ".env // {} | $OWNED_SET | .ANTHROPIC_MODEL // empty" \
-        "${1:-/dev/null}")
+        "$account")
+    # Back once: a key that comes some other way later never brings back values older than yours then.
+    [ -n "${1:-}" ] || rm -f "$OWN_ENV"
     if [ -n "$model" ] && [ "$model" != "$new_model" ]; then
         warn "A running session that started on the model $model keeps it: /model in it picks another."
     fi

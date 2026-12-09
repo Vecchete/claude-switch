@@ -1312,6 +1312,16 @@ MUTANTS = [
      '        fail unwritable "~/.claude/.credentials.json holds a login no account keeps', '        : "'),
     # Another program adds its key to the person's own group too only where the switch says it keeps one per group.
     ("copies-unsaid", "switch", "protocol", 'capabilities: ["groups", "copies", "login",', 'capabilities: ["groups", "login",'),
+    # A model name set by hand on a claude.ai account was lost at the first switch to a key, once another program put
+    # its key in the person's own group, where rotation goes.
+    ("own-values-never-kept", "switch", "protocol", '        if ! key_in_settings; then\n            if jq -s --argjson emptied',
+     '        if false; then\n            if jq -s --argjson emptied'),
+    ("own-values-kept-from-a-key", "switch", "protocol", '        if ! key_in_settings; then\n            if jq -s --argjson emptied',
+     '        if true; then\n            if jq -s --argjson emptied'),
+    ("own-values-kept-at-a-renew", "switch", "keys", '        if ! key_in_settings; then\n            if jq -s --argjson emptied',
+     '        if [ -z "$live" ]; then\n            if jq -s --argjson emptied'),
+    ("own-values-never-back", "switch", "protocol", '    [ -n "${1:-}" ] || [ ! -f "$OWN_ENV" ] || account=$OWN_ENV\n', ''),
+    ("own-values-back-twice", "switch", "protocol", '    [ -n "${1:-}" ] || rm -f "$OWN_ENV"\n', ''),
 ]
 
 

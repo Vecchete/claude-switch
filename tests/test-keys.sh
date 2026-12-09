@@ -714,5 +714,16 @@ check "key import of the key proxy keeps, in proxy: kept in own, proxy's still i
 check "key import of it again: refused, own keeps it" \
     'grep -q "already kept as mine-z" "$T/out" && [ ! -e "$HOME/.claude-accounts/key_mine-z2.json" ]'
 
+# A model name of yours, set on a claude.ai account: a switch to a key keeps it aside, and it's back once no key is in
+# use, here once the key in use is removed.
+fresh own-values
+"$SCRIPT" b@example.com >/dev/null 2>&1
+set_env '.env.ANTHROPIC_MODEL = "mine/main"'
+"$SCRIPT" gw2 >/dev/null 2>&1
+check "to a key: your model name unset there" '[ "$(env_of ANTHROPIC_MODEL)" = "" ] && marked gw2'
+"$SCRIPT" key remove gw2 > "$T/out" 2>&1
+check "the key in use removed: your model name back" \
+    '[ "$(env_of ANTHROPIC_MODEL)" = mine/main ] && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL && marked b@example.com'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

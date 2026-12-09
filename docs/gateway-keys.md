@@ -154,6 +154,12 @@ session started on a key would go on with it. Claude Code takes `""` as unset, s
 the gateway too, and new sessions start on the login. `""` also cancels the same variable exported in
 the shell.
 
+Values of your own come back. A model name you set in `settings.json` on a claude.ai account, an
+`ANTHROPIC_MODEL` for instance, is kept aside at the switch to a key, in `~/.claude-accounts/.own-env`, and
+put back once no key is in use again: at a switch to a claude.ai account, or when the key in use is removed.
+An entry you didn't have stays `""`. A switch from a key to another key keeps them aside, and a value you
+change while a key is in use goes to that key.
+
 Running sessions follow the token and the URL at their next request. The model names follow at the next
 turn, through the aliases `sonnet`, `opus` and `haiku`. Three things don't follow:
 

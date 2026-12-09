@@ -861,6 +861,39 @@ check("a token where .claude.json names an account: kept as a token, the account
       status == 0 and not list((home / ".claude-accounts").glob("a@example.com_*.json"))
       and [account["kind"] for account in answer["accounts"] if account["active"]] == ["long-lived-token"])
 
+# The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
+# switch back from the keys puts them back, and an entry they never had stays unset.
+home = fresh("own-values")
+set_env(home, {"ANTHROPIC_MODEL": "mine/main", "ANTHROPIC_DEFAULT_SONNET_MODEL": "mine/sonnet"})
+OWN_KEY = "sk-own-values-0123456789"
+SECRETS.add(OWN_KEY)
+run(home, "add", "--method", "gateway-key", "--name", "copy", "--field", "base_url=https://copy.example", "--field",
+    "default_sonnet_model=proxy/sonnet", stdin=f"{OWN_KEY}\n")
+run(home, "add", "--method", "gateway-key", "--name", "proxy-copy", "--group", "proxy", "--field",
+    "base_url=https://copy.example", stdin=f"{OWN_KEY}\n")
+status, answer = run(home, "use", "copy")
+check("from a claude.ai account to a key: its model name, the person's model unset", lambda: status == 0
+      and env_of(home)["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "proxy/sonnet" and env_of(home)["ANTHROPIC_MODEL"] == "")
+set_env(home, {"ANTHROPIC_DEFAULT_OPUS_MODEL": "picked/opus"})
+status, answer = run(home, "group", "use", "proxy")
+check("from that key to another, proxy's: the person's values still away", lambda: status == 0
+      and env_of(home)["ANTHROPIC_MODEL"] == "" and env_of(home)["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "")
+status, answer = run(home, "use", "a@example.com")
+check("back on a claude.ai account: the person's values back, what they never had unset", lambda: status == 0
+      and env_of(home)["ANTHROPIC_MODEL"] == "mine/main" and env_of(home)["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "mine/sonnet"
+      and env_of(home)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "" and env_of(home)["ANTHROPIC_BASE_URL"] == "")
+check("...and the model name picked on the copy, kept in the copy", lambda:
+      stored(home, "copy")["env"].get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "picked/opus")
+# A value changed since, then a key another program wrote: the older value never comes back.
+set_env(home, {"ANTHROPIC_MODEL": "later/main"})
+WRITTEN = "sk-written-in-0123456789"
+SECRETS.add(WRITTEN)
+set_env(home, {"ANTHROPIC_AUTH_TOKEN": WRITTEN, "ANTHROPIC_BASE_URL": "https://written.example"})
+run(home, "list")
+status, answer = run(home, "use", "a@example.com")
+check("a key another program wrote, then back on the claude.ai account: no older value comes back", lambda:
+      status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == "" and env_of(home)["ANTHROPIC_MODEL"] != "mine/main")
+
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")
 (home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))

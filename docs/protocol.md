@@ -232,6 +232,9 @@ changing either.
   with what another program wrote.
 - `use ID` of an account of another group makes that group active.
 - Leaving a group saves the entries of its account in use first, those the group owns.
+- Values the person set of those entries on a claude.ai account, a model name for instance, are kept aside when the
+  machine goes to a key, of either group, and put back once no key is in use again. An entry they didn't have
+  stays `""`, which Claude Code takes as unset.
 - A credential another program wrote that no account of the active group keeps is kept in the active group, with
   what that group owns of it, even when the other group keeps it. So a key in use that `group move` takes out of
   the active group is kept there again, and a note names it: `group use` then puts the machine on the group it
