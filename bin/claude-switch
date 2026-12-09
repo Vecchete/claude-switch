@@ -71,8 +71,9 @@ SIGNED_IN='.claudeAiOauth.accessToken | type == "string" and length > 0'
 RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
 # The login a long-lived token goes in .credentials.json as, from its account in $account: the token as the access
 # token, no refresh token, so claude never tries to renew it, a year ahead, the most such a token lasts, and inference,
-# the one scope it has. claude takes it as the login of a subscription, and every session that reads .credentials.json
-# follows a switch to it, one in a sandbox that copied settings.json once too.
+# the one scope it has. claude takes it as the login of a subscription, and the sessions that read .credentials.json
+# follow a switch to it, also those a sandbox that copied settings.json once starts after it. A session that bound the
+# file at its start keeps the file it bound: the switch renames a new one into place, as claude's own renewal does.
 TOKEN_LOGIN='{claudeAiOauth: {accessToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN, refreshToken: null,
     expiresAt: ((now | floor) * 1000 + 31536000000), scopes: ["user:inference"]}}'
 
@@ -351,11 +352,11 @@ sends its last reply again, which the Claude app may not show, or carries on whe
 claude-switch names the sessions it can't bring back. While one it can't reach has Remote Control on,
 automatic switching doesn't go to a better claude.ai account, only away from one that runs out.
 
-A long-lived token goes in ~/.claude/.credentials.json, as the login of a subscription, so every session
-that reads that file follows a switch to it. It ranks as the plan it was made on, and what it has left
-is read from the headers of a request to the Anthropic API that asks for no output. Remote Control
-doesn't run on it: automatic switching doesn't go to it while a session has Remote Control on and the
-account in use has room.
+A long-lived token goes in ~/.claude/.credentials.json, as the login of a subscription, so the sessions
+that read that file follow a switch to it, as they follow a switch between claude.ai accounts. It ranks
+as the plan it was made on, and what it has left is read from the headers of a request to the Anthropic
+API that asks for no output. Remote Control doesn't run on it: automatic switching doesn't go to it while
+a session has Remote Control on and the account in use has room.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page of
 the Claude Console shows it.

@@ -195,6 +195,10 @@ real services and apps:
   refresh token, a year ahead, `user:inference`, and no account in `.claude.json`: `claude auth status` says
   `loggedIn` and `claude.ai`. Another token in `CLAUDE_CODE_OAUTH_TOKEN` of `settings.json` goes before it,
   `oauth_token`, and `""` there leaves the login in use. `test-keys.sh` checks the first with the real `claude`.
+- A file bound on its own, as a sandbox binds `.credentials.json` at a session's start, keeps the file it was bound
+  to: once a new file is renamed over the path, as a switch and Claude Code's own renewal do, the path shows the new
+  login and the bind the old one, and `/proc/self/mountinfo` names it `//deleted` (Ubuntu 24.04, as root in a
+  container).
 - Claude Code 2.1.339, with a long-lived token of `claude setup-token` in a configuration folder of its own: an
   interactive session started on `CLAUDE_CODE_OAUTH_TOKEN` in the `env` of its `settings.json` answered, said
   `Not logged in` at its next message once the entry was emptied to `""`, and answered again once the token was

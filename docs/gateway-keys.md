@@ -112,10 +112,13 @@ email.
 A switch to it puts the token in `~/.claude/.credentials.json` as the login, in place of the claude.ai one, which
 is saved to its account first. It goes there as a login without a refresh token: the token as the access token, a
 year ahead, for inference only. `~/.claude.json` names no claude.ai account then. The gateway entries of
-`settings.json` are emptied, `CLAUDE_CODE_OAUTH_TOKEN` too, so nothing there goes before it. So every session that
-reads `.credentials.json` follows the switch, also one in a sandbox that copied `settings.json` once, as Yep
-Anywhere's does. `claude auth status` says `claude.ai` while the token is in use, checked with Claude Code 2.1.340.
-A switch away puts the login of the other account in its place, and the token stays kept.
+`settings.json` are emptied, `CLAUDE_CODE_OAUTH_TOKEN` too, so nothing there goes before it. So the sessions that
+read `.credentials.json` follow the switch, as they follow a switch between claude.ai accounts: one that runs at its
+next request, and the ones a sandbox starts after the switch, also a sandbox that copied `settings.json` once, as Yep
+Anywhere's does. A session that binds the file at its start, as Yep Anywhere's sandbox does, keeps the file it bound:
+the switch puts a new file in place, as Claude Code's own renewal does, so that session follows once it starts again
+or its runner binds the new file. `claude auth status` says `claude.ai` while the token is in use, checked with
+Claude Code 2.1.340. A switch away puts the login of the other account in its place, and the token stays kept.
 
 `key remove NAME` and `delete NAME` refuse the token Claude Code is signed in with, since the next run would keep
 it again: switch to another account first. A token another program writes in `settings.json`, or an older

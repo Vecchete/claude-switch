@@ -297,7 +297,8 @@ key. claude.ai in Chrome and Claude Desktop stay on their account. [docs/gateway
 explains the rest.
 
 A long-lived token, which `claude setup-token` prints for a machine without a browser, is kept the same way. A
-switch to it puts it in `~/.claude/.credentials.json` as the login, so every session that reads that file follows:
+switch to it puts it in `~/.claude/.credentials.json` as the login, so the sessions that read that file follow it, as
+they follow a switch between claude.ai accounts:
 
 ```bash
 claude-switch key add ci                      # paste the token, sk-ant-oat01-...

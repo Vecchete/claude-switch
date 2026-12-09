@@ -289,8 +289,10 @@ so. A switch to it later puts it back there. A switch never writes over a login 
 refuses, `unwritable`.
 
 A `use` of a long-lived token puts it in `~/.claude/.credentials.json` as the login, as for a claude.ai account,
-and empties `CLAUDE_CODE_OAUTH_TOKEN` in `settings.json`. So the sessions that read `.credentials.json` follow it,
-one in a sandbox that copied `settings.json` once too.
+and empties `CLAUDE_CODE_OAUTH_TOKEN` in `settings.json`. So the sessions that read `.credentials.json` follow it, as
+they follow a switch between claude.ai accounts, also the ones a sandbox that copied `settings.json` once starts
+after it. A session that binds the file at its start keeps the file it bound: the switch puts a new file in place, as
+Claude Code's own renewal does, so that session follows once it starts again or its runner binds the new file.
 
 The id of a claude.ai account comes from its account and its organization, so it's the same when the account is
 signed in again after a `delete`. A key gets a random one when it's added.
