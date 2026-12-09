@@ -167,6 +167,19 @@ changed() {
     return 1
 }
 
+# The hosts Chrome runs from this install, as pids: the processes whose command line starts as Chrome starts the host,
+# python3 -I and the file. Read in /proc, because a minimal Debian has no pgrep.
+running_hosts() {
+    local file words
+    for file in /proc/[0-9]*/cmdline; do
+        mapfile -d '' -t words 2>/dev/null < "$file" || continue
+        if [ "${words[*]:0:3}" = "python3 -I $SHARE/chrome-host.py" ]; then
+            file=${file#/proc/}
+            printf '%s\n' "${file%/cmdline}"
+        fi
+    done
+}
+
 # The service of root, and nothing else: it presses the keys that run /remote-control and /after-switch in a session
 # outside tmux, which only root can.
 if [ "$ROOT_STEP" = --root ]; then
@@ -317,11 +330,13 @@ fi
 
 # Chrome keeps running the host it started. A host stopped between two switches is started again by
 # the extension within 10 seconds, with the new code.
-if changed "$SHARE/chrome-host.py" && pgrep -f "^python3 -I $SHARE/chrome-host.py" >/dev/null; then
+if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then
     mkdir -p "$STORE"
     exec 9>>"$STORE/.lock"
     flock -w 300 9
-    pkill -f "^python3 -I $SHARE/chrome-host.py" || true
+    for pid in $(running_hosts); do
+        kill "$pid" 2>/dev/null || true
+    done
     exec 9>&-
     printf 'restarted the Chrome host, the extension starts the new one\n'
 fi

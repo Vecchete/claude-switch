@@ -1246,6 +1246,22 @@ MUTANTS = [
     ("install-watch-for-own-alone", "install", "install",
      '    if [ -f "$STORE/.auto" ] || compgen -G "$STORE/.groups/*/.auto" >/dev/null; then\n',
      '    if [ -f "$STORE/.auto" ]; then\n'),
+    # The installer asked pgrep for the host Chrome runs. A minimal Debian has no pgrep: the install said command not
+    # found and left the old host running. It reads /proc now, and stops the host as it did.
+    ("host-found-with-pgrep", "install", "install",
+     'if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then\n',
+     'if changed "$SHARE/chrome-host.py" && pgrep -f "^python3 -I $SHARE/chrome-host.py" >/dev/null; then\n'),
+    ("host-left-running", "install", "install", '        kill "$pid" 2>/dev/null || true\n', "        :\n"),
+    ("host-stopped-unchanged", "install", "install",
+     'if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then\n',
+     'if [ -n "$(running_hosts)" ]; then\n'),
+    ("host-restart-said-without-a-host", "install", "install",
+     'if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then\n',
+     'if changed "$SHARE/chrome-host.py"; then\n'),
+    ("host-stopped-during-a-switch", "install", "install", "    flock -w 300 9\n", "    :\n"),
+    ("any-program-of-the-folder-stopped", "install", "install",
+     '        if [ "${words[*]:0:3}" = "python3 -I $SHARE/chrome-host.py" ]; then\n',
+     '        if [[ "${words[*]:0:3}" == "python3 -I $SHARE/"* ]]; then\n'),
 ]
 
 

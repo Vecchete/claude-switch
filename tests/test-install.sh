@@ -5,7 +5,7 @@ set -u
 INSTALL=$(readlink -f "$1")
 TESTS=$(dirname "$(readlink -f "$0")")
 T=$(mktemp -d "${TMPDIR:-/tmp}/claude-switch-install.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$T"' EXIT
 export HOME=$T/home
 export FAKE_SYSTEMCTL_LOG=$T/systemctl.log
 # What the fake apt-get installs goes there, and its commands are those of this PATH.
@@ -183,6 +183,60 @@ check "no packages: only wanted ones missing: installed, said, no apt-get, no su
 check "an option it doesn't know: usage" '[ "$rc" -eq 2 ] && grep -q "^Usage: .*--no-packages" "$T/out"'
 "$INSTALL" --check --root > "$T/out" 2>&1; rc=$?
 check "--check and --root together: usage" '[ "$rc" -eq 2 ]'
+
+# An update of the host stops the one Chrome runs, between two switches, and the extension starts the new one. The host
+# is found by its command line in /proc, so on a PATH without pgrep and pkill too, which a minimal Debian doesn't have.
+NOPGREP=$(without pgrep pkill)
+HOSTED=$T/hosted/.local/share/claude-switch
+HOME=$T/hosted PATH=$T/bin:$NOPGREP "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "without pgrep: installed, and no command it can't find" '[ "$rc" -eq 0 ] && ! grep -q "not found" "$T/out"'
+check "no host runs: none restarted, the store left alone" \
+    '! grep -q "restarted the Chrome host" "$T/out" && [ ! -e "$T/hosted/.claude-accounts" ]'
+# Starts FILE as Chrome starts the host, once it holds what an earlier install left there: a program that says in READY
+# that it runs, then waits. Its pid is in $!. FILE READY
+earlier() {
+    printf 'import pathlib, sys, time\npathlib.Path(sys.argv[1]).touch()\ntime.sleep(30)\n' > "$1"
+    rm -f "$2"
+    python3 -I "$1" "$2" &
+    for _ in $(seq 200); do
+        [ ! -e "$2" ] || break
+        sleep 0.05
+    done
+}
+# Ends the process PID where it still runs, and leaves in ENDED the signal that ended it: 15 is the install's, 9 the
+# one sent here. PID
+end() {
+    kill -KILL "$1" 2>/dev/null
+    wait "$1" 2>/dev/null
+    ENDED=$(($? - 128))
+}
+earlier "$HOSTED/chrome-host.py" "$T/host.ready"
+host=$!
+cp "$(dirname "$INSTALL")/share/chrome-host.py" "$HOSTED/chrome-host.py"
+HOME=$T/hosted PATH=$T/bin:$NOPGREP "$INSTALL" > "$T/out" 2>&1
+end "$host"
+check "the host as it was installed: the one that runs goes on" \
+    '[ "$ENDED" -eq 9 ] && ! grep -q "restarted the Chrome host" "$T/out"'
+earlier "$HOSTED/chrome-host.py" "$T/host.ready"
+host=$!
+earlier "$HOSTED/other.py" "$T/other.ready"
+other=$!
+# The store is held for a second, as a switch holds it.
+mkdir -p "$T/hosted/.claude-accounts"
+flock "$T/hosted/.claude-accounts/.lock" sh -c 'sleep 1; : > "$1"' sh "$T/let-go" &
+for _ in $(seq 200); do
+    flock -n "$T/hosted/.claude-accounts/.lock" true || break
+    sleep 0.05
+done
+HOME=$T/hosted PATH=$T/bin:$NOPGREP "$INSTALL" > "$T/out" 2>&1; rc=$?
+[ -e "$T/let-go" ]; waited=$?
+end "$host"
+check "an update of the host: the one that runs is stopped, and said" \
+    '[ "$rc" -eq 0 ] && [ "$ENDED" -eq 15 ] \
+    && grep -qx "restarted the Chrome host, the extension starts the new one" "$T/out"'
+check "an update of the host: only once the store is let go" '[ "$waited" -eq 0 ]'
+end "$other"
+check "an update of the host: another program of its folder goes on" '[ "$ENDED" -eq 9 ]'
 
 # The version claude-switch protocol gives: the commit of a git checkout, the one git archive wrote in an archive.
 # A copy gets files of its own, which the checks change, even where the folders next to the installer are links, as
