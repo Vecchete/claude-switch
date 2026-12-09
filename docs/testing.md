@@ -5,8 +5,9 @@ ones, and each suite on a scratch `HOME`. They never read or change your own acc
 
 ## What they need
 
-- bash, `jq`, `flock` and `script` from util-linux, Python 3, `node` for the suite of the extension, and
-  `strace` for the question about the account in the suite of the service of root.
+- bash, `jq`, `flock` and `script` from util-linux, Python 3, `node` for the suite of the extension,
+  `strace` for the question about the account in the suite of the service of root, and `git` for the
+  version `install.sh` writes.
 - The native Claude Code binary at `~/.local/bin/claude`. `test-switch.sh` and `test-keys.sh` run its
   `claude auth status` on the scratch `HOME`, to check what Claude Code itself makes of the files a
   switch writes. It needs no network.
@@ -46,6 +47,7 @@ docker build -t claude-switch-tests - <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bash jq python3 nodejs util-linux procps bash-completion strace \
+    git \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd shared && useradd -m -G shared tester
 USER tester

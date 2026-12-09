@@ -98,7 +98,7 @@ else:
 | File | Installed to |
 |---|---|
 | `bin/claude-switch` | `~/.local/bin/claude-switch` |
-| `share/chrome-host.py`, `share/desktop.py`, `share/usage.py`, `share/chrome-extension/` | `~/.local/share/claude-switch/` |
+| `share/chrome-host.py`, `share/desktop.py`, `share/usage.py`, `share/chrome-extension/`, and the commit it was installed from, in `version` | `~/.local/share/claude-switch/` |
 | `share/completion.bash` | `~/.local/share/bash-completion/completions/claude-switch` |
 | `systemd/claude-switch-refresh.service` and `.timer`, `systemd/claude-switch-watch.service` and `.timer` | `~/.config/systemd/user/` |
 | The manifest of the Chrome native messaging host | `NativeMessagingHosts/` in `~/.config/google-chrome` and `~/.config/google-chrome-beta`, when they exist |
@@ -107,7 +107,9 @@ else:
 in again after the first install if your shell can't find `claude-switch`.
 
 To update, pull and run `install.sh` again. It only copies what changed. `./install.sh --check` lists
-what differs from the checkout and the packages that are missing, and changes nothing.
+what differs from the checkout and the packages that are missing, and changes nothing. A program that installs
+the packages its own way runs `./install.sh --no-packages`, which never runs apt-get or sudo: when a package it
+needs is missing, it prints `missing: PACKAGE` and installs nothing.
 
 ```bash
 git pull

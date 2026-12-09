@@ -4,6 +4,8 @@
 # what differs and leaves the rest alone.
 #
 #   ./install.sh                  install
+#   ./install.sh --no-packages    install without apt-get or sudo: when a package it needs is missing, say which and
+#                                 change nothing, for a program that installs the packages its own way first
 #   ./install.sh --check          say what differs from this checkout and what's missing, change nothing, fail when
 #                                 something does
 #   sudo ./install.sh --root      install the claude-switch-remote service, which brings Remote Control back in
@@ -42,16 +44,18 @@ NEEDED=(jq:jq flock:util-linux python3:python3 /etc/ssl/certs/ca-certificates.cr
 WANTED=(notify-send:libnotify-bin /usr/share/bash-completion/bash_completion:bash-completion)
 ROOT_NEEDED=(strace:strace)
 
-CHECK="" ROOT_STEP=""
-case ${1:-} in
-    "") ;;
-    --check) CHECK=yes ;;
-    --root|--remove-root) ROOT_STEP=$1 ;;
-    *)
-        printf 'Usage: %s [--check | --root | --remove-root]\n' "$0" >&2
+CHECK="" ROOT_STEP="" NO_PACKAGES=""
+for argument in "$@"; do
+    case $argument in
+        --check) [ -z "$CHECK$ROOT_STEP" ] && CHECK=yes ;;
+        --root|--remove-root) [ -z "$CHECK$ROOT_STEP" ] && ROOT_STEP=$argument ;;
+        --no-packages) NO_PACKAGES=yes ;;
+        *) false ;;
+    esac || {
+        printf 'Usage: %s [--no-packages] [--check | --root | --remove-root]\n' "$0" >&2
         exit 2
-        ;;
-esac
+    }
+done
 if [ -n "$ROOT_STEP" ] && [ "$(id -u)" -ne 0 ] && [ -z "$SYSTEM" ]; then
     printf '%s needs root: sudo %s %s\n' "$ROOT_STEP" "$0" "$ROOT_STEP" >&2
     exit 1
@@ -65,7 +69,8 @@ fi
 DIFFERS=0
 CHANGED=()
 MANIFEST=$(mktemp)
-trap 'rm -f "$MANIFEST"' EXIT
+VERSION=$(mktemp)
+trap 'rm -f "$MANIFEST" "$VERSION"' EXIT
 
 # The packages of ENTRY... whose command or file isn't here, on one line.
 missing() {
@@ -98,12 +103,33 @@ install_packages() {
             >/dev/null
 }
 
-# Installs the packages of ENTRY... that aren't here.
+# Installs the packages of ENTRY... that aren't here, unless --no-packages leaves them to whoever runs this.
 provide() {
     local packages
+    [ -z "$NO_PACKAGES" ] || return 0
     packages=$(missing "$@")
     # shellcheck disable=SC2086
     [ -z "$packages" ] || install_packages $packages || true
+}
+
+# The commit this checkout is at, -dirty when it has changes, which claude-switch protocol gives as its version. An
+# archive git made of a commit, which has no .git, holds its commit in share/version, which git archive writes there.
+# unknown when neither says.
+version_of() {
+    local commit top
+    if top=$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null) && [ "$(readlink -f "$top")" = "$ROOT" ] \
+        && commit=$(git -C "$ROOT" rev-parse --verify --quiet HEAD 2>/dev/null); then
+        if [ -n "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then
+            commit+=-dirty
+        fi
+        printf '%s\n' "$commit"
+        return 0
+    fi
+    commit=$(head -n 1 "$ROOT/share/version" 2>/dev/null || true)
+    case $commit in
+        *[!0-9a-f]*|"") printf 'unknown\n' ;;
+        *) printf '%s\n' "$commit" ;;
+    esac
 }
 
 # The id Chrome gives the extension, from the key in its manifest.
@@ -187,6 +213,11 @@ if [ -z "$CHECK" ]; then
     provide "${NEEDED[@]}" "${WANTED[@]}"
     lacking=$(missing "${NEEDED[@]}")
     if [ -n "$lacking" ]; then
+        if [ -n "$NO_PACKAGES" ]; then
+            for package in $lacking; do
+                printf 'missing: %s\n' "$package"
+            done
+        fi
         printf 'claude-switch needs %s. On Debian and Ubuntu, run apt-get install %s as root, then\n' "$lacking" \
             "$lacking" >&2
         printf '%s again.\n' "$0" >&2
@@ -215,6 +246,8 @@ place "$ROOT/bin/claude-switch" "$BIN/claude-switch" 755
 place "$ROOT/share/chrome-host.py" "$SHARE/chrome-host.py" 755
 place "$ROOT/share/desktop.py" "$SHARE/desktop.py" 755
 place "$ROOT/share/usage.py" "$SHARE/usage.py" 755
+version_of > "$VERSION"
+place "$VERSION" "$SHARE/version" 644
 place "$ROOT/share/completion.bash" "$COMPLETIONS/claude-switch" 644
 for file in manifest.json worker.js; do
     place "$ROOT/share/chrome-extension/$file" "$SHARE/chrome-extension/$file" 644

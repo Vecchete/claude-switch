@@ -61,6 +61,8 @@ check "units reloaded, timer enabled" 'grep -qx -- "--user daemon-reload" "$T/sy
 check "host manifest: path" '[ "$(jq -r .path "$MANIFEST")" = "$SHARE/chrome-host.py" ]'
 check "host manifest: the extension of the key" '[ "$(jq -r ".allowed_origins[0]" "$MANIFEST")" = chrome-extension://klclebpiaondgkoelekdoimhcboaenal/ ]'
 check "no manifest for a browser that is not here" '[ ! -e "$HOME/.config/google-chrome" ]'
+check "the version: a commit of this checkout, or unknown where git can't tell" \
+    'grep -qxE "[0-9a-f]{40}(-dirty)?|unknown" "$SHARE/version" && [ "$(stat -c %a "$SHARE/version")" = 644 ]'
 
 "$INSTALL" --check > "$T/out" 2>&1; rc=$?
 check "check after install: clean" '[ "$rc" -eq 0 ]'
@@ -151,6 +153,63 @@ HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$T/plain:$NOJQ "$INSTALL" --chec
 check "check: what's missing, and nothing installed" \
     '[ "$rc" -eq 1 ] && grep -qx "missing: jq" "$T/out" && grep -qx "missing: libnotify-bin" "$T/out" \
     && grep -qx "missing: bash-completion" "$T/out" && [ ! -e "$FAKE_APT_LOG" ]'
+
+# --no-packages: never apt-get nor sudo, for a program that installs the packages its own way first.
+afresh
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOJQ "$INSTALL" --no-packages > "$T/out" 2>&1
+rc=$?
+check "no packages: a needed one missing: named, nothing installed, no apt-get, no sudo" \
+    '[ "$rc" -eq 1 ] && grep -qx "missing: jq" "$T/out" && grep -qx "missing: ca-certificates" "$T/out" \
+    && ! grep -q "missing: libnotify-bin" "$T/out" && [ ! -e "$T/fresh/.local/bin/claude-switch" ] \
+    && [ ! -e "$FAKE_APT_LOG" ] && [ ! -e "$FAKE_SUDO_LOG" ]'
+afresh
+mkdir -p "$T/bare$(dirname /etc/ssl/certs/ca-certificates.crt)" && : > "$T/bare/etc/ssl/certs/ca-certificates.crt"
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOTHING "$INSTALL" --no-packages > "$T/out" \
+    2>&1; rc=$?
+check "no packages: only wanted ones missing: installed, said, no apt-get, no sudo" \
+    '[ "$rc" -eq 0 ] && [ -x "$T/fresh/.local/bin/claude-switch" ] && grep -q "^Without libnotify-bin" "$T/out" \
+    && [ ! -e "$FAKE_APT_LOG" ] && [ ! -e "$FAKE_SUDO_LOG" ]'
+"$INSTALL" --bogus > "$T/out" 2>&1; rc=$?
+check "an option it doesn't know: usage" '[ "$rc" -eq 2 ] && grep -q "^Usage: .*--no-packages" "$T/out"'
+"$INSTALL" --check --root > "$T/out" 2>&1; rc=$?
+check "--check and --root together: usage" '[ "$rc" -eq 2 ]'
+
+# The version claude-switch protocol gives: the commit of a git checkout, the one git archive wrote in an archive.
+copy_of() {
+    mkdir -p "$1"
+    cp -r "$(dirname "$INSTALL")"/{bin,share,systemd} "$1"/
+    cp "$INSTALL" "$1/install.sh"
+}
+copy_of "$T/archive"
+printf '0123456789abcdef0123456789abcdef01234567\n' > "$T/archive/share/version"
+HOME=$T/from-archive "$T/archive/install.sh" > "$T/out" 2>&1
+check "the version of an archive: the commit git archive wrote" \
+    '[ "$(cat "$T/from-archive/.local/share/claude-switch/version")" = 0123456789abcdef0123456789abcdef01234567 ]'
+printf '$Format:%%H$\n' > "$T/archive/share/version"
+HOME=$T/from-copy "$T/archive/install.sh" > "$T/out" 2>&1
+check "the version of a copy neither says: unknown" \
+    '[ "$(cat "$T/from-copy/.local/share/claude-switch/version")" = unknown ]'
+if command -v git >/dev/null; then
+    copy_of "$T/repo"
+    git -C "$T/repo" init -q && git -C "$T/repo" add -A \
+        && git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit -qm first
+    HOME=$T/from-git "$T/repo/install.sh" > "$T/out" 2>&1
+    check "the version of a git checkout: its commit" \
+        '[ "$(cat "$T/from-git/.local/share/claude-switch/version")" = "$(git -C "$T/repo" rev-parse HEAD)" ]'
+    printf '# a change\n' >> "$T/repo/share/usage.py"
+    HOME=$T/from-git "$T/repo/install.sh" > "$T/out" 2>&1
+    check "the version of a checkout with changes: -dirty" \
+        '[ "$(cat "$T/from-git/.local/share/claude-switch/version")" = "$(git -C "$T/repo" rev-parse HEAD)-dirty" ]'
+    mkdir -p "$T/outer" && git -C "$T/outer" init -q \
+        && git -C "$T/outer" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m outer \
+        && copy_of "$T/outer/inside"
+    printf '$Format:%%H$\n' > "$T/outer/inside/share/version"
+    HOME=$T/from-inside "$T/outer/inside/install.sh" > "$T/out" 2>&1
+    check "a copy inside another repository: not that repository's commit" \
+        '[ "$(cat "$T/from-inside/.local/share/claude-switch/version")" = unknown ]'
+else
+    printf 'SKIP the version of a git checkout: no git here\n'
+fi
 
 XDG_DATA_HOME=$T/data "$INSTALL" > "$T/out" 2>&1
 check "the completion follows XDG_DATA_HOME" '[ -f "$T/data/bash-completion/completions/claude-switch" ]'
