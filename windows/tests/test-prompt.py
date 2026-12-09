@@ -296,6 +296,54 @@ try:
     check("a number and Enter: switched to that row, the list ends", session.status() == 0 and marked(env, "gw1"))
     check("the cursor shows again after a switch", session.cursor_shows())
 
+    # An account whose sign-in is over: the list says so, offers l to sign in again, and Enter asks first. The sign-in
+    # runs through signin.py, which shows the code as it's pasted and types it where Claude Code hides it.
+    acts = env
+    env = fresh("signin")
+    store = pathlib.Path(env["HOME"]) / ".claude-accounts"
+    over = read(store / B)
+    over["login"]["claudeAiOauth"]["refreshTokenExpiresAt"] = int(time.time() * 1000) - 3600000
+    write(store / B, over)
+    share = pathlib.Path(env["HOME"]) / ".local" / "share" / "claude-switch"
+    share.mkdir(parents=True)
+    shutil.copy(SCRIPT.with_name("signin.py"), share / "signin.py")
+    env.update(FAKE_MODE="code", FAKE_CODE="pasted-code-123", FAKE_TOKEN="B2", FAKE_EMAIL="b@example.com",
+               FAKE_ACCOUNT="acct-b@example.com", FAKE_ORG="org-of-b-0000")
+    session = Console(env)
+    lines = session.wait_for(KEYS)
+    check("a sign-in over: signed out in the list", "signed out" in lines[row_of(lines, " ", "b@example.com")])
+    session.press("3")
+    lines = session.wait_for(" > 3) gw1")
+    check("on a key, l gives it a new key", any("l: new key" in line for line in lines))
+    session.press("2")
+    lines = session.wait_for("   Enter: sign in again")
+    check("on an account signed out, Enter signs in again and l says so",
+          any("l: sign in again" in line for line in lines))
+    session.press("enter")
+    session.wait_for("b@example.com is signed out. Sign in again now? [Y/n] ")
+    session.press("n", "enter")
+    lines = last_block(session.wait_for(KEYS, count=2))
+    check("Enter, then no: back to the list, nothing switched", bool(lines) and not marked(env, "b@example.com"))
+    session.press("2", "l")
+    session.wait_for("Paste the code the page shows")
+    lines = session.screen()
+    check("l: the link Claude Code showed, printed", any("https://claude.ai/oauth/authorize?code=true" in line
+                                                         for line in lines))
+    session.press(*"pasted-code-123")
+    lines = session.wait_for("pasted-code-123")
+    check("the code shows as it's typed", any("Paste the code the page shows" in line and "pasted-code-123" in line
+                                               for line in lines))
+    session.press("enter")
+    session.wait_for("its login is renewed")
+    check("the code went to Claude Code, and the login is renewed",
+          (root / "code").read_text(encoding="utf-8") == "pasted-code-123"
+          and read(store / B)["login"]["claudeAiOauth"]["refreshTokenExpiresAt"] > time.time() * 1000)
+    lines = last_block(session.wait_for(KEYS, count=3))
+    check("back to the list, signed out no more", bool(lines) and not any("signed out" in line for line in lines))
+    session.press("q")
+    session.status()
+    env = acts
+
     # Ctrl+D and Ctrl+C end it, the cursor shown again.
     session = Console(env)
     session.wait_for(KEYS)

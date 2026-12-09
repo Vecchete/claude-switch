@@ -42,6 +42,7 @@ Windows the window's storage of the account beside it), and only you can read th
     desktop.py start             start Desktop, without the environment of the calling session, in a systemd
                                  scope of its own when the user's systemd runs
     desktop.py inside            exit 0 when Desktop runs this, through one of its Code sessions for instance
+    desktop.py ready ACCOUNT     exit 0 when the sign-in saved for ACCOUNT would sign Desktop in after a switch
 
 switch exits 3 when Desktop is open and on another account, 4 when its session has no name, 6 when Desktop
 runs this, through one of its Code sessions or its terminal, which closing it would end.
@@ -752,6 +753,24 @@ def carry_over(current, target):
         f"Claude Desktop's settings: {', '.join(filter(None, counts))}." if moved or restored else "", *failed]))
 
 
+def ready(account):
+    """True when the sign-in saved for ACCOUNT would sign Desktop in after a switch: it holds cookies, taken from a
+    cookie database of the version Desktop has now. An open Desktop keeps its database to itself on Windows, so the
+    version is then the one of the sign-in saved last, which Desktop had at that switch."""
+    copy = saved(account)
+    if not copy or not copy.get("cookies"):
+        return False
+    version = None
+    if running() is None:
+        with contextlib.suppress(OSError, sqlite3.Error, TypeError):
+            version = read_session()[1]
+    if version is None:
+        copies = sorted(SAVED.glob("*.json"), key=lambda path: path.stat().st_mtime)
+        newest = saved(copies[-1].stem) if copies else None
+        version = newest.get("cookieVersion") if newest else None
+    return version is not None and copy.get("cookieVersion") == version
+
+
 def put_back(account, config, version):
     """Puts the sign-in saved for ACCOUNT in place, and on Windows its databases. True when there was a sign-in."""
     copy = saved(account)
@@ -1009,6 +1028,8 @@ def main(arguments):
             return start()
         if command == "inside" and len(arguments) == 1:
             return 0 if inside_desktop() else 1
+        if command == "ready" and len(arguments) == 2 and UUID.fullmatch(arguments[1]):
+            return 0 if ready(arguments[1]) else 1
     except Refused as refusal:
         print(refusal, file=sys.stderr)
         return refusal.status

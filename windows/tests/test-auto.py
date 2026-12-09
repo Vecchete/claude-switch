@@ -187,6 +187,8 @@ try:
                "    sys.exit(int(status or 0))\n"
                "if sys.argv[1] == 'inside':\n"
                "    sys.exit(int(os.environ.get('FAKE_DESKTOP_INSIDE', '1')))\n"
+               "if sys.argv[1] == 'ready':\n"
+               "    sys.exit(int(os.environ.get('FAKE_DESKTOP_READY', '0')))\n"
                "sys.exit(int(os.environ.get('FAKE_DESKTOP_QUIT', '0')) if sys.argv[1] == 'quit' else 0)\n")
     shutil.copy2(USAGE_PY, share / "usage.py")
     (share / "usage.py").chmod(0o755)
@@ -390,7 +392,8 @@ try:
         check("auto on: the watch timer", "--user enable --now claude-switch-watch.timer" in log("watch").splitlines())
     check("auto on: to Ultra, the best", live_access() == "U-token"
           and "Switched to ultra: ultra is the best account with room." in out(result))
-    check("auto on: Desktop restarted without a question", calls() == "switch acct-u|quit|switch acct-u|start|")
+    check("auto on: Desktop restarted without a question, once its sign-in would take",
+          calls() == "switch acct-u|ready acct-u|quit|switch acct-u|start|")
     check("auto on: a notification", "Switched to ultra" in log("notify"))
     before = settings.read_bytes()
     result = run("auto", "on")
@@ -576,7 +579,8 @@ try:
                   FAKE_DESKTOP_SWITCH="3,0")
     check("no credit: refused", result.returncode == 2 and refused("key_api") and "api ran out of credit" in result.stderr)
     check("no credit: on to the plan with a window", live_access() == "A-token" and env_token() == "")
-    check("no credit: Desktop follows without a question", calls() == "switch acct-a|quit|switch acct-a|start|inside|")
+    check("no credit: Desktop follows without a question",
+          calls() == "switch acct-a|ready acct-a|quit|switch acct-a|start|inside|")
     # Windows hands a program its standard handles, not the files Python writes to: what the helper said must be in the
     # log, not in what Claude reads.
     check("no credit: what the Desktop helper said is in the log only", result.stdout == ""

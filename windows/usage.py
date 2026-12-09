@@ -790,6 +790,19 @@ def command_sessions(arguments):
     return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) else 1
 
 
+def command_busy(arguments):
+    """The Code sessions of Claude Desktop in the middle of a turn, which a restart of Desktop would cut: Claude Code
+    marks one busy in its record (seen on the PC with 2.1.337, entrypoint claude-desktop)."""
+    busy = []
+    for path in sorted(SESSIONS.glob("*.json")):
+        session = live_session(path)
+        if session and session.get("entrypoint") == "claude-desktop" and session.get("status") == "busy":
+            busy.append(name_of(session))
+    for name in busy:
+        print(name)
+    return 0 if busy else 1
+
+
 def parent_of(pid):
     try:
         return int(pathlib.Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
@@ -1462,6 +1475,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="usage.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("sessions")
+    commands.add_parser("busy")
     read = commands.add_parser("read")
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
@@ -1497,7 +1511,8 @@ def main(argv):
             parser.error(f"remote {arguments.step} takes no argument")
         return {"save": command_remote_save, "restore": command_remote_restore, "held": command_remote_held,
                 "console": command_remote_console}[arguments.step](arguments)
-    return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
+    return {"sessions": command_sessions, "busy": command_busy, "read": command_read, "left": command_left,
+            "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why,
             "first": command_first}[arguments.command](arguments)
 

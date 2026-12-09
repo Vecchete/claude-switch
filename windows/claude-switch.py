@@ -64,6 +64,7 @@ CHROME_HOST = SHARE / "chrome-host.py"
 DESKTOP_HELPER = SHARE / "desktop.py"
 NOTIFY = SHARE / "notify.ps1"
 USAGE_HELPER = SHARE / "usage.py"
+SIGNIN_HELPER = SHARE / "signin.py"
 SELF = pathlib.Path(__file__).resolve()
 # When this run started: a hook tells by it whether its session failed before the last switch.
 STARTED = int(time.time() * 1000)
@@ -167,6 +168,8 @@ ROUTED_TO = ""
 ROUTED_WHY = ""
 # The sessions the last route stayed for, which a switch would take Remote Control from for good.
 ROUTED_HELD = ""
+# The Code sessions of Claude Desktop the last route stayed for, in the middle of a turn a restart would cut.
+ROUTED_BUSY = ""
 # What each account has left, by file, for list and the prompt.
 LEFT_OF = {}
 # Set once the prompt hid the cursor of the terminal, which an exit shows again.
@@ -516,6 +519,15 @@ def read_account(file):
 def login_hint(label):
     """The command that renews the account called LABEL."""
     return f"claude-switch login {quote(label)}"
+
+
+def signin_over(file):
+    """True for a claude.ai account whose login is no more: signed out, or past the date its sign-in ends."""
+    data = load_or_none(file)
+    if not isinstance(data, dict) or dig(data, "kind") == "key":
+        return False
+    ends = number(dig(data, "login", "claudeAiOauth", "refreshTokenExpiresAt"))
+    return is_dead(data) or 0 < ends <= now_ms()
 
 
 def find_account(who):
@@ -1381,6 +1393,13 @@ def desktop_switch(file, label):
         return
     answer = "no"
     if AUTO:
+        # A Desktop restarted without a sign-in for the account comes back signed out, its Code sessions out of sight:
+        # a switch claude-switch makes by itself leaves it on its account instead.
+        if run(helper + ["ready", account]) != 0:
+            DESKTOP_KEPT = True
+            print(f"Claude Desktop keeps no sign-in of {label} that would take, so it stays on its account. Sign in to "
+                  f"it once as {label} and it follows the switches from then on.")
+            return
         answer = "yes"
     elif terminal():
         answer = ask(f"Claude Desktop is open. Restart it on {label}? Code and Cowork tasks running in it stop. [Y/n] ",
@@ -1628,8 +1647,11 @@ def cmd_login(arguments):
     make_store()
     SIGNIN = pathlib.Path(tempfile.mkdtemp(prefix=".signin.", dir=STORE))
     print("If the browser offers an account you already use here, switch it there or open the link in a private window.")
-    if subprocess.run([claude(), "auth", "login", *arguments], env=dict(claude_env(), CLAUDE_CONFIG_DIR=str(SIGNIN))
-                      ).returncode != 0:
+    command = [claude(), "auth", "login", *arguments]
+    # Claude Code's own prompt hides the code pasted into it: signin.py asks for it where it shows, then types it there.
+    helper = helper_command(SIGNIN_HELPER) if WINDOWS and sys.stdin and sys.stdin.isatty() else None
+    if subprocess.run(helper + ["--"] + command if helper else command,
+                      env=dict(claude_env(), CLAUDE_CONFIG_DIR=str(SIGNIN))).returncode != 0:
         die("The sign-in failed, nothing changed.")
     # A Claude Code that keeps its login in the Windows Credential Manager writes no .credentials.json here. main()
     # stops before that when its flag is on, and this says it if the login moves there some other way.
@@ -2431,6 +2453,19 @@ def nothing_left():
     notify_once("nothing", "No Claude account has room", f"The first to have room again: {first}." if first else "")
 
 
+def desktop_busy(best, active):
+    """The Code sessions of Claude Desktop in the middle of a turn, which a move from ACTIVE to BEST would cut when it
+    restarts Desktop: only when BEST is a claude.ai account, which Desktop follows, and while ACTIVE still has room, so
+    the move can wait. A hook's move, from an account that met its limit, never waits. None when there are none."""
+    if active is None or is_key(best) or helper_command(USAGE_HELPER) is None or best == live_file():
+        return None
+    if usage_helper("why", *window_flag(), active)[0] == 0:
+        return None
+    status, output = usage_helper("busy")
+    names = [name for name in output.splitlines() if name]
+    return ", ".join(names) if status == 0 and names else None
+
+
 def remote_holds(best, active):
     """The sessions a move from ACTIVE to BEST would take Remote Control from for good, the ones nothing can reach:
     outside tmux without the claude-switch-remote service, and on Windows those of Claude Desktop or of a terminal
@@ -2484,8 +2519,8 @@ def route():
     """Puts the machine on the best account that has room, when the active one isn't that account, and says so.
     ROUTED_TO and ROUTED_WHY tell where it went and why, ROUTED_HELD the sessions it stays for. False when no account
     has room."""
-    global AUTO, DESKTOP_KEPT, ROUTED_TO, ROUTED_WHY, ROUTED_HELD
-    ROUTED_TO = ROUTED_WHY = ROUTED_HELD = ""
+    global AUTO, DESKTOP_KEPT, ROUTED_TO, ROUTED_WHY, ROUTED_HELD, ROUTED_BUSY
+    ROUTED_TO = ROUTED_WHY = ROUTED_HELD = ROUTED_BUSY = ""
     DESKTOP_KEPT = False
     renew_live()
     active = active_file()
@@ -2504,6 +2539,14 @@ def route():
     if hold is not None and best != hold:
         HOLD.unlink(missing_ok=True)
     if best == active:
+        return True
+    # A Code session of Claude Desktop in the middle of a turn would be cut by the restart: the better account waits
+    # until it's done, the 5-hour return too, which a turn delays by minutes.
+    ROUTED_BUSY = desktop_busy(best, active) or ""
+    if ROUTED_BUSY:
+        notify_once("desktop-busy", f"It stays on {read_account(active).label} for now",
+                    f"{ROUTED_BUSY} is working in Claude Desktop, which a switch to {read_account(best).label} would "
+                    "restart. It moves on once the turn ends.")
         return True
     # Remote Control where nothing can bring it back goes for good with the account: the better account waits for
     # those sessions.
@@ -2542,7 +2585,10 @@ def route_and_say():
         print("No account has room now.")
     elif not ROUTED_TO and active_file() is not None:
         active = active_file()
-        if ROUTED_HELD:
+        if ROUTED_BUSY:
+            print(f"It stays on {read_account(active).label} while {ROUTED_BUSY} works in Claude Desktop, which a "
+                  "switch would restart.")
+        elif ROUTED_HELD:
             print(f"It stays on {read_account(active).label} while Remote Control is on in {ROUTED_HELD}, where a "
                   "switch would take it for good.")
         elif held_file() == active:
@@ -2790,6 +2836,25 @@ def prompt_delete(file):
             raise
     finally:
         unlock_store()
+
+
+def prompt_signin(file, switch=False):
+    """Signs the account FILE in again, or gives the key FILE a new token, as a claude-switch of its own, so a refusal
+    ends that run and not the prompt. With SWITCH, the account was chosen to switch to: the machine goes to it once it's
+    signed in, as nothing holds a renewed login otherwise."""
+    label = read_account(file).label
+    if is_key(file):
+        command = ["key", "renew", label]
+    else:
+        if switch:
+            try:
+                answer = input(f"{label} is signed out. Sign in again now? [Y/n] ")
+            except EOFError:
+                return
+            if answer.strip() not in ("", "y", "Y", "yes", "Yes", "YES"):
+                return
+        command = ["login", label] + (["--switch"] if switch else [])
+    run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), *command])
 
 
 def prompt_add():
@@ -3040,8 +3105,8 @@ def menu_rows(menu):
         account = read_account(file)
         if account.plan == "key":
             until = ""
-        elif account.ends == "signed out":
-            until = account.ends
+        elif account.ends == "signed out" or signin_over(file):
+            until = "signed out"
         else:
             until = f"until {account.ends}"
         if file != menu.live:
@@ -3140,8 +3205,11 @@ def menu_draw(menu):
                      f"{read_account(menu.held).label}, chosen by hand")
     lines.append("")
     if menu.selected < count:
-        lines += ["   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it",
-                  "   a: add an account    r: rename it    d: delete it    q: quit"]
+        file = menu.files[menu.selected]
+        again = "l: new key" if is_key(file) else "l: sign in again"
+        enter = "Enter: sign in again" if signin_over(file) else "Enter: switch to it"
+        lines += [f"   {enter}    Up/Down: choose    Shift+Up/Down or +/-: move it",
+                  f"   a: add an account    {again}    r: rename it    d: delete it    q: quit"]
     elif menu.selected == count + 2:
         lines += ["   Enter: release it, and switch to the first account with room    Up/Down: choose",
                   "   a: add an account    q: quit"]
@@ -3263,6 +3331,12 @@ def cmd_prompt():
                 if key == " ":
                     continue
                 menu_leave(menu)
+                if signin_over(menu.files[menu.selected]):
+                    # A switch to a login that is no more leaves Claude Code signed out: it signs in again first.
+                    menu.chosen = menu.files[menu.selected]
+                    prompt_signin(menu.chosen, switch=True)
+                    refresh = True
+                    continue
                 lock_store()
                 switch_to(menu.files[menu.selected])
                 hold_account(menu.files[menu.selected])
@@ -3300,6 +3374,13 @@ def cmd_prompt():
             menu_leave(menu)
             menu.chosen = menu.files[menu.selected]
             prompt_rename(menu.chosen)
+            refresh = True
+        elif key in ("l", "L"):
+            if menu.selected >= count:
+                continue
+            menu_leave(menu)
+            menu.chosen = menu.files[menu.selected]
+            prompt_signin(menu.chosen)
             refresh = True
         elif key in ("d", "D"):
             if menu.selected >= count and count:

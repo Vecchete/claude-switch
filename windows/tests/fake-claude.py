@@ -38,6 +38,19 @@ def refresh():
     credentials.write_text(json.dumps(data), encoding="utf-8")
 
 
+if arguments[:2] == ["auth", "login"] and mode == "code":
+    # As Claude Code 2.1 asks for the code the browser shows: a link, then a prompt that hides what is typed. What it
+    # got goes to FAKE_STATE/code, and only FAKE_CODE signs in.
+    print("Browser didn't open? Use the url below to sign in")
+    print("https://claude.ai/oauth/authorize?code=true&client_id=fake&state=fake")
+    sys.stdout.write("Paste code here if prompted > ")
+    sys.stdout.flush()
+    code = sys.stdin.readline().strip()
+    (state / "code").write_text(code, encoding="utf-8")
+    if code != os.environ.get("FAKE_CODE"):
+        print("OAuth error: Invalid code")
+        sys.exit(1)
+    mode = "ok"
 if arguments[:2] == ["auth", "login"]:
     token = os.environ["FAKE_TOKEN"]
     credentials.write_text(json.dumps({"claudeAiOauth": {

@@ -943,6 +943,14 @@ try:
           and dig(js(m.view(), "dframe-store"), "state", "codeSidebarByScope", f"{ACCOUNT_C}/{ORG_A}") == SIDEBAR)
     result = m.run("switch", ACCOUNT_A)
     check("back to A from C, which never signed in: A's sign-in", result.returncode == 0 and m.session() == a_session)
+    # ready: whether the sign-in kept for an account would sign Desktop in, which an automatic switch asks first.
+    check("ready: an account that never signed in, no", m.run("ready", ACCOUNT_C).returncode == 1)
+    check("ready: an account with a sign-in kept, yes", m.run("ready", ACCOUNT_A).returncode == 0)
+    kept = m.store / ".desktop" / f"{ACCOUNT_A}.json"
+    original = kept.read_bytes()
+    kept.write_text(json.dumps({**json.loads(original), "cookieVersion": "1"}))
+    check("ready: a sign-in kept from a cookie database of another version, no", m.run("ready", ACCOUNT_A).returncode == 1)
+    kept.write_bytes(original)
 
     # Desktop open: it holds its cookie database for itself alone.
     kept = (m.tree(m.desktop), m.tree(m.store))
