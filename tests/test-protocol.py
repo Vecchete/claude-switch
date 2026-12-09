@@ -1,0 +1,686 @@
+#!/usr/bin/env python3
+"""Usage: test-protocol.py SCRIPT USAGE SIGNIN. The protocol other programs drive claude-switch with: its commands with
+--json, on scratch HOMEs. Every answer is one JSON object on the standard output, checked against
+docs/protocol.schema.json with its exit status and its code. The groups own and proxy and the entries of settings.json
+each owns, both ways of a mode switch and back, ids, adds and their refusals, a store another run holds, a store of an
+earlier version, and the sign-in login start leads, with a stand-in claude on a pseudo-terminal. No secret is ever in
+what claude-switch prints."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+SCRIPT, USAGE, SIGNIN = (pathlib.Path(argument).resolve() for argument in sys.argv[1:4])
+TESTS = pathlib.Path(__file__).resolve().parent
+SCHEMA = json.loads((TESTS.parent / "docs" / "protocol.schema.json").read_text())
+try:
+    import jsonschema
+except ImportError:
+    print("FAIL the suite needs python3-jsonschema")
+    sys.exit(1)
+
+# claude for these checks: auth login as Claude Code 2.1.340 shows it, a link then a prompt for the code, which it
+# takes on its standard input; a code that starts with good signs in an account, any other is refused.
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+args = sys.argv[1:]
+if os.environ.get("FAKE_CLAUDE_LOG"):
+    with open(os.environ["FAKE_CLAUDE_LOG"], "a") as log:
+        log.write(" ".join(args) + "\n")
+if args[:2] == ["auth", "login"]:
+    email = args[args.index("--email") + 1] if "--email" in args else os.environ.get("FAKE_LOGIN_EMAIL", "n@example.com")
+    print("Opening browser to sign in…")
+    print("If the browser didn't open, visit:")
+    print("https://claude.ai/oauth/authorize?code=true&client_id=c1&state=s1")
+    sys.stdout.write("Paste code here if prompted > ")
+    sys.stdout.flush()
+    code = sys.stdin.readline().strip()
+    if not code.startswith("good"):
+        print("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an "
+              "earlier sign-in attempt. Sign in again to get a new code.")
+        sys.exit(1)
+    folder = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"])
+    user = email.split("@")[0]
+    (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "N-access", "refreshToken": "N-refresh", "expiresAt": 4102444800000,
+        "refreshTokenExpiresAt": 4102444800000, "scopes": ["user:inference", "user:profile"],
+        "subscriptionType": "max"}}))
+    (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {
+        "emailAddress": email, "accountUuid": f"acct-{user}", "organizationUuid": f"org-of-{user}"}}))
+    print("Login successful.")
+    sys.exit(0)
+if args[:2] == ["auth", "status"]:
+    print('{"loggedIn": true}')
+sys.exit(0)
+'''
+FAR = 4102444800000
+
+T = pathlib.Path(tempfile.mkdtemp(prefix="claude-switch-protocol."))
+BIN = T / "bin"
+BIN.mkdir()
+(BIN / "claude").write_text(FAKE_CLAUDE)
+(BIN / "systemctl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {T}/systemctl.log\n')
+for tool in BIN.iterdir():
+    tool.chmod(0o755)
+# The commands of this PATH but claude, for the checks of a machine without it.
+NO_CLAUDE = T / "no-claude"
+NO_CLAUDE.mkdir()
+for folder in [BIN] + [pathlib.Path(part) for part in os.environ["PATH"].split(":") if part]:
+    if folder.is_dir():
+        for tool in folder.iterdir():
+            if tool.name != "claude" and not (NO_CLAUDE / tool.name).exists():
+                (NO_CLAUDE / tool.name).symlink_to(tool)
+BASE_ENV = {name: value for name, value in os.environ.items()
+            if not name.startswith(("CLAUDE", "ANTHROPIC")) and name not in ("HOME", "PATH")}
+BASE_ENV.update(PATH=f"{BIN}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1", FAKE_CLAUDE_LOG=str(T / "claude.log"))
+
+passes = fails = 0
+# Every secret given to claude-switch, which nothing it prints may hold, and everything it printed.
+SECRETS = set()
+OUTPUTS = []
+NOT_ONE = []
+
+
+def check(name, ok):
+    global passes, fails
+    try:
+        ok = bool(ok() if callable(ok) else ok)
+    except Exception as error:
+        print(f"  ({type(error).__name__}: {error})")
+        ok = False
+    if ok:
+        passes += 1
+    else:
+        fails += 1
+        print(f"FAIL {name}")
+
+
+def valid(answer, definition):
+    validator = jsonschema.Draft7Validator({"$ref": f"#/definitions/{definition}",
+                                            "definitions": SCHEMA["definitions"]})
+    errors = list(validator.iter_errors(answer))
+    for error in errors[:2]:
+        print(f"  schema {definition}: {error.message} at {list(error.absolute_path)}")
+    return not errors
+
+
+def fresh(name):
+    """A new HOME: the claude.ai account a live, b kept, settings.json with an entry of the user's, and claude-switch's
+    helpers where install.sh puts them."""
+    home = T / name
+    claude = home / ".claude"
+    store = home / ".claude-accounts"
+    share = home / ".local" / "share" / "claude-switch"
+    for folder in (claude, store, share):
+        folder.mkdir(parents=True)
+    store.chmod(0o700)
+    login = {"accessToken": "A-access", "refreshToken": "A-refresh", "expiresAt": FAR, "refreshTokenExpiresAt": FAR,
+             "scopes": ["user:inference", "user:profile"], "subscriptionType": "max"}
+    (claude / ".credentials.json").write_text(json.dumps({"claudeAiOauth": login}))
+    (home / ".claude.json").write_text(json.dumps({"oauthAccount": {
+        "emailAddress": "a@example.com", "accountUuid": "acct-a", "organizationUuid": "org-of-a-0000"},
+        "hasCompletedOnboarding": True}))
+    (store / "b@example.com_org-of-b.json").write_text(json.dumps({"name": "", "login": {"claudeAiOauth": {
+        **login, "accessToken": "B-access", "refreshToken": "B-refresh", "subscriptionType": "pro"}},
+        "oauthAccount": {"emailAddress": "b@example.com", "accountUuid": "acct-b", "organizationUuid": "org-of-b-0000"}}))
+    (claude / "settings.json").write_text(json.dumps({"env": {"ENABLE_TOOL_SEARCH": "true"}, "model": "opus"}))
+    for path in [claude / ".credentials.json", home / ".claude.json", claude / "settings.json", *store.glob("*.json")]:
+        path.chmod(0o600)
+    for helper, target in ((USAGE, "usage.py"), (SIGNIN, "signin.py")):
+        shutil.copy(helper, share / target)
+        (share / target).chmod(0o755)
+    (share / "version").write_text("0123456789abcdef0123456789abcdef01234567\n")
+    return home
+
+
+def run(home, *arguments, stdin="", env=None, timeout=120):
+    """claude-switch ARGUMENTS --json in HOME: its exit status and its answer, None when its standard output is not one
+    JSON object alone."""
+    result = subprocess.run([str(SCRIPT), *arguments, "--json"], input=stdin, capture_output=True, text=True,
+                            timeout=timeout, cwd="/", env={**BASE_ENV, "HOME": str(home), **(env or {})})
+    OUTPUTS.append(result.stdout + result.stderr)
+    try:
+        answer = json.loads(result.stdout)
+        if not isinstance(answer, dict) or result.stdout.count("\n") != 1:
+            raise ValueError("not one object on one line")
+    except ValueError:
+        NOT_ONE.append(f"{' '.join(arguments)}: {result.stdout[:200]!r}")
+        answer = None
+    run.last = result
+    return result.returncode, answer
+
+
+def plain(home, *arguments, env=None):
+    """claude-switch ARGUMENTS for people, without --json: what it printed."""
+    result = subprocess.run([str(SCRIPT), *arguments], capture_output=True, text=True, timeout=120, cwd="/",
+                            env={**BASE_ENV, "HOME": str(home), **(env or {})}, stdin=subprocess.DEVNULL)
+    OUTPUTS.append(result.stdout + result.stderr)
+    return result.stdout + result.stderr
+
+
+def code_of(answer):
+    return (answer or {}).get("error", {}).get("code")
+
+
+def env_of(home):
+    return json.loads((home / ".claude" / "settings.json").read_text()).get("env", {})
+
+
+def set_env(home, entries):
+    """What another program writes in the env of settings.json."""
+    path = home / ".claude" / "settings.json"
+    settings = json.loads(path.read_text())
+    settings.setdefault("env", {}).update(entries)
+    path.write_text(json.dumps(settings))
+
+
+def stored(home, name):
+    return json.loads((home / ".claude-accounts" / f"key_{name}.json").read_text())
+
+
+def by_detail(answer, ending):
+    return [account for account in answer["accounts"] if account["detail"].endswith(ending)]
+
+
+def reading(home, stem, data):
+    usage = home / ".claude-accounts" / ".usage"
+    usage.mkdir(exist_ok=True)
+    (usage / f"{stem}.json").write_text(json.dumps(data))
+
+
+def wait_state(home, flow, states, seconds=20):
+    answer = None
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        _, answer = run(home, "login", "state", flow)
+        if answer and answer["flow"]["state"] in states:
+            return answer
+        time.sleep(0.3)
+    return answer
+
+
+def workers(flow):
+    """The processes that lead the sign-in FLOW."""
+    found = []
+    for entry in pathlib.Path("/proc").iterdir():
+        try:
+            if f"login worker {flow}" in (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode():
+                found.append(entry.name)
+        except OSError:
+            pass
+    return found
+
+
+def gone(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.2)
+    return predicate()
+
+
+now = int(time.time() * 1000)
+
+# What claude-switch is and what it takes, with or without claude.
+home = fresh("protocol")
+status, answer = run(home, "protocol")
+check("protocol: exit 0, as the schema says", status == 0 and valid(answer, "protocol"))
+check("protocol: claude-switch, the version install.sh wrote, Claude Code", answer["tool"] == {
+    "name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"})
+check("protocol: version 1", answer["versions"] == [1] and answer["protocol"] == 1)
+check("protocol: the groups own and proxy", answer["groups"] == ["own", "proxy"])
+check("protocol: the four ways to add an account",
+      [method["id"] for method in answer["methods"]] == ["claude-ai", "long-lived-token", "api-key", "gateway-key"])
+check("protocol: a sign-in with a code, the others with a secret",
+      [method["flow"] for method in answer["methods"]] == ["code", "secret", "secret", "secret"])
+fields = {field["id"] for method in answer["methods"] if method["id"] == "gateway-key" for field in method["fields"]}
+check("protocol: a gateway key takes its URL, how it's sent, headers and every model name",
+      {"secret", "base_url", "auth", "custom_headers", "model", "default_model", "default_sonnet_model",
+       "default_fable_model_name", "custom_model_option_supported_capabilities",
+       "claude_code_auto_mode_model"} <= fields)
+check("protocol: proxy takes gateway keys only",
+      [method["id"] for method in answer["methods"] if "proxy" in method["groups"]] == ["gateway-key"])
+check("protocol: the prefixes of a token and of an API key",
+      [field.get("prefix") for method in answer["methods"] for field in method["fields"] if field["id"] == "secret"]
+      == ["sk-ant-oat", "sk-ant-api", None])
+status, answer = run(home, "protocol", env={"PATH": str(NO_CLAUDE)})
+check("protocol without claude: answered", status == 0 and answer and answer["ok"])
+status, answer = run(home, "list", env={"PATH": str(NO_CLAUDE)})
+check("list without claude: not-installed", status == 1 and code_of(answer) == "not-installed" and valid(answer, "error"))
+
+# Wrong calls.
+status, answer = run(home, "list", "--bogus")
+check("an option list doesn't take: usage, exit 2", status == 2 and code_of(answer) == "usage")
+status, answer = run(home, "--bogus")
+check("an option claude-switch doesn't have: usage, exit 2", status == 2 and code_of(answer) == "usage")
+status, answer = run(home)
+check("no command: usage, exit 2", status == 2 and code_of(answer) == "usage")
+status, answer = run(home, "nobody")
+check("an account it doesn't keep: not-found, exit 1", status == 1 and code_of(answer) == "not-found")
+status, answer = run(home, "protocol", "extra")
+check("protocol with more: usage", status == 2 and code_of(answer) == "usage")
+status, answer = run(home, "login")
+check("login with --json: usage, a sign-in goes through login start", status == 2 and code_of(answer) == "usage")
+
+# The accounts, with what they have left: a from Claude Code's own reading of the account it's on, which costs
+# nothing, b from the reading kept.
+config = json.loads((home / ".claude.json").read_text())
+config["cachedUsageUtilization"] = {"accountUuid": "acct-a", "fetchedAtMs": now, "utilization": {
+    "seven_day": {"utilization": 20, "resets_at": "2099-01-01T00:00:00Z"},
+    "five_hour": {"utilization": 5, "resets_at": "2099-01-01T00:00:00Z"}}}
+(home / ".claude.json").write_text(json.dumps(config))
+reading(home, "b@example.com_org-of-b", {"at": now, "source": "endpoint", "error": None,
+                                         "weekly": {"used": 40, "resets": now + 3 * 86400000},
+                                         "window": {"used": 10.5, "resets": now + 7200000}, "scoped": []})
+status, answer = run(home, "list")
+check("list: exit 0, as the schema says", status == 0 and valid(answer, "list"))
+check("list: changed nothing", answer["changed"] is False)
+check("list: both claude.ai accounts, in own", sorted(account["detail"] for account in answer["accounts"])
+      == ["a@example.com", "b@example.com"] and all(account["group"] == "own" and account["kind"] == "claude-ai"
+                                                   and account["logo"] == "claude" for account in answer["accounts"]))
+a = by_detail(answer, "a@example.com")[0]
+b = by_detail(answer, "b@example.com")[0]
+check("list: the live one is active", a["active"] and not b["active"] and answer["active"] == a["id"])
+check("list: ids are 12 hex digits", all(re.fullmatch(r"[0-9a-f]{12}", account["id"]) for account in answer["accounts"]))
+check("list: the plans", (a["title"], b["title"]) == ("Max", "Pro"))
+check("list: the limits of b, the 5 hours first", [(limit["id"], limit["used"]) for limit in b["limits"]]
+      == [("five_hour", 10.5), ("weekly", 40.0)] and b["limits"][1]["resets_at"] == (now + 3 * 86400000) // 1000)
+check("list: b has room, its words say what's left", b["room"] and b["state"] == "ok" and "60% left" in b["words"])
+check("list: when b was read, and from where", b["reading"] == {"at": now // 1000, "source": "endpoint", "error": None})
+check("list: a, as Claude Code read it", a["state"] == "ok" and a["room"] and a["reading"]["source"] == "claude"
+      and [(limit["id"], limit["used"]) for limit in a["limits"]] == [("five_hour", 5.0), ("weekly", 20.0)])
+check("list: the sign-in's end as a fact", {"label": "Sign-in ends", "at": FAR // 1000} in a["facts"])
+check("list: the account in use is not removable", not a["removable"] and b["removable"])
+check("list: the group own", answer["group"] == "own" and answer["groups"] == [
+    {"name": "own", "active": True, "auto": False, "five_hour": False, "order": "kind", "accounts": 2}])
+
+# An id stays across a rename.
+status, answer = run(home, "rename", b["id"], "work")
+check("rename by id: the same id, the new name",
+      status == 0 and valid(answer, "account-answer") and answer["account"]["id"] == b["id"]
+      and answer["account"]["name"] == "work" and answer["changed"])
+status, answer = run(home, "rename", "work", "work")
+check("rename to the name it has: nothing changed", status == 0 and answer["changed"] is False)
+status, answer = run(home, "rename", "work", "list")
+check("rename to a command: invalid", status == 1 and code_of(answer) == "invalid")
+status, answer = run(home, "rename", "work", a["id"] if False else "a@example.com")
+check("rename to another's name: exists", status == 1 and code_of(answer) == "exists")
+
+# Adding keys.
+GW1 = "sk-gw1-0123456789abcdef"
+SECRETS.add(GW1)
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "gw1", "--field", "base_url=https://gw1.example",
+                     "--field", "default_sonnet_model=own/sonnet", stdin=f"{GW1}\n")
+check("add a gateway key: exit 0, as the schema says, changed",
+      status == 0 and valid(answer, "account-answer") and answer["changed"])
+gw1 = answer["account"]
+check("add: its kind, its key masked, its gateway", gw1["kind"] == "gateway-key" and gw1["logo"] == "gateway"
+      and gw1["detail"] == "sk-…cdef · gw1.example" and gw1["group"] == "own")
+check("add: kept with its URL and its model name, private",
+      stored(home, "gw1")["env"] == {"ANTHROPIC_AUTH_TOKEN": GW1, "ANTHROPIC_BASE_URL": "https://gw1.example",
+                                     "ANTHROPIC_DEFAULT_SONNET_MODEL": "own/sonnet"}
+      and (home / ".claude-accounts" / "key_gw1.json").stat().st_mode & 0o777 == 0o600)
+check("add: no switch without --switch", "ANTHROPIC_AUTH_TOKEN" not in env_of(home))
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "again", "--field",
+                     "base_url=https://gw9.example", stdin=f"{GW1}\n")
+check("the same key under another name: exists, naming the account that keeps it",
+      status == 1 and valid(answer, "error") and code_of(answer) == "exists" and answer["error"]["account"] == gw1["id"])
+status, answer = run(home, "add", "--method", "long-lived-token", "--name", "t1", stdin="sk-nope-0123456789abcdef\n")
+check("a long-lived token that isn't one: invalid", status == 1 and code_of(answer) == "invalid")
+K1 = "sk-ant-api03-0123456789abcdefghij"
+SECRETS.add(K1)
+status, answer = run(home, "add", "--method", "api-key", "--name", "k1", stdin=f"{K1}\n")
+check("add an Anthropic API key: its kind, its prefix shown", status == 0 and answer["account"]["kind"] == "api-key"
+      and answer["account"]["detail"] == "sk-ant-api03-…ghij" and answer["account"]["logo"] == "anthropic"
+      and answer["account"]["state"] == "unreadable" and answer["account"]["room"])
+k1 = answer["account"]
+for arguments, stdin, code, name in (
+        (("--method", "claude-ai", "--name", "x"), "", "usage", "a claude.ai account signs in: usage"),
+        (("--method", "nope", "--name", "x"), "x\n", "not-found", "a method it doesn't have: not-found"),
+        (("--method", "gateway-key", "--name", "x"), "sk-x-0123456789abcdef\n", "invalid", "a gateway key without URL"),
+        (("--method", "gateway-key", "--name", "use", "--field", "base_url=https://x.example"),
+         "sk-x-0123456789abcdef\n", "invalid", "a name that is a command"),
+        (("--method", "gateway-key", "--name", "gw1", "--field", "base_url=https://x.example"),
+         "sk-x-0123456789abcdef\n", "exists", "a name taken"),
+        (("--method", "gateway-key", "--name", "p0", "--group", "proxy", "--field", "base_url=https://p.example",
+          "--field", "model=proxy/main"), "sk-p0-0123456789abcdef\n", "invalid", "a model name in proxy"),
+        (("--method", "gateway-key", "--name", "x", "--field", "secret=sk-x"), "", "usage", "a secret as a field"),
+        (("--method", "gateway-key", "--name", "x", "--field", "base_url=https://x.example"), "", "invalid",
+         "no secret on stdin"),
+        (("--method", "gateway-key", "--name", "x", "--group", "elsewhere", "--field", "base_url=https://x.example"),
+         "sk-x-0123456789abcdef\n", "not-found", "a group it doesn't have"),
+        (("--method", "api-key", "--name", "x", "--group", "proxy"), "sk-ant-api03-0123456789abcdefghij\n", "invalid",
+         "an API key in proxy"),
+        (("--method", "gateway-key", "--name", "x", "--field", "base_url=https://x.example", "--field", "nope=1"),
+         "sk-x-0123456789abcdef\n", "invalid", "a field it doesn't take")):
+    status, answer = run(home, "add", *arguments, stdin=stdin)
+    check(f"add, {name}: {code}", code_of(answer) == code and status == (2 if code == "usage" else 1)
+          and valid(answer, "error"))
+check("refused adds kept nothing", sorted(path.name for path in (home / ".claude-accounts").glob("key_*.json"))
+      == ["key_gw1.json", "key_k1.json"])
+
+# Switching.
+status, answer = run(home, "use", "gw1")
+env = env_of(home)
+check("use a key: changed, active, as the schema says", status == 0 and valid(answer, "account-answer")
+      and answer["changed"] and answer["account"]["active"] and answer["account"]["id"] == gw1["id"])
+check("use a key: its entries in settings.json, the user's stay",
+      env["ANTHROPIC_AUTH_TOKEN"] == GW1 and env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "own/sonnet"
+      and env["ENABLE_TOOL_SEARCH"] == "true")
+status, answer = run(home, "use", "gw1")
+check("use it again: nothing changed", status == 0 and answer["changed"] is False)
+
+# The groups: a mode switch both ways and back, as another program makes it, which writes the model names of proxy.
+status, answer = run(home, "group")
+check("group: own alone, the machine on it", status == 0 and valid(answer, "groups") and answer["active"] == "own"
+      and [group["name"] for group in answer["groups"]] == ["own"])
+before = (home / ".claude" / "settings.json").read_bytes()
+status, answer = run(home, "group", "use", "proxy")
+check("group use of a group without accounts: empty, nothing changed",
+      status == 1 and code_of(answer) == "empty" and (home / ".claude" / "settings.json").read_bytes() == before)
+P1, P2 = "sk-p1-0123456789abcdef", "sk-p2-fedcba9876543210"
+SECRETS.update((P1, P2))
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "p1", "--group", "proxy", "--field",
+                     "base_url=https://proxy.example", stdin=f"{P1}\n")
+p1 = answer["account"]
+check("add to proxy: in proxy, not switched", status == 0 and p1["group"] == "proxy" and not p1["active"]
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == GW1)
+status, answer = run(home, "group")
+check("group: proxy too, once an account names it", [group["name"] for group in answer["groups"]] == ["own", "proxy"])
+status, answer = run(home, "group", "use", "proxy")
+env = env_of(home)
+check("Lock: on p1, proxy active, as the schema says", status == 0 and valid(answer, "group-use") and answer["changed"]
+      and answer["account"]["id"] == p1["id"] and answer["group"]["name"] == "proxy" and answer["group"]["active"])
+check("Lock: p1's credential and URL", env["ANTHROPIC_AUTH_TOKEN"] == P1
+      and env["ANTHROPIC_BASE_URL"] == "https://proxy.example")
+check("Lock: the model name of own emptied, the user's entry kept",
+      env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "" and env["ENABLE_TOOL_SEARCH"] == "true")
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": "proxy/sonnet", "ANTHROPIC_MODEL": "proxy/main"})
+status, answer = run(home, "list")
+check("list in proxy: the group proxy, p1 in use", answer["group"] == "proxy" and answer["active"] == p1["id"]
+      and [account["id"] for account in answer["accounts"]] == [p1["id"]])
+check("a key of proxy never takes the model names another program wrote",
+      stored(home, "p1")["env"] == {"ANTHROPIC_AUTH_TOKEN": P1, "ANTHROPIC_BASE_URL": "https://proxy.example"})
+check("list for people in proxy: says where your accounts went", re.search(
+    r"The group own keeps \d+ accounts too: claude-switch group use own goes there", plain(home, "list")))
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "p2", "--group", "proxy", "--field",
+                     "base_url=https://proxy.example", "--field", "auth=x-api-key", stdin=f"{P2}\n")
+p2 = answer["account"]
+status, answer = run(home, "use", "p2")
+env = env_of(home)
+check("a switch within proxy: p2's credential, sent as x-api-key, p1's gone",
+      status == 0 and env["ANTHROPIC_API_KEY"] == P2 and env["ANTHROPIC_AUTH_TOKEN"] == "")
+check("a switch within proxy: the model names stay as the other program wrote them",
+      env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "proxy/sonnet" and env["ANTHROPIC_MODEL"] == "proxy/main")
+check("a switch within proxy: no word of models a session keeps", "keeps it" not in run.last.stderr)
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": "", "ANTHROPIC_MODEL": ""})
+status, answer = run(home, "group", "use", "own")
+env = env_of(home)
+check("Unlock: back on gw1, where the machine left own", status == 0 and answer["account"]["id"] == gw1["id"]
+      and answer["group"]["name"] == "own")
+check("Unlock: gw1's entries, its model name back, nothing of proxy",
+      env["ANTHROPIC_AUTH_TOKEN"] == GW1 and env["ANTHROPIC_BASE_URL"] == "https://gw1.example"
+      and env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "own/sonnet" and env["ANTHROPIC_API_KEY"] == ""
+      and env.get("ANTHROPIC_MODEL", "") == "")
+status, answer = run(home, "group", "use", "proxy")
+env = env_of(home)
+check("Lock again: back on p2, where the machine left proxy", answer["account"]["id"] == p2["id"]
+      and env["ANTHROPIC_API_KEY"] == P2 and env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "")
+check("gw1 kept its model name through all of it",
+      stored(home, "gw1")["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "own/sonnet")
+status, answer = run(home, "group", "use", "proxy")
+check("group use of the group the machine is on: nothing changed", status == 0 and answer["changed"] is False)
+
+# A key another program writes while proxy is in use is kept in proxy, with what proxy owns of it.
+U = "sk-unkept-0123456789abcd"
+SECRETS.add(U)
+set_env(home, {"ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": U, "ANTHROPIC_BASE_URL": "https://proxy2.example",
+               "ANTHROPIC_MODEL": "proxy/main"})
+status, answer = run(home, "list")
+adopted = by_detail(answer, "proxy2.example")
+check("a key no account keeps, in proxy: kept in proxy, in use", len(adopted) == 1
+      and adopted[0]["group"] == "proxy" and adopted[0]["active"])
+check("...with its credential and URL only", json.loads(next(
+    (home / ".claude-accounts").glob("key_proxy2.example*.json")).read_text())["env"]
+      == {"ANTHROPIC_AUTH_TOKEN": U, "ANTHROPIC_BASE_URL": "https://proxy2.example"})
+check("...and a note says so", any("no account kept" in note for note in answer["notes"]))
+
+# Moving an account between the groups.
+status, answer = run(home, "group", "move", a["id"], "proxy")
+check("a claude.ai account goes to proxy: invalid", status == 1 and code_of(answer) == "invalid")
+status, answer = run(home, "group", "move", "k1", "proxy")
+check("an API key goes to proxy: invalid", status == 1 and code_of(answer) == "invalid")
+status, answer = run(home, "group", "move", "gw1", "proxy")
+check("a gateway key to proxy: moved, as the schema says", status == 0 and valid(answer, "account-answer")
+      and answer["account"]["group"] == "proxy" and answer["changed"])
+check("...without the model names proxy doesn't own", "ANTHROPIC_DEFAULT_SONNET_MODEL" not in stored(home, "gw1")["env"])
+status, answer = run(home, "group", "move", "gw1", "own")
+check("and back to own", status == 0 and answer["account"]["group"] == "own")
+status, answer = run(home, "group", "move", "gw1", "own")
+check("moved where it is: nothing changed", status == 0 and answer["changed"] is False)
+status, answer = run(home, "group", "move", "gw1", "nowhere")
+check("a group it doesn't have: not-found", status == 1 and code_of(answer) == "not-found")
+
+# Deleting.
+status, answer = run(home, "delete", adopted[0]["id"])
+check("delete the account in use: active, nothing deleted", status == 1 and code_of(answer) == "active"
+      and list((home / ".claude-accounts").glob("key_proxy2.example*.json")))
+status, answer = run(home, "delete", "k1")
+check("delete another: its id, gone", status == 0 and valid(answer, "delete") and answer["account"] == k1["id"]
+      and not (home / ".claude-accounts" / "key_k1.json").exists())
+
+# The order of a group.
+status, answer = run(home, "order", "--group", "own")
+own_ids = sorted((a["id"], b["id"], gw1["id"]))
+check("order: the accounts of own, by kind, as the schema says", status == 0 and valid(answer, "order")
+      and sorted(answer["accounts"]) == own_ids and answer["group"]["order"] == "kind" and answer["changed"] is False)
+status, answer = run(home, "order", "--group", "own", b["id"], a["id"])
+check("order NAME...: those first, an order of your own", answer["accounts"][:2] == [b["id"], a["id"]]
+      and answer["group"]["order"] == "own" and answer["changed"])
+status, answer = run(home, "order", "--group", "own", "--by-kind", "key", "max")
+check("order --by-kind: by kind again, the keys first", answer["group"]["order"] == "kind" and answer["changed"]
+      and answer["accounts"][0] == gw1["id"])
+status, answer = run(home, "order", "--group", "own", p1["id"])
+check("an account of another group in the order: invalid", status == 1 and code_of(answer) == "invalid")
+
+# Rotation and the 5-hour limit, a group at a time.
+status, answer = run(home, "auto", "on", "--group", "proxy")
+check("auto on in proxy: said of proxy, as the schema says", status == 0 and valid(answer, "auto")
+      and answer["group"]["name"] == "proxy" and answer["group"]["auto"] and answer["changed"])
+check("auto on: the watch timer and the hook", "--user enable --now claude-switch-watch.timer"
+      in (T / "systemctl.log").read_text() and "StopFailure" in json.dumps(json.loads(
+          (home / ".claude" / "settings.json").read_text()).get("hooks", {})))
+status, answer = run(home, "auto", "5-hour", "on", "--group", "proxy")
+check("5-hour in proxy: counted", answer["group"]["five_hour"] and answer["group"]["name"] == "proxy")
+status, answer = run(home, "auto", "on", "--group", "own")
+(T / "systemctl.log").write_text("")
+status, answer = run(home, "auto", "off", "--group", "own")
+check("auto off in own while proxy rotates: the timer and the hook stay",
+      not answer["group"]["auto"] and "disable" not in (T / "systemctl.log").read_text()
+      and "StopFailure" in json.dumps(json.loads((home / ".claude" / "settings.json").read_text()).get("hooks", {})))
+status, answer = run(home, "auto", "off", "--group", "proxy")
+check("auto off in the last group: the timer and the hook go",
+      "--user disable --now claude-switch-watch.timer" in (T / "systemctl.log").read_text()
+      and "StopFailure" not in json.dumps(json.loads((home / ".claude" / "settings.json").read_text())))
+
+# Renewing a key.
+NEW = "sk-p1-renewed-0123456789wxyz"
+SECRETS.add(NEW)
+status, answer = run(home, "renew", "p1", stdin=f"{NEW}\n")
+check("renew: the new secret kept, as the schema says", status == 0 and valid(answer, "account-answer")
+      and stored(home, "p1")["env"]["ANTHROPIC_AUTH_TOKEN"] == NEW and answer["account"]["detail"].startswith("sk-…wxyz"))
+status, answer = run(home, "renew", a["id"], stdin="x\n")
+check("renew a claude.ai account: invalid, login start --renew signs it in", status == 1
+      and code_of(answer) == "invalid" and "login start --renew" in answer["error"]["message"])
+
+# A store another run holds.
+# flock waits for sleep with the lock, which goes with flock: sleep has no copy of it.
+holder = subprocess.Popen(["flock", "-o", str(home / ".claude-accounts" / ".lock"), "sleep", "60"])
+time.sleep(0.5)
+started = time.monotonic()
+status, answer = run(home, "list", env={"CLAUDE_SWITCH_LOCK_WAIT": "1"})
+check("a store another run holds: busy, exit 75, within the wait", status == 75 and code_of(answer) == "busy"
+      and valid(answer, "error") and time.monotonic() - started < 15)
+status, answer = run(home, "protocol", env={"CLAUDE_SWITCH_LOCK_WAIT": "1"})
+check("protocol while it's held: answered", status == 0)
+holder.kill()
+holder.wait()
+
+# A run stopped before it answers, here while add waits for its secret: internal, and exit 1 as any refusal.
+stopped = subprocess.Popen([str(SCRIPT), "add", "--method", "gateway-key", "--name", "stopped", "--field",
+                            "base_url=https://gw8.example", "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, cwd="/", env={**BASE_ENV, "HOME": str(home)})
+LOCK = str(home / ".claude-accounts" / ".lock")
+gone(lambda: subprocess.run(["flock", "-n", LOCK, "true"]).returncode != 0)
+stopped.terminate()
+output, errors = stopped.communicate(timeout=60)
+OUTPUTS.append(output + errors)
+try:
+    answer = json.loads(output) if output.count("\n") == 1 else None
+except ValueError:
+    answer = None
+check("a run stopped before it answers: internal, exit 1, one answer", stopped.returncode == 1 and answer is not None
+      and valid(answer, "error") and code_of(answer) == "internal"
+      and not (home / ".claude-accounts" / "key_stopped.json").exists())
+
+# Readings: a budget spent.
+reading(home, "key_gw1", {"at": now, "source": "gateway", "error": None,
+                          "budget": {"spend": 100.0, "max": 100.0, "resets": now + 86400000, "blocked": False}})
+status, answer = run(home, "list", "--group", "own")
+gw1 = next(account for account in answer["accounts"] if account["id"] == gw1["id"])
+check("a spent budget: no room until it resets, the budget shown", not gw1["room"] and gw1["state"] == "no-room"
+      and gw1["until"] == (now + 86400000) // 1000 and gw1["budget"] == {
+          "spent": 100.0, "max": 100.0, "currency": "USD", "resets_at": (now + 86400000) // 1000})
+status, answer = run(home, "list", "--all-groups")
+check("list --all-groups: every account", status == 0 and valid(answer, "list")
+      and {account["group"] for account in answer["accounts"]} == {"own", "proxy"} and len(answer["accounts"]) == 6)
+
+# The sign-in login start leads.
+FLOWS = home / ".claude-accounts" / ".flows"
+status, answer = run(home, "login", "start", "--method", "claude-ai", "--name", "fresh",
+                     env={"FAKE_LOGIN_EMAIL": "n@example.com"})
+check("login start: the link, waiting for the code, as the schema says", status == 0 and valid(answer, "login")
+      and answer["flow"]["state"] == "enter-code" and answer["changed"]
+      and answer["flow"]["url"] == "https://claude.ai/oauth/authorize?code=true&client_id=c1&state=s1")
+flow = answer["flow"]["id"]
+check("login start: 15 minutes to sign in", abs(answer["flow"]["expires_at"] - (time.time() + 900)) < 60)
+status, answer = run(home, "login", "start", "--method", "claude-ai")
+check("a second sign-in meanwhile: in-progress", status == 1 and code_of(answer) == "in-progress")
+# flock waits for sleep with the lock, which goes with flock: sleep has no copy of it.
+holder = subprocess.Popen(["flock", "-o", str(home / ".claude-accounts" / ".lock"), "sleep", "60"])
+time.sleep(0.5)
+status, answer = run(home, "login", "state", flow, env={"CLAUDE_SWITCH_LOCK_WAIT": "1"})
+check("login state while another run holds the store: answered", status == 0 and answer["flow"]["state"] == "enter-code")
+holder.kill()
+holder.wait()
+status, answer = run(home, "login", "input", flow, stdin="bad-code#s1\n")
+check("a wrong code: failed, in Claude Code's words", status == 0 and valid(answer, "login")
+      and answer["flow"]["state"] == "failed" and "wasn't accepted" in answer["flow"]["words"])
+check("the code is in no file of the store", gone(lambda: not any(
+    b"bad-code" in path.read_bytes() for path in (home / ".claude-accounts").rglob("*") if path.is_file())))
+check("no sign-in folder left", gone(lambda: not list((home / ".claude-accounts").glob(".signin.*"))))
+status, answer = run(home, "login", "input", flow, stdin="good\n")
+check("a code for a sign-in that ended: invalid", status == 1 and code_of(answer) == "invalid")
+status, answer = run(home, "login", "start", "--method", "claude-ai", "--name", "fresh",
+                     env={"FAKE_LOGIN_EMAIL": "n@example.com"})
+flow = answer["flow"]["id"]
+status, answer = run(home, "login", "input", flow, stdin="good-code#s1\n")
+answer = wait_state(home, flow, ("done", "failed"))
+check("a good code: done, as the schema says", valid(answer, "login") and answer["flow"]["state"] == "done"
+      and re.fullmatch(r"[0-9a-f]{12}", answer["flow"]["account"] or ""))
+kept = answer["flow"]["account"]
+status, answer = run(home, "list", "--group", "own")
+new = [account for account in answer["accounts"] if account["id"] == kept]
+check("the account signed in: kept in own, named, not switched to", len(new) == 1 and new[0]["name"] == "fresh"
+      and new[0]["detail"] == "n@example.com" and not new[0]["active"])
+check("its id comes from its account and organization, the same when it comes back",
+      kept == hashlib.sha256(b"acct-n/org-of-n\n").hexdigest()[:12])
+check("its worker ended, its folder gone", gone(lambda: not workers(flow)
+                                                and not list((home / ".claude-accounts").glob(".signin.*"))))
+status, answer = run(home, "login", "start", "--renew", kept)
+flow = answer["flow"]["id"]
+check("login start --renew: the sign-in asks for its email", status == 0 and answer["flow"]["state"] == "enter-code"
+      and "auth login --email n@example.com" in (T / "claude.log").read_text())
+status, answer = run(home, "login", "cancel", flow)
+check("login cancel: cancelled, as the schema says", status == 0 and valid(answer, "login")
+      and answer["flow"]["state"] == "cancelled" and answer["changed"])
+check("login cancel: its worker and Claude Code's sign-in end", gone(lambda: not workers(flow)))
+status, answer = run(home, "login", "cancel", flow)
+check("cancel again: nothing changed", status == 0 and answer["changed"] is False)
+status, answer = run(home, "login", "start", "--method", "claude-ai", env={"CLAUDE_SWITCH_SIGNIN_TIMEOUT": "2"})
+flow = answer["flow"]["id"]
+answer = wait_state(home, flow, ("expired",), seconds=15)
+check("a sign-in past its time: expired", answer and answer["flow"]["state"] == "expired")
+check("an expired sign-in: its worker ended", gone(lambda: not workers(flow)))
+status, answer = run(home, "login", "state", "0123456789abcdef")
+check("a sign-in it doesn't have: not-found", status == 1 and code_of(answer) == "not-found")
+status, answer = run(home, "login", "start", "--method", "long-lived-token")
+check("a sign-in of a method without one: not-found", status == 1 and code_of(answer) == "not-found")
+status, answer = run(home, "login", "start", "--renew", "gw1")
+check("login start --renew of a key: invalid", status == 1 and code_of(answer) == "invalid")
+
+# A refresh, with nothing to do, then with an account signed out, which another program learns from a note.
+home = fresh("refresh")
+status, answer = run(home, "refresh")
+check("refresh with nothing to do: nothing changed", status == 0 and valid(answer, "envelope")
+      and answer["changed"] is False)
+b_file = home / ".claude-accounts" / "b@example.com_org-of-b.json"
+b_file.write_text(json.dumps({**json.loads(b_file.read_text()), "dead": "01/12/2026"}))
+status, answer = run(home, "refresh")
+check("refresh with an account signed out: done, a note says so", status == 0 and answer["ok"]
+      and any("signed out" in note for note in answer["notes"]))
+status, answer = run(home, "list")
+check("list: the account signed out has no room", [(account["state"], account["room"]) for account in
+                                                  answer["accounts"] if account["detail"] == "b@example.com"]
+      == [("signed-out", False)])
+status, answer = run(home, "use", "b@example.com")
+check("use an account signed out: signed-out", status == 1 and code_of(answer) == "signed-out")
+
+# A store of an earlier version, with a token another program wrote in settings.json and an account named like a
+# command that came since: the first run gives ids, renames, and keeps the token in own, where it can be moved.
+home = fresh("upgrade")
+(home / ".claude-accounts" / "key_use.json").write_text(json.dumps({"kind": "key", "name": "use", "env": {
+    "ANTHROPIC_AUTH_TOKEN": "sk-old-0123456789abcd", "ANTHROPIC_BASE_URL": "https://old.example"}}))
+PX = "sk-proxy-0123456789abcd"
+SECRETS.update(("sk-old-0123456789abcd", PX))
+set_env(home, {"ANTHROPIC_AUTH_TOKEN": PX, "ANTHROPIC_BASE_URL": "https://llm-proxy.example",
+               "ANTHROPIC_DEFAULT_SONNET_MODEL": "proxy/sonnet"})
+status, answer = run(home, "list", "--all-groups")
+check("an earlier store: every account gets an id", status == 0 and valid(answer, "list")
+      and all(re.fullmatch(r"[0-9a-f]{12}", account["id"]) for account in answer["accounts"])
+      and re.fullmatch(r"[0-9a-f]{12}", stored(home, "use").get("id", "")))
+check("an account named like a command: renamed, and said", "use 2" in [account["name"] for account in answer["accounts"]]
+      and any("command of claude-switch" in note for note in answer["notes"]))
+adopted = by_detail(answer, "llm-proxy.example")
+check("the token another program wrote: kept in own, in use", len(adopted) == 1 and adopted[0]["group"] == "own"
+      and adopted[0]["active"])
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "proxy-1", "--group", "proxy", "--field",
+                     "base_url=https://llm-proxy.example", stdin=f"{PX}\n")
+check("its add to proxy: exists, naming it", status == 1 and code_of(answer) == "exists"
+      and answer["error"]["account"] == adopted[0]["id"])
+status, answer = run(home, "group", "move", adopted[0]["id"], "proxy")
+moved = json.loads(next((home / ".claude-accounts").glob("key_llm-proxy.example*.json")).read_text())
+check("moved to proxy: the model name another program wrote left out",
+      status == 0 and moved["env"] == {"ANTHROPIC_AUTH_TOKEN": PX, "ANTHROPIC_BASE_URL": "https://llm-proxy.example"})
+check("moved: a note says how the machine goes to proxy", any("group use proxy" in note for note in answer["notes"]))
+status, answer = run(home, "group", "use", "proxy")
+check("group use proxy: on it, proxy active", status == 0 and answer["account"]["id"] == adopted[0]["id"]
+      and answer["group"]["active"] and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX
+      and (home / ".claude-accounts" / ".group").read_text().strip() == "proxy")
+
+# Over everything above.
+check("every answer: one JSON object alone on the standard output", not NOT_ONE)
+for line in NOT_ONE[:5]:
+    print(f"  {line}")
+check("no secret in anything claude-switch printed", not [secret for secret in SECRETS
+                                                         if any(secret in output for output in OUTPUTS)])
+shutil.rmtree(T, ignore_errors=True)
+print(f"{passes} passed, {fails} failed")
+sys.exit(1 if fails else 0)

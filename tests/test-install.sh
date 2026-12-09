@@ -48,6 +48,7 @@ check "the old name is gone" '[ ! -e "$HOME/.local/bin/claude-switch.sh" ]'
 check "the host is installed" '[ -x "$SHARE/chrome-host.py" ]'
 check "the Desktop helper is installed" '[ -x "$SHARE/desktop.py" ]'
 check "the usage helper is installed" '[ -x "$SHARE/usage.py" ] && cmp -s "$SHARE/usage.py" "$(dirname "$INSTALL")/share/usage.py"'
+check "the sign-in helper is installed" '[ -x "$SHARE/signin.py" ] && cmp -s "$SHARE/signin.py" "$(dirname "$INSTALL")/share/signin.py"'
 check "the watch runs claude-switch" 'grep -q "/.local/bin/claude-switch watch" "$UNITS/claude-switch-watch.service"'
 check "the watch timer is installed" '[ -f "$UNITS/claude-switch-watch.timer" ]'
 check "the watch timer is left off while automatic switching is" '! grep -q "claude-switch-watch" "$T/systemctl.log"'
@@ -86,6 +87,15 @@ mkdir -p "$HOME/.claude-accounts" && : > "$HOME/.claude-accounts/.auto"
 : > "$T/systemctl.log"
 "$INSTALL" > "$T/out" 2>&1
 check "with automatic switching on, the watch timer is started" 'grep -qx -- "--user enable --now claude-switch-watch.timer" "$T/systemctl.log"'
+# Automatic switching on in the group proxy alone needs the same watch.
+mv "$HOME/.claude-accounts/.auto" "$T/auto"
+mkdir -p "$HOME/.claude-accounts/.groups/proxy" && : > "$HOME/.claude-accounts/.groups/proxy/.auto"
+: > "$T/systemctl.log"
+"$INSTALL" > "$T/out" 2>&1
+check "with automatic switching on in the group proxy alone, the watch timer is started too" \
+    'grep -qx -- "--user enable --now claude-switch-watch.timer" "$T/systemctl.log"'
+rm -r "$HOME/.claude-accounts/.groups"
+mv "$T/auto" "$HOME/.claude-accounts/.auto"
 
 # Where no systemd runs for the user, in a dev container for instance: installed all the same, and said.
 mkdir -p "$T/container"

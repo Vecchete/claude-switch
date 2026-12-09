@@ -1,0 +1,286 @@
+# The protocol
+
+claude-switch answers another program as well as it answers you. Each of its commands takes `--json`, and then
+prints one JSON object that a program reads instead of words. This page is the contract, version 1:
+what each command answers, the codes of a refusal, and the groups of accounts a program can keep apart.
+[protocol.schema.json](protocol.schema.json) is the JSON Schema of every answer.
+
+The same contract can be kept by a switch of another AI tool, so a program can drive them all alike. The last
+sections say what is claude-switch's own: its kinds of accounts, the entries of Claude Code it writes, and what a
+switch moves besides Claude Code.
+
+## Principles
+
+1. Your commands stay as they are. The protocol is the same commands with `--json`, and `protocol`, `add`,
+   `renew`, `use`, `group` and the steps of `login`.
+2. With `--json`, the standard output carries exactly one JSON object, on one line, and nothing else. The words
+   for people go to the standard error. Nothing is asked and nothing waits for a terminal, whatever the standard
+   input is.
+3. A secret, a key, a token or the code of a sign-in, comes on the standard input, one line. Never on the command
+   line, where the process list and sudo's log keep it, and never printed: a key shows as its prefix, `…` and its
+   last 4 characters, `sk-…cdef`.
+4. The switch owns its store and its locks. A program never reads or writes the files of the store.
+5. Every write to a file of the AI tool keeps its mode, owner and group, follows a symbolic link to the file it
+   names, and writes aside then renames.
+6. Times are seconds since the epoch, UTC. Percentages are 0 to 100.
+7. A command that changes nothing says so, `"changed": false`, and ends well: a program may repeat any call,
+   but `add`, which refuses a second time with `exists`, and `login start`, with `in-progress`.
+
+## Answers, exit statuses and refusals
+
+An answer that ends well:
+
+```json
+{"protocol": 1, "ok": true, "changed": true, "message": "Switched to work.", "notes": [], "account": {...}}
+```
+
+`message` holds the words the command said to a person, `notes` its warnings, one each. A refusal:
+
+```json
+{"protocol": 1, "ok": false, "error": {"code": "not-found", "message": "No account called work."}}
+```
+
+| Exit status | `ok` | When |
+|---|---|---|
+| 0 | true | done, or nothing to do |
+| 1 | false | refused: `error.code` says why, `error.message` says it to a person |
+| 2 | false | a wrong call: a command or an option it doesn't have, `error.code` `usage` |
+| 75 | false | busy: another run held the store past the wait, 20 seconds, `error.code` `busy`: try again |
+
+| `error.code` | Means |
+|---|---|
+| `usage` | the call itself is wrong |
+| `busy` | another run holds the store |
+| `not-found` | no such account, group, method or sign-in |
+| `exists` | that name, or that same credential, is kept already: `error.account` is the id of the account that keeps the credential |
+| `invalid` | a secret, a field or a name doesn't do: `message` says how |
+| `refused` | the vendor or the gateway refused it |
+| `not-installed` | the AI tool the switch drives isn't installed |
+| `unwritable` | a file of the AI tool can't be written as it must be, and nothing changed |
+| `in-progress` | a sign-in of this switch is under way already |
+| `expired` | the sign-in took too long |
+| `active` | the account is the one in use: switch to another one first |
+| `empty` | the group has no account: `group use` changes nothing |
+| `signed-out` | the account's sign-in ended: `login start --renew ID` first |
+| `unsupported` | the switch doesn't do that |
+| `internal` | anything else, which `message` says |
+
+Every command but `protocol` and the steps of a sign-in under way takes the store first, `list` too, since it
+saves the login in use and keeps a key no account keeps. A `use` can hold it for more than a minute while claude.ai
+in Chrome and Claude Desktop follow, so a `list` meanwhile answers 75 as well: poll `list` until it answers, and
+never repeat the `use`.
+
+## Commands
+
+| Command | Reads the standard input | Answers |
+|---|---|---|
+| `protocol --json` | no | the versions, the switch, what it does, its kinds of accounts and the ways to add one |
+| `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
+| `use ID --json` | no | the account the AI tool uses now |
+| `add --method M --name NAME [--group G] [--field K=V]... [--switch] --json` | the secret | the account added |
+| `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
+| `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
+| `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
+| `login state FLOW --json` | no | where it stands |
+| `login input FLOW --json` | the code | where it stands |
+| `login cancel FLOW --json` | no | cancelled |
+| `delete ID --json` | no | forgotten here, never revoked at the vendor |
+| `rename ID NEW --json` | no | renamed |
+| `order [--group G] [ID...] --json` | no | the order of the group, those accounts first |
+| `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
+| `auto [on \| off] [--group G] --json` | no | rotation on or off in the group |
+| `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
+| `group --json` | no | the groups |
+| `group use G --json` | no | G made the active group |
+| `group move ID G --json` | no | the account moved to G, its readings kept |
+| `refresh --json` | no | renews the sign-ins that need it, as the switch's own timer does |
+
+`G` is the active group when it's left out. `ID` is an account's `id`, which stays across renames. Its name or its
+email do too while one account alone has it. The words of this table are names no account can take, since
+`claude-switch NAME` switches. An account named like one is renamed when claude-switch is updated, and a note says
+so.
+
+## `protocol`
+
+```json
+{"protocol": 1, "ok": true, "changed": false, "message": "...", "notes": [],
+ "versions": [1],
+ "tool": {"name": "claude-switch", "version": "0123456789abcdef0123456789abcdef01234567", "harness": "claude"},
+ "capabilities": ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename", "refresh"],
+ "groups": ["own", "proxy"],
+ "kinds": [{"id": "claude-ai", "label": "Claude subscription"}, ...],
+ "methods": [{"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key",
+              "hint": "An LLM gateway such as LiteLLM", "flow": "secret", "groups": ["own", "proxy"],
+              "fields": [{"id": "secret", "label": "Key", "type": "secret"},
+                         {"id": "base_url", "label": "Gateway URL", "type": "url"}, ...]}, ...]}
+```
+
+| Field | Means |
+|---|---|
+| `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
+| `tool.harness` | the AI tool it drives, `claude` for Claude Code |
+| `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
+| `capabilities` | what it does: a program hides what's missing |
+| `groups` | the groups it has |
+| `kinds[]` | the kinds of its accounts, each with words for people |
+| `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
+| `methods[].groups` | the groups the method adds to |
+| `methods[].fields[]` | what `add` takes: `secret` on the standard input, the others as `--field ID=VALUE`. A field with `prefix` must start with it, one with `optional` may be left out, one with `groups` goes in those groups only |
+
+`protocol` answers even where the AI tool isn't installed, and while another run holds the store.
+
+## `list`
+
+```json
+{"protocol": 1, "ok": true, "changed": false, "message": "3 accounts.", "notes": [],
+ "group": "own", "read_at": 1797000000,
+ "groups": [{"name": "own", "active": true, "auto": true, "five_hour": true, "order": "own", "accounts": 3},
+            {"name": "proxy", "active": false, "auto": false, "five_hour": false, "order": "kind", "accounts": 1}],
+ "active": "3f2a9c1e0b7d", "held": null,
+ "accounts": [
+   {"id": "3f2a9c1e0b7d", "name": "work", "group": "own", "kind": "claude-ai", "position": 1,
+    "title": "Max", "detail": "me@example.com", "logo": "claude",
+    "active": true, "held": false, "room": true, "state": "ok", "until": null, "words": "64% left until Fri 22:00",
+    "limits": [{"id": "five_hour", "label": "5-hour limit", "used": 31.0, "resets_at": 1797010000},
+               {"id": "weekly", "label": "Weekly limit", "used": 36.0, "resets_at": 1797300000}],
+    "budget": null,
+    "reading": {"at": 1796999900, "source": "endpoint", "error": null},
+    "facts": [{"label": "Sign-in ends", "at": 1799000000}],
+    "removable": false, "renamable": true}]}
+```
+
+| Field | Means |
+|---|---|
+| `group` | the active group, or the one `--group` asked for |
+| `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of your own or `kind`, and how many `accounts` it has |
+| `active` | the id of the account the AI tool uses now, or null |
+| `held` | the account a switch by hand holds while rotation is on, or null |
+| `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
+| `.position` | 1 for the first in the order of its group |
+| `.title`, `.detail` | what a person reads: the plan or the kind, then an email, a masked key, a host |
+| `.logo` | a mark to draw: `claude`, `anthropic`, `gateway` |
+| `.room` | it could take requests now |
+| `.state` | `ok`. `no-room`: a limit or a budget is used up until `until`. `refused`: a session met a limit there, until `until`. `signed-out`. `token-refused`: the vendor refused a long-lived token. `unreadable`: what it has left can't be read, as of an Anthropic API key. `unknown`: not read yet |
+| `.words` | the switch's own words for the state, 8 at most |
+| `.limits[]` | each limit with the share used and its reset, in the order to show them. `used` is null once its reset passed |
+| `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset |
+| `.reading` | when the limits were read, from where, and the last error |
+| `.facts[]` | details, each with `value`, text, or `at`, a moment |
+
+`--refresh` reads the accounts again first, the ones whose last reading is older than 5 minutes. Without it `list`
+answers from the readings kept, and reads nothing.
+
+## `add`
+
+`add` keeps a credential the standard input gives:
+
+```bash
+printf '%s\n' "$KEY" | claude-switch add --method gateway-key --name team --field base_url=https://gw.example --json
+```
+
+It refuses a second account with the same credential, `exists`, naming the account that keeps it. It switches
+to the new account with `--switch` alone. With rotation on in the active group, and the account added there, the
+new account ranks with the others at once.
+
+## `login`
+
+`login start` signs in a new account away from the one in use, in a folder of the AI tool of its own, so the login
+in use is never touched, logged out or revoked. It answers at once: a worker of its own leads the AI tool's own
+sign-in and lives on after the call.
+
+```json
+{"protocol": 1, "ok": true, "changed": true, "message": "...", "notes": [],
+ "flow": {"id": "5f2a9c1e0b7d4e33", "method": "claude-ai", "state": "enter-code",
+          "url": "https://claude.ai/oauth/authorize?...", "code": null, "expires_at": 1797000900,
+          "words": "Open the link, sign in, then give the code it shows.", "account": null}}
+```
+
+| `flow.state` | A program shows | Next |
+|---|---|---|
+| `starting` | that it starts | `login state` again |
+| `enter-code` | the link to open and a field for the code | `login input`, the code on the standard input |
+| `device-code` | the link and `code`, to type on the vendor's page | `login state` until it ends |
+| `working` | that it signs in | `login state` again |
+| `done` | the account kept, `account` its id | |
+| `failed` | `words`, the AI tool's own when it said why | another `login start` |
+| `cancelled`, `expired` | that it ended | |
+
+One sign-in at a time, `in-progress` otherwise. A sign-in ends after 15 minutes, `expired`. The code goes in a file
+only the user can read until the sign-in takes it, and in no other.
+
+## Groups
+
+The accounts are in groups, and the machine is on an account of one of them, the active group, where rotation
+goes. A program keeps accounts of its own apart from yours that way, and goes from one group to the other without
+changing either.
+
+- An account is in one group. `add --group` and `login start --group` choose it, the active group when it's left
+  out. `group move` moves one, with its readings.
+- A group exists once an account or a setting names it: `add`, `login start`, `auto`, `order` or `group move`.
+- `group use G` makes G active, on its first account with room when rotation is on in G, else on the account the
+  machine was on when it left G, else on the first in the order of G. A G without an account is refused, `empty`, and nothing
+  changes: the files of the AI tool would keep an account of the other group, which its next switch would save
+  with what another program wrote.
+- `use ID` of an account of another group makes that group active.
+- Leaving a group saves the entries of its account in use first, those the group owns.
+- A credential another program wrote that no account keeps is kept in the active group, with what that group
+  owns of it.
+
+### The groups of claude-switch
+
+| Group | What it keeps | The entries of `settings.json` a key of it owns |
+|---|---|---|
+| `own` | your accounts: claude.ai accounts, long-lived tokens, Anthropic API keys, gateway keys | every entry of [a gateway key](gateway-keys.md#what-a-key-holds), the claude.ai login |
+| `proxy` | gateway keys another program keeps, which also writes their model names | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` |
+
+A switch to an account of `proxy`, the saving of its entries and the keeping of a key no account keeps touch only
+the four entries `proxy` owns: the model names in `settings.json` stay as the other program wrote them. Before
+there were groups, every account was in `own`, and stays there, a key another program wrote included, which
+`group move` takes to `proxy`.
+
+So that neither side empties what the other just wrote, a program that writes the model names of `proxy` moves
+the machine this way:
+
+- to `proxy`: `group use proxy` first, which empties what `own` owns and puts the key of `proxy` in, then the
+  program writes its model names;
+- back to `own`: the program empties the model names it wrote first, then `group use own` puts the entries of
+  the account of `own` back.
+
+`CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG` is set to `1` while a key is kept, never over a value set already. A program
+that sets it too leaves it set.
+
+## What is claude-switch's own
+
+The kinds of its accounts, and the ways to add each:
+
+| Method | Kind | Flow | Groups | Fields |
+|---|---|---|---|---|
+| `claude-ai` | a Claude subscription, signed in on claude.ai | `code` | `own` | none |
+| `long-lived-token` | the token `claude setup-token` prints | `secret` | `own` | the secret, which starts with `sk-ant-oat` |
+| `api-key` | an Anthropic API key | `secret` | `own` | the secret, which starts with `sk-ant-api` |
+| `gateway-key` | a key of an LLM gateway such as LiteLLM | `secret` | `own`, `proxy` | the secret and `base_url`, then, optional, `auth`, `bearer` or `x-api-key`, `custom_headers`, and in `own` each model name, named after its variable without `ANTHROPIC_`, in lower case: `model`, `small_fast_model`, `default_model`, `default_sonnet_model`, `default_sonnet_model_name`, ..., `claude_code_auto_mode_model` |
+
+`claude-switch key add` stays for people: it asks for the token on a terminal. Both keep a key the same way.
+
+The id of a claude.ai account comes from its account and its organization, so it's the same when the account is
+signed in again after a `delete`. A key gets a random one when it's added.
+
+A `use` of a claude.ai account moves claude.ai in Chrome and Claude Desktop with it, when their companions are
+installed, as [a switch](switch.md) does. Under `--json` nobody answers the question about an open Desktop, so it
+restarts, as on a switch claude-switch makes by itself. The answer comes once Claude Code's own files are switched;
+Remote Control comes back in the sessions in the background after it, and a note names the sessions where nothing
+can bring it back. What didn't follow is in `notes` too.
+
+The sign-in of `login start` runs Claude Code's own, `claude auth login`, on a terminal of its own, wide enough
+that its link is one line, with no display and a browser that opens nothing: the link is opened wherever the person
+is. Once the account is kept, claude.ai in Chrome goes back to the account in use, as `claude-switch login` does,
+so a page of claude.ai open there may reload. Claude Code sets no time limit of its own to the code: 2.1.340 still
+took one after 14 minutes and a half.
+
+## Versions
+
+- A field may come in version 1 that this page doesn't name: a program ignores it.
+- A field taken out or that comes to mean something else makes version 2. A switch keeps answering version 1 for
+  a year after it speaks 2.
+- [protocol.schema.json](protocol.schema.json) describes every answer, and `tests/test-protocol.py` checks each
+  answer of claude-switch against it.

@@ -131,7 +131,7 @@ Two things move the machine:
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
   moves the machine to the best account with room, and wakes the session.
 
-A gateway key another tool wrote in `settings.json`, as dev-ai's managed mode writes its LLM proxy key, is
+A gateway key another program wrote in `settings.json`, the key of a gateway it keeps for instance, is
 the active account too: every command, the hook's and the watch's included, keeps it first as an account
 named after its gateway, see [gateway-keys.md](gateway-keys.md#a-token-no-account-keeps). So its spent
 budget is refused as any account's, and the machine moves on.
@@ -254,6 +254,14 @@ A time today shows as `17:20`, one this week as `Fri 22:00`, one later as `01/12
 stops `auto on` before anything changes. `install.sh` installs the timer and starts it again only while automatic
 switching is on.
 
+### Groups
+
+Your accounts are in the group `own`. Gateway keys another program keeps can be in a group of their own, `proxy`,
+which that program goes to with `claude-switch group use proxy`, see [protocol.md](protocol.md#groups). Automatic
+switching goes within the group the machine is on, and each group has its own: `auto`, `auto order`, `order` and
+`auto 5-hour` take `--group GROUP`. The hook and the timer stay while it's on in a group. Without `proxy`, nothing of
+this shows.
+
 ## Files
 
 Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
@@ -270,6 +278,10 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
 | `.auto.log` | What the automatic switches did, cut to its last 2000 lines once it passes 1 MB |
+| `.group` | The group the machine is on, when it isn't `own` |
+| `.last` | The account the machine was on when it left the group, which `group use` goes back to |
+| `.groups/proxy/` | The same files of the group `proxy`: `.auto`, `.auto-order`, `.order`, `.auto-5-hour`, `.hold`, `.last` |
+| `.flows/` | The sign-ins `login start` leads, an hour after they end at most |
 
 Outside it, `~/.claude/keybindings.json` gets `Ctrl+X Ctrl+Q` bound to `/remote-control`, the key that
 brings Remote Control back, and `Ctrl+X Ctrl+R` to `/after-switch`, which

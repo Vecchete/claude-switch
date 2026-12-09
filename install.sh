@@ -246,6 +246,7 @@ place "$ROOT/bin/claude-switch" "$BIN/claude-switch" 755
 place "$ROOT/share/chrome-host.py" "$SHARE/chrome-host.py" 755
 place "$ROOT/share/desktop.py" "$SHARE/desktop.py" 755
 place "$ROOT/share/usage.py" "$SHARE/usage.py" 755
+place "$ROOT/share/signin.py" "$SHARE/signin.py" 755
 version_of > "$VERSION"
 place "$VERSION" "$SHARE/version" 644
 place "$ROOT/share/completion.bash" "$COMPLETIONS/claude-switch" 644
@@ -296,8 +297,8 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
     fi
     systemctl --user enable --now claude-switch-refresh.timer >/dev/null 2>&1 \
         || printf 'Could not enable claude-switch-refresh.timer: systemctl --user enable --now claude-switch-refresh.timer\n'
-    # The watch timer runs while automatic switching is on: claude-switch auto on and off start and stop it.
-    if [ -f "$STORE/.auto" ]; then
+    # The watch timer runs while automatic switching is on in a group: claude-switch auto on and off start and stop it.
+    if [ -f "$STORE/.auto" ] || compgen -G "$STORE/.groups/*/.auto" >/dev/null; then
         systemctl --user enable --now claude-switch-watch.timer >/dev/null 2>&1 \
             || printf 'Could not enable claude-switch-watch.timer: systemctl --user enable --now claude-switch-watch.timer\n'
     fi

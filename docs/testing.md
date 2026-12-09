@@ -6,8 +6,8 @@ ones, and each suite on a scratch `HOME`. They never read or change your own acc
 ## What they need
 
 - bash, `jq`, `flock` and `script` from util-linux, Python 3, `node` for the suite of the extension,
-  `strace` for the question about the account in the suite of the service of root, and `git` for the
-  version `install.sh` writes.
+  `strace` for the question about the account in the suite of the service of root, the `jsonschema` module of
+  Python for the suite of the protocol, and `git` for the version `install.sh` writes.
 - The native Claude Code binary at `~/.local/bin/claude`. `test-switch.sh` and `test-keys.sh` run its
   `claude auth status` on the scratch `HOME`, to check what Claude Code itself makes of the files a
   switch writes. It needs no network.
@@ -26,6 +26,7 @@ tests/run.sh switch keys     # some of them
 | `test-keys.sh` | `keys` | Gateway keys and long-lived tokens: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
 | `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions |
 | `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
+| `test-protocol.py` | `protocol` | The protocol other programs drive claude-switch with: every answer of a command with `--json` against `docs/protocol.schema.json`, its exit status and its code, `add` and its refusals, the groups `own` and `proxy` and the entries of `settings.json` each owns both ways of a mode switch and back, ids, a store another run holds, a store of an earlier version, and the sign-in `login start` leads, with a stand-in `claude auth login` on a pseudo-terminal |
 | `test-prompt.sh` | `prompt` | The list `claude-switch` opens in a terminal, driven by its keys through `script`: choosing, switching, moving the accounts and keeping their order, the checkboxes, `a`, `r` and `d`, Esc, Ctrl+D and Ctrl+C, how it draws over itself, in a narrow terminal and with `TERM=dumb` |
 | `test-chrome-host.py` | `chrome-host` | The Chrome host, with a stand-in extension, a stand-in claude.ai and a cookie jar |
 | `test-switch-chrome.py` | `switch-chrome` | claude-switch driving the Chrome host, end to end |
@@ -46,8 +47,8 @@ it off your machine, run them in a throwaway container. The second group of the 
 docker build -t claude-switch-tests - <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update \
- && apt-get install -y --no-install-recommends bash jq python3 nodejs util-linux procps bash-completion strace \
-    git \
+ && apt-get install -y --no-install-recommends bash jq python3 python3-jsonschema nodejs util-linux procps \
+    bash-completion strace git \
  && rm -rf /var/lib/apt/lists/*
 RUN groupadd shared && useradd -m -G shared tester
 USER tester

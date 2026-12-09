@@ -70,10 +70,15 @@ _claude_switch() {
         case ${#WORDS[@]}:${WORDS[1]-} in
             2:-*) printf '%s\n' -h --help ;;
             2:*)
-                printf '%s\n' list login key rename delete order refresh auto help
+                printf '%s\n' list login key rename delete order refresh auto use group help
                 _claude_switch_accounts
                 ;;
             3:auto) printf '%s\n' on off order 5-hour ;;
+            3:use) _claude_switch_accounts ;;
+            3:group) printf '%s\n' use move ;;
+            4:group) [ "${WORDS[2]}" != use ] || printf '%s\n' own proxy
+                [ "${WORDS[2]}" != move ] || _claude_switch_accounts ;;
+            5:group) [ "${WORDS[2]}" != move ] || printf '%s\n' own proxy ;;
             3:login) _claude_switch_accounts logins ;;
             3:rename) _claude_switch_accounts ;;
             3:delete) _claude_switch_accounts ;;

@@ -35,6 +35,10 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           authentication_failed. Prints why, as a phrase
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
     usage.py first [--five-hour] FILE...  the account that has room again first, and when
+    usage.py accounts [--five-hour] FILE...
+                                          what list --json says of each account, from the readings kept, as a JSON
+                                          array: its kind, what a person reads of it, whether it has room and why
+                                          not, its limits or its budget, when it was read, never a secret
     usage.py remote save                  remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
@@ -847,6 +851,125 @@ def command_first(arguments):
     return 0
 
 
+def seconds(moment):
+    """A moment in milliseconds as protocol answers give it: seconds since the epoch, None when there's none."""
+    return int(moment // 1000) if isinstance(moment, (int, float)) and moment > 0 else None
+
+
+def masked(secret):
+    """A secret as a person may see it: the prefix of its kind, ... and its last 4 characters, which tell two keys
+    apart. Its start and its end only when there's enough in between to hide."""
+    match = re.match(r"sk-(?:ant-[a-z]+[0-9]*-)?", secret)
+    start = match.group(0) if match else ""
+    return f"{start}…{secret[-4:]}" if len(secret) >= len(start) + 12 else f"{start}…"
+
+
+def plan_of(account):
+    """The plan of a claude.ai account as claude.ai names it, as claude-switch list shows it: Max 20x is Ultra."""
+    profile = account.get("oauthAccount") or {}
+    login = (account.get("login") or {}).get("claudeAiOauth") or {}
+    kind = profile.get("organizationType")
+    plan = kind[len("claude_"):] if isinstance(kind, str) and kind.startswith("claude_") else ""
+    plan = plan or login.get("subscriptionType") or ""
+    tier = profile.get("organizationRateLimitTier") or login.get("rateLimitTier")
+    return "ultra" if plan == "max" and tier == ULTRA_TIER else plan
+
+
+def protocol_kind(account):
+    """The kind of ACCOUNT in the answers of claude-switch's protocol."""
+    if not is_key(account):
+        return "claude-ai"
+    if is_token(account):
+        return "long-lived-token"
+    return "api-key" if anthropic_api_key(account) else "gateway-key"
+
+
+def limits_of(reading, now):
+    """The limits of a reading in the order to show them: the 5 hours, the week, the week of each model. One whose
+    reset passed since the reading is known no more."""
+    found = []
+    named = [("five_hour", "5-hour limit", reading.get("window")), ("weekly", "Weekly limit", reading.get("weekly"))]
+    named += [(f"weekly:{entry.get('name')}", f"Weekly limit, {entry.get('name')}", entry)
+              for entry in reading.get("scoped") or []]
+    for ident, text, entry in named:
+        if not entry or entry.get("used") is None:
+            continue
+        over = entry.get("resets") is not None and entry["resets"] <= now
+        found.append({"id": ident, "label": text, "used": None if over else float(entry["used"]),
+                      "resets_at": None if over else seconds(entry.get("resets"))})
+    return found
+
+
+def account_answer(file, account, now, window=False):
+    """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
+    which costs nothing. No secret goes in it."""
+    reading = latest(file, account)
+    kind = protocol_kind(account)
+    env = key_env(account)
+    secret = env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or env.get("CLAUDE_CODE_OAUTH_TOKEN") or ""
+    facts = []
+    if kind == "claude-ai":
+        login = (account.get("login") or {}).get("claudeAiOauth") or {}
+        title = plan_of(account).capitalize() or "claude.ai account"
+        detail = (account.get("oauthAccount") or {}).get("emailAddress") or ""
+        logo = "claude"
+        if seconds(login.get("refreshTokenExpiresAt")):
+            facts.append({"label": "Sign-in ends", "at": seconds(login["refreshTokenExpiresAt"])})
+    elif kind == "long-lived-token":
+        title, detail, logo = "Long-lived token", masked(secret), "claude"
+    elif kind == "api-key":
+        title, detail, logo = "Anthropic API key", masked(secret), "anthropic"
+    else:
+        host = urllib.parse.urlsplit(env.get("ANTHROPIC_BASE_URL") or "").hostname or ""
+        title, logo = "Gateway key", "gateway"
+        detail = " · ".join(part for part in (masked(secret) if secret else "headers", host) if part)
+        if host:
+            facts.append({"label": "Gateway", "value": host})
+    refusal = refused_until(file, now)
+    until = None
+    if signed_out(account, now, reading):
+        state, words = ("token-refused", "Token refused") if is_token(account) else ("signed-out", "Signed out")
+    elif refusal:
+        state, until = "refused", refusal["until"]
+        words = f"Refused until {when(until)}"
+    elif full_until(reading, now, window):
+        state, until = "no-room", full_until(reading, now, window)
+        words = why_text(file, account, now, window) or "No room"
+        words = words[0].upper() + words[1:]
+    elif kind == "api-key":
+        state, words = "unreadable", "Credit not readable"
+    elif not reading.get("at"):
+        state, words = "unknown", "Not read yet"
+    else:
+        state, text = "ok", left_text(file, account, now, window)
+        head, between, tail = text.partition(" until ")
+        words = None if text == "-" else "No limit" if text == "no limit" else f"{head} left{between}{tail}"
+    budget = reading.get("budget") if kind == "gateway-key" else None
+    return {
+        "file": file, "id": account.get("id") or "", "name": label(account), "group": account.get("group") or "own",
+        "kind": kind, "title": title, "detail": detail, "logo": logo,
+        "room": state in ("ok", "unreadable", "unknown"), "state": state, "until": seconds(until), "words": words,
+        "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
+        "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
+                                           "max": None if budget.get("max") is None else float(budget["max"]),
+                                           "currency": "USD", "resets_at": seconds(budget.get("resets"))},
+        "reading": {"at": seconds(reading.get("at")), "source": reading.get("source"),
+                    "error": reading.get("error")},
+        "facts": facts,
+    }
+
+
+def command_accounts(arguments):
+    now = now_ms()
+    answers = []
+    for file in arguments.files:
+        account = load(file)
+        if account is not None:
+            answers.append(account_answer(file, account, now, arguments.five_hour))
+    print(json.dumps(answers))
+    return 0
+
+
 def live_session(path):
     """The record of a session at PATH while its process runs: the pid it was started with, started at the same
     moment. None for any other."""
@@ -1444,7 +1567,7 @@ def main(argv):
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
     read.add_argument("files", nargs="*")
-    for name in ("left", "first"):
+    for name in ("left", "first", "accounts"):
         command = commands.add_parser(name)
         command.add_argument("--five-hour", action="store_true")
         command.add_argument("files", nargs="*")
@@ -1474,7 +1597,7 @@ def main(argv):
                 "held": command_remote_held}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why,
-            "first": command_first}[arguments.command](arguments)
+            "first": command_first, "accounts": command_accounts}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,10 @@
 if [ -e /proc/self/fd/9 ]; then
     printf 'store lock inherited by %s\n' "$1" >> "$FAKE_DESKTOP_LOG"
 fi
+# With --json, the standard output of the answer: a Desktop started with it would keep the caller waiting.
+if [ -e /proc/self/fd/7 ]; then
+    printf 'answer inherited by %s\n' "$1" >> "$FAKE_DESKTOP_LOG"
+fi
 printf '%s\n' "$*" >> "$FAKE_DESKTOP_LOG"
 case $1 in
     switch)

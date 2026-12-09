@@ -105,6 +105,8 @@ KEY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "AN
 # "" in place of an entry it takes out: a running session takes in an entry that changes, but keeps one
 # that is gone.
 KEY_SET="with_entries(select((.key | IN($KEY_ENV[])) and .value != \"\"))"
+# The same, of the entries the group of a key owns, which jq takes as \$owned: see owned_env.
+OWNED_SET='with_entries(select((.key | IN($owned[])) and .value != ""))'
 # After KEY_SET: the token, which claude takes before the claude.ai login, and what a gateway knows its key
 # by, the token or else the headers of a gateway that takes the key there.
 KEY_TOKEN='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .CLAUDE_CODE_OAUTH_TOKEN // "")'
@@ -112,6 +114,34 @@ KEY_CREDENTIAL='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .CLAUDE_CODE_OAU
     // "")'
 # What a long-lived token starts with, which claude setup-token prints.
 TOKEN_PREFIX=sk-ant-oat
+# What an Anthropic API key starts with.
+API_KEY_PREFIX=sk-ant-api
+
+# The accounts are in two groups, and the machine is on an account of one of them, the active one, where automatic
+# switching goes: own, your accounts and keys, and proxy, gateway keys another program keeps, whose model names that
+# program writes in settings.json. A key of proxy owns only these entries of the env, so a switch, the saving of
+# entries changed by hand and the keeping of a key no account keeps leave the model names there alone. The
+# settings of own stay where they always were, in the store, and those of proxy go in a folder of their own.
+GROUP_NAMES="own proxy"
+PROXY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"]'
+GROUP_FILE=$STORE/.group
+# The account that was active in a group when the machine left it, which group use goes back to.
+LAST=.last
+# The names that are commands of this script, which no account may take: claude-switch NAME switches.
+VERBS="list login key rename delete order refresh help auto watch hook remote use add renew group protocol start
+state input cancel worker"
+
+# The protocol other programs drive claude-switch with, see docs/protocol.md: the commands with --json answer one
+# JSON object on the standard output, and every word for people goes to the standard error.
+PROTOCOL=1
+# How long a command with --json waits for the store another run holds before it answers busy, in seconds.
+LOCK_WAIT=${CLAUDE_SWITCH_LOCK_WAIT:-20}
+# The sign-ins login start leads, one file each, and how long one waits for its code, in seconds. Claude Code's own
+# sign-in sets no limit: 2.1.340 still took a code after 14 minutes and a half.
+FLOWS=$STORE/.flows
+SIGNIN_TIMEOUT=${CLAUDE_SWITCH_SIGNIN_TIMEOUT:-900}
+SIGNIN_HELPER=$HOME/.local/share/claude-switch/signin.py
+VERSION_FILE=$HOME/.local/share/claude-switch/version
 
 # A stored access token with less than this left is refreshed. The timer runs every 4 hours.
 REFRESH_AHEAD_MS=$((270 * 60 * 1000))
@@ -141,8 +171,23 @@ ORDERED=()
 WEB_AWAY=""
 # Set once the prompt hid the cursor of the terminal, which an exit shows again.
 MENU_SHOWN=""
+# Set by --json. Then the standard output goes to WORDS, which the answer carries as its message, every warning to
+# NOTES as well as to the standard error, and file descriptor 7 is the standard output the answer goes to. ANSWER is
+# what the command answers, CHANGED is set when it changed something, and a refusal leaves its code in ERROR.
+JSON=""
+JSON_DIR=""
+ANSWER=""
+CHANGED=""
+# The account a refusal names, which another program can act on: the one that keeps a credential already.
+ERROR_ACCOUNT=""
+# The group of the command, see use_group, and the one the machine is on.
+GROUP=own
+GROUP_DIR=$STORE
+GROUP_FILES=()
+ACTIVE_GROUP=own
 
 cleanup() {
+    local status=$?
     [ -z "$MENU_SHOWN" ] || printf '\e[?25h\e[?7h' || true
     [ -z "$STUB" ] || finish_stub "$STUB" || true
     release_locks
@@ -150,6 +195,40 @@ cleanup() {
     # Another run may be writing its own under the same names, so only what this one was writing.
     [ "${#WRITING[@]}" -eq 0 ] || rm -f "${WRITING[@]}"
     [ -z "$WEB_AWAY" ] || web_back
+    [ -z "$JSON_DIR" ] || json_finish "$status"
+}
+
+# The one JSON object a command with --json answers, on the standard output it had: ANSWER in the envelope of the
+# protocol when it ends well, the refusal it ended on otherwise, or a stop it didn't foresee. Its words for people go
+# to the standard error. STATUS
+json_finish() {
+    local status=$1 words notes error answer=$ANSWER
+    [ -n "$answer" ] || answer='{}'
+    words=$(cat "$JSON_DIR/words" 2>/dev/null || true)
+    [ -z "$words" ] || printf '%s\n' "$words" >&2
+    notes=$(jq -R . "$JSON_DIR/notes" 2>/dev/null | jq -sc 'map(select(length > 0))' 2>/dev/null) || notes='[]'
+    if [ "$status" -eq 0 ]; then
+        if jq -cn --argjson answer "$answer" --arg message "$words" --argjson notes "${notes:-[]}" \
+            --arg changed "$CHANGED" --argjson protocol "$PROTOCOL" '{protocol: $protocol, ok: true,
+                changed: ($changed != ""), message: $message, notes: $notes} + $answer' >&7 2>/dev/null; then
+            rm -rf "$JSON_DIR"
+            return 0
+        fi
+        error='{"code": "internal", "message": "claude-switch could not write its answer."}'
+        status=1
+    elif ! error=$(jq -ce 'select(.code | type == "string")' "$JSON_DIR/error" 2>/dev/null); then
+        error=$(jq -cn --arg status "$status" \
+            '{code: "internal", message: "claude-switch stopped before it answered, exit status \($status)."}' \
+            2>/dev/null) || error='{"code": "internal", "message": "claude-switch stopped before it answered."}'
+        # The protocol knows 1, 2 and 75: a stop it didn't foresee is a refusal it says no more of.
+        status=1
+    fi
+    jq -cn --argjson error "$error" --argjson protocol "$PROTOCOL" '{protocol: $protocol, ok: false, error: $error}' \
+        >&7 2>/dev/null || printf '{"protocol": 1, "ok": false, "error": {"code": "internal", "message": "%s"}}\n' \
+        "claude-switch stopped." >&7
+    rm -rf "$JSON_DIR"
+    [ "$status" -ne 0 ] || status=1
+    exit "$status"
 }
 trap cleanup EXIT
 # systemd stops the service with a TERM: exit through cleanup, which keeps a login already rotated.
@@ -209,6 +288,16 @@ Usage:
   claude-switch auto 5-hour [on|off]     Count the 5-hour limit of Max, Pro and the other plans too, or
                                          only the week, or say which. On, an account that used up its 5
                                          hours has no room until they reset.
+  claude-switch use NAME                 Switch the whole machine to NAME, as claude-switch NAME does. NAME
+                                         may be the id of an account too.
+  claude-switch group [use GROUP | move NAME GROUP]
+                                         Say the groups of the accounts, put the machine on an account of
+                                         GROUP, or move the account NAME to GROUP. own holds your accounts,
+                                         proxy gateway keys another program keeps and writes the model names
+                                         of. Automatic switching goes within the group the machine is on.
+  claude-switch protocol                 Say the versions of the protocol claude-switch speaks with other
+                                         programs, which add --json to a command, and use add, renew and
+                                         login start, state, input and cancel. See docs/protocol.md.
   claude-switch help                     Print this help, as -h and --help do.
 
 A switch changes the account only, wherever you call it. New sessions start on it and running
@@ -264,13 +353,31 @@ To forget an account, delete it with claude-switch delete NAME, or with d in the
 EOF
 }
 
-die() {
+# Stops on WORDS, nothing changed, which go to the standard error. With --json they're the message of the refusal
+# CODE, one of the protocol's, and a wrong call exits 2, a store another run holds 75. Every other stop exits 1.
+# CODE WORDS...
+fail() {
+    local code=$1
+    shift
     printf 'claude-switch: %s\n' "$*" >&2
-    exit 1
+    [ -n "$JSON_DIR" ] || exit 1
+    jq -cn --arg code "$code" --arg message "$*" --arg account "$ERROR_ACCOUNT" \
+        '{code: $code, message: $message} + (if $account == "" then {} else {account: $account} end)' \
+        > "$JSON_DIR/error" 2>/dev/null || true
+    case $code in
+        usage) exit 2 ;;
+        busy) exit 75 ;;
+        *) exit 1 ;;
+    esac
+}
+
+die() {
+    fail internal "$@"
 }
 
 warn() {
     printf 'claude-switch: %s\n' "$*" >&2
+    [ -z "$JSON_DIR" ] || printf '%s\n' "$*" >> "$JSON_DIR/notes"
 }
 
 trim() {
@@ -299,9 +406,50 @@ store_account() {
     mkdir -p "$STORE"
     chmod 700 "$STORE"
     [ ! -f "$3" ] || name=$(jq -r '.name' "$3")
-    jq -n --arg name "$name" --slurpfile credentials "$1" --slurpfile config "$2" \
-        "{name: \$name, login: (\$credentials[0] | $PICK_LOGIN), oauthAccount: \$config[0].oauthAccount}" > "$3.tmp"
+    jq -n --arg name "$name" --arg id "$(login_id "$2")" --slurpfile credentials "$1" --slurpfile config "$2" \
+        "{name: \$name, id: \$id, login: (\$credentials[0] | $PICK_LOGIN), oauthAccount: \$config[0].oauthAccount}" \
+        > "$3.tmp"
     mv "$3.tmp" "$3"
+}
+
+# The id of the claude.ai account in FILE, a .claude.json or an account file: the same for the same account in the
+# same organization, so it stays across renames, sign-ins and refreshes, and comes back with the account. FILE
+login_id() {
+    jq -r '.oauthAccount | "\(.accountUuid // "")/\(.organizationUuid // "")"' "$1" | sha256sum | cut -c1-12
+}
+
+# The id of a new key: 12 random hex digits.
+new_id() {
+    od -An -N6 -tx1 /dev/urandom | tr -d ' \n'
+}
+
+# Brings a store of an earlier version to this one, under the lock: an account without an id gets one, and an account
+# named like a command of this script, which claude-switch NAME would take for that command, gets another name.
+ensure_store() {
+    local file id name number new
+    for file in "$STORE"/*.json; do
+        # A field may be empty, so no tab, which read takes as one with the next.
+        IFS=$'\x1f' read -r id name < <(jq -r '[.id // "", .name // ""] | join("\u001f")' "$file" 2>/dev/null) \
+            || continue
+        if [ -z "$id" ]; then
+            if is_key "$file"; then
+                id=$(new_id)
+            else
+                id=$(login_id "$file")
+            fi
+            jq --arg id "$id" '.id = $id' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+        fi
+        [ -n "$name" ] && [[ " ${VERBS//$'\n'/ } " == *" $name "* ]] || continue
+        number=2
+        new="$name $number"
+        while [ -n "$(name_problem "$new" "$file")" ]; do
+            number=$((number + 1))
+            new="$name $number"
+        done
+        set_name "$file" "$new"
+        warn "$name is a command of claude-switch now, so that account is called $new. Rename it with:" \
+            "claude-switch rename $(printf %q "$new") NEW_NAME"
+    done
 }
 
 # The stored account, other than FILE, whose tokens are the live ones. Two accounts never share a token.
@@ -367,7 +515,8 @@ login_hint() {
 find_account() {
     local file found=()
     for file in "$STORE"/*.json; do
-        if jq -e --arg who "$1" '.name == $who or .oauthAccount.emailAddress == $who' "$file" >/dev/null; then
+        if jq -e --arg who "$1" '.id == $who or .name == $who or .oauthAccount.emailAddress == $who' "$file" >/dev/null
+        then
             found+=("$file")
         fi
     done
@@ -382,21 +531,31 @@ require_account() {
     find_account "$1" || status=$?
     case $status in
         0) ;;
-        2) die "Several accounts match $1. Name them in the prompt (r) and use the name." ;;
-        *) die "No account called $1. Add it with: claude-switch login" ;;
+        2) fail invalid "Several accounts match $1. Name them in the prompt (r) and use the name." ;;
+        *) fail not-found "No account called $1. Add it with: claude-switch login" ;;
+    esac
+}
+
+# Refuses a name for what name_problem says of it. PROBLEM
+refuse_name() {
+    case $1 in
+        "Another account"*) fail exists "$1" ;;
+        *) fail invalid "$1" ;;
     esac
 }
 
 # Prints what is wrong with a name for FILE, nothing when it's fine. NAME [FILE]
 name_problem() {
     local other status=0
+    for other in $VERBS; do
+        if [ "$1" = "$other" ]; then
+            printf '%s is a command of this script, choose another name.' "$1"
+            return 0
+        fi
+    done
     case $1 in
         ""|-*|*[[:cntrl:]]*)
             printf 'A name must not be empty, start with - or hold control characters.'
-            return 0
-            ;;
-        list|login|key|rename|delete|order|refresh|help|auto|watch|hook|remote)
-            printf '%s is a command of this script, choose another name.' "$1"
             return 0
             ;;
         *[!0-9]*) ;;
@@ -414,6 +573,99 @@ name_problem() {
 set_name() {
     jq --arg name "$2" '.name = $name' "$1" > "$1.tmp"
     mv "$1.tmp" "$1"
+}
+
+# The group of the account FILE: own, unless it says another. FILE
+group_of() {
+    jq -r '.group // "own"' "$1" 2>/dev/null || printf 'own\n'
+}
+
+# Refuses a group claude-switch doesn't have. GROUP
+require_group() {
+    [[ " $GROUP_NAMES " == *" $1 "* ]] || fail not-found "There is no group $1: the groups are ${GROUP_NAMES// /, }."
+}
+
+# The folder of the settings of GROUP: the store itself for own, where they were before there were groups. GROUP
+group_dir() {
+    if [ "$1" = own ]; then
+        printf '%s\n' "$STORE"
+    else
+        printf '%s\n' "$STORE/.groups/$1"
+    fi
+}
+
+# The account files of GROUP. GROUP
+group_files() {
+    local file
+    for file in "$STORE"/*.json; do
+        [ "$(group_of "$file")" != "$1" ] || printf '%s\n' "$file"
+    done
+}
+
+# GROUP is the group of what comes next: its settings, and its accounts in GROUP_FILES. GROUP
+use_group() {
+    group_settings "$1"
+    mapfile -t GROUP_FILES < <(group_files "$1")
+}
+
+# The settings of GROUP alone, without reading the accounts. GROUP
+group_settings() {
+    GROUP=$1
+    GROUP_DIR=$(group_dir "$1")
+    AUTO_FLAG=$GROUP_DIR/.auto
+    HOLD=$GROUP_DIR/.hold
+    ORDER_FILE=$GROUP_DIR/.auto-order
+    ACCOUNT_ORDER=$GROUP_DIR/.order
+    FIVE_HOUR_FLAG=$GROUP_DIR/.auto-5-hour
+}
+
+# The group the machine is on, as the store says. A name it doesn't know is own.
+read_active_group() {
+    local group
+    group=$(head -n 1 "$GROUP_FILE" 2>/dev/null || true)
+    [[ -n "$group" && " $GROUP_NAMES " == *" $group "* ]] || group=own
+    printf '%s\n' "$group"
+}
+
+# Makes GROUP the group the machine is on. GROUP
+set_active_group() {
+    if [ "$1" = own ]; then
+        rm -f "$GROUP_FILE"
+    else
+        printf '%s\n' "$1" > "$GROUP_FILE.tmp"
+        mv "$GROUP_FILE.tmp" "$GROUP_FILE"
+    fi
+    ACTIVE_GROUP=$1
+}
+
+# The entries of the env a key of GROUP owns, as a JSON array for OWNED_SET. GROUP
+owned_env() {
+    if [ "$1" = own ]; then
+        printf '%s\n' "$KEY_ENV"
+    else
+        printf '%s\n' "$PROXY_ENV"
+    fi
+}
+
+# The machine is on FILE now: its group is the active one, and the group it left goes back to PREVIOUS, the account
+# it was on there, when group use brings it back. FILE [PREVIOUS]
+landed() {
+    local group left dir
+    group=$(group_of "$1")
+    if [ -n "${2:-}" ] && [ -f "$2" ] && [ "$2" != "$1" ]; then
+        left=$(group_of "$2")
+        if [ "$left" != "$group" ]; then
+            dir=$(group_dir "$left")
+            mkdir -p "$dir"
+            chmod 700 "$dir"
+            printf '%s\n' "${2##*/}" > "$dir/$LAST"
+        fi
+    fi
+    if [ "$group" != "$(read_active_group)" ]; then
+        set_active_group "$group"
+        CHANGED=yes
+    fi
+    ACTIVE_GROUP=$group
 }
 
 # True when FILE is a gateway key account, a long-lived token included.
@@ -453,8 +705,10 @@ live_key() {
     local file score best=0 found=()
     key_in_settings "$KEY_CREDENTIAL" || return 1
     for file in "$STORE"/*.json; do
-        score=$(jq -r --slurpfile settings "$SETTINGS" "if .kind != \"key\" then 0 else
-            (.env // {} | $KEY_SET) as \$key | (\$settings[0].env // {} | $KEY_SET) as \$live
+        # Within the entries its group owns: the model names in the env aren't those of a key of proxy.
+        score=$(jq -r --slurpfile settings "$SETTINGS" --argjson own "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
+            "if .kind != \"key\" then 0 else (if (.group // \"own\") == \"own\" then \$own else \$proxy end) as \$owned
+            | (.env // {} | $OWNED_SET) as \$key | (\$settings[0].env // {} | $OWNED_SET) as \$live
             | if (\$key | $KEY_CREDENTIAL) != (\$live | $KEY_CREDENTIAL) then 0 elif \$key == \$live then 3
             elif \$key.ANTHROPIC_BASE_URL == \$live.ANTHROPIC_BASE_URL then 2 else 1 end end" "$file" 2>/dev/null) \
             || continue
@@ -474,25 +728,28 @@ live_key() {
 }
 
 # Gateway entries changed by hand in settings.json belong to the active key, as a rotated login belongs to
-# its account, so they're saved to it before anything replaces them.
+# its account, so they're saved to it before anything replaces them: those its group owns, so a key of proxy never
+# takes the model names another program wrote.
 save_live_key() {
-    local file
+    local file owned
     file=$(live_key) || return 0
-    if ! jq -e --slurpfile settings "$SETTINGS" "(.env | $KEY_SET) == (\$settings[0].env | $KEY_SET)" \
-        "$file" >/dev/null; then
-        jq --slurpfile settings "$SETTINGS" ".env = (\$settings[0].env | $KEY_SET)" "$file" > "$file.tmp"
+    owned=$(owned_env "$(group_of "$file")")
+    if ! jq -e --slurpfile settings "$SETTINGS" --argjson owned "$owned" \
+        "(.env // {} | $OWNED_SET) == (\$settings[0].env // {} | $OWNED_SET)" "$file" >/dev/null; then
+        jq --slurpfile settings "$SETTINGS" --argjson owned "$owned" \
+            ".env = (\$settings[0].env // {} | $OWNED_SET)" "$file" > "$file.tmp"
         mv "$file.tmp" "$file"
     fi
 }
 
 # A gateway token in settings.json that no account keeps would be lost by a switch, which would refuse, and the
-# hook and the watch, finding no active account, would leave the machine on it however spent: another tool, as
-# dev-ai's managed mode with its LLM proxy key, writes one there. So it's kept as key import keeps it, under the
+# hook and the watch, finding no active account, would leave the machine on it however spent: another program
+# writes one there, the key of a gateway it keeps for instance. So it's kept as key import keeps it, under the
 # host of its gateway, else its kind, with a number when that name is taken. A host no name can be, one that starts
 # with - or holds a control character, which no number would mend, gives way to the kind too. A token several
 # accounts keep is not this case.
 keep_unkept_key() {
-    local file base name number=1
+    local file base name group number=1
     key_in_settings || return 0
     for file in "$STORE"/*.json; do
         is_key "$file" || continue
@@ -513,8 +770,13 @@ keep_unkept_key() {
         name="$base $number"
         file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
     done
-    jq -s --arg name "$name" "{kind: \"key\", name: \$name, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
-        "$SETTINGS" > "$file.tmp"
+    # In the group the machine is on, with the entries that group owns. A long-lived token is a key of own only.
+    group=$ACTIVE_GROUP
+    key_in_settings '(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // "")' || group=own
+    jq -s --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
+        --argjson owned "$(owned_env "$group")" "{kind: \"key\", name: \$name, id: \$id}
+        + (if \$group == \"own\" then {} else {group: \$group} end)
+        + {env: ((.[0] // {}) | .env // {} | $OWNED_SET)}" "$SETTINGS" > "$file.tmp"
     mv "$file.tmp" "$file"
     warn "~/.claude/settings.json held a $(key_noun "$file") no account kept: it is kept as $name. Rename it with:" \
         "claude-switch rename $(printf %q "$name") NEW_NAME"
@@ -654,14 +916,36 @@ approve_api_key() {
 # so running sessions leave it too. The token never goes on a command line. A session keeps the
 # ANTHROPIC_MODEL it started on, and a conversation resumed later the model it used, which are said. [FILE]
 set_key_env() {
-    local target source=/dev/null model new_model gone
+    local target source=/dev/null model new_model gone live from to emptied
     target=$(settings_target)
+    # What the group the machine leaves owns goes, the key it's on telling which, and what the group it goes to
+    # owns: own owns every gateway entry, proxy its credential, URL and headers, never the model names.
+    live=$(live_key 2>/dev/null || true)
+    if [ -n "$live" ]; then
+        from=$(group_of "$live")
+    else
+        from=$ACTIVE_GROUP
+    fi
+    if [ -n "${1:-}" ]; then
+        to=$(group_of "$1")
+    else
+        to=${2:-own}
+    fi
+    if [ "$from" = own ] || [ "$to" = own ]; then
+        emptied=$KEY_ENV
+    else
+        emptied=$PROXY_ENV
+    fi
     [ ! -s "$target" ] || source=$target
-    model=$(jq -r -s "(.[0] // {}) | .env // {} | $KEY_SET | .ANTHROPIC_MODEL // empty" "$source" 2>/dev/null || true)
+    # Of the entries that go: a model name another program writes stays, and changes nothing.
+    model=$(jq -r -s --argjson emptied "$emptied" "(.[0] // {}) | .env // {} | $KEY_SET
+        | with_entries(select(.key | IN(\$emptied[]))) | .ANTHROPIC_MODEL // empty" "$source" 2>/dev/null || true)
     # The model names of the gateway left that the account switched to doesn't share, as a conversation sends
     # them: without the [1m] that only asks for the longer context.
-    gone=$(jq -r -s --slurpfile account "${1:-/dev/null}" "((.[0] // {}) | .env // {} | $KEY_SET) as \$old
-        | ((\$account[0] // {}) | .env // {} | $KEY_SET) as \$new
+    gone=$(jq -r -s --slurpfile account "${1:-/dev/null}" --argjson emptied "$emptied" \
+        --argjson owned "$(owned_env "$to")" "((.[0] // {}) | .env // {} | $KEY_SET
+            | with_entries(select(.key | IN(\$emptied[])))) as \$old
+        | ((\$account[0] // {}) | .env // {} | $OWNED_SET) as \$new
         | [\$old | to_entries[] | select((.key | endswith(\"MODEL\")) and \$new[.key] != .value) | .value | strings
             | sub(\"\\\\[1m\\\\]\$\"; \"\")] | unique | join(\", \")" "$source" 2>/dev/null || true)
     if [ -n "${1:-}" ]; then
@@ -669,10 +953,11 @@ set_key_env() {
         require_writable_settings
         approve_api_key "$1"
     fi
-    write_settings "((.env // {} | with_entries(if .key | IN($KEY_ENV[]) then .value = \"\" else . end))
-        + (\$account[0].env // {})) as \$env | if \$env == {} then del(.env) else .env = \$env end" \
-        --slurpfile account "${1:-/dev/null}"
-    new_model=$(jq -r ".env // {} | $KEY_SET | .ANTHROPIC_MODEL // empty" "${1:-/dev/null}")
+    write_settings "((.env // {} | with_entries(if .key | IN(\$emptied[]) then .value = \"\" else . end))
+        + (\$account[0].env // {} | $OWNED_SET)) as \$env | if \$env == {} then del(.env) else .env = \$env end" \
+        --slurpfile account "${1:-/dev/null}" --argjson emptied "$emptied" --argjson owned "$(owned_env "$to")"
+    new_model=$(jq -r --argjson owned "$(owned_env "$to")" ".env // {} | $OWNED_SET | .ANTHROPIC_MODEL // empty" \
+        "${1:-/dev/null}")
     if [ -n "$model" ] && [ "$model" != "$new_model" ]; then
         warn "A running session that started on the model $model keeps it: /model in it picks another."
     fi
@@ -682,6 +967,7 @@ set_key_env() {
     fi
 }
 
+# FILE PREVIOUS
 switch_to_key() {
     local file=$1
     require_kept_key
@@ -689,9 +975,12 @@ switch_to_key() {
         # A key put in settings.json some other way may never have been approved.
         approve_api_key "$file"
         printf 'Already on %s.\n' "$LABEL"
+        landed "$file" "$2"
         return 0
     fi
     set_key_env "$file"
+    CHANGED=yes
+    landed "$file" "$2"
     note_switch
     dialog_off
     warn_environment "$file"
@@ -708,11 +997,20 @@ switch_to_key() {
 # When the last switch happened, for automatic switching: a session that failed before it only has to send
 # its request again.
 note_switch() {
-    [ ! -f "$AUTO_FLAG" ] || date +%s%3N > "$SWITCHED"
+    ! any_auto || date +%s%3N > "$SWITCHED"
+}
+
+# True while automatic switching is on in a group.
+any_auto() {
+    local group
+    for group in $GROUP_NAMES; do
+        [ ! -f "$(group_dir "$group")/.auto" ] || return 0
+    done
+    return 1
 }
 
 key_usage() {
-    die "Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key]" \
+    fail usage "Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key]" \
         "[--base-url URL] [--env VAR=VALUE]..., key renew NAME or key remove NAME"
 }
 
@@ -728,7 +1026,7 @@ read_token() {
     fi
     lock_store
     TOKEN=$(trim "$TOKEN")
-    [ -n "$TOKEN" ] || die "No key given, nothing changed."
+    [ -n "$TOKEN" ] || fail invalid "No key given, nothing changed."
 }
 
 # The key account with the same gateway entries as CANDIDATE, other than REPLACED: no switch could tell
@@ -751,9 +1049,11 @@ store_key() {
     if twin=$(key_twin "$1.tmp" "$1"); then
         rm -f "$1.tmp"
         read_account "$twin"
-        die "The same gateway key is already kept as $LABEL, nothing changed."
+        ERROR_ACCOUNT=$(jq -r '.id // ""' "$twin")
+        fail exists "The same gateway key is already kept as $LABEL, nothing changed."
     fi
     mv "$1.tmp" "$1"
+    CHANGED=yes
 }
 
 # Keeps a gateway key as the account NAME: the one in settings.json (import), or a token asked on the terminal
@@ -763,18 +1063,20 @@ key_new() {
     local extra=()
     shift 2
     problem=$(name_problem "$name")
-    [ -z "$problem" ] || die "$problem"
+    [ -z "$problem" ] || refuse_name "$problem"
     file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
-    [ ! -e "$file" ] || die "Another account is kept as ${file##*/}, choose another name."
+    [ ! -e "$file" ] || fail exists "Another account is kept as ${file##*/}, choose another name."
     case $action in
         import)
             [ $# -eq 0 ] || key_usage
-            key_in_settings "$KEY_CREDENTIAL" || die "The env of ~/.claude/settings.json holds no gateway key."
+            key_in_settings "$KEY_CREDENTIAL" || fail not-found "The env of ~/.claude/settings.json holds no gateway key."
             if held=$(live_key); then
                 read_account "$held"
-                die "The gateway key in ~/.claude/settings.json is already kept as $LABEL."
+                ERROR_ACCOUNT=$(jq -r '.id // ""' "$held")
+                fail exists "The gateway key in ~/.claude/settings.json is already kept as $LABEL."
             fi
-            jq -s --arg name "$name" "{kind: \"key\", name: \$name, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
+            jq -s --arg name "$name" --arg id "$(new_id)" \
+                "{kind: \"key\", name: \$name, id: \$id, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
                 "$SETTINGS" > "$file.tmp"
             ;;
         add)
@@ -799,18 +1101,19 @@ key_new() {
                     --like)
                         like=$(require_account "$2") || exit 1
                         like_name=$2
-                        is_key "$like" || die "$2 is a claude.ai account, --like takes a gateway key."
-                        ! is_token "$like" || die "$2 is a long-lived token, --like takes a gateway key."
+                        is_key "$like" || fail invalid "$2 is a claude.ai account, --like takes a gateway key."
+                        ! is_token "$like" || fail invalid "$2 is a long-lived token, --like takes a gateway key."
                         ;;
                     --base-url) base=$2 ;;
                     --env)
                         pair=$2 var=${2%%=*}
-                        [ "$pair" != "$var" ] && [ -n "${pair#*=}" ] || die "--env takes VAR=VALUE."
+                        [ "$pair" != "$var" ] && [ -n "${pair#*=}" ] || fail usage "--env takes VAR=VALUE."
                         case $var in
-                            ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY) die "The token is asked, never given on the command line." ;;
+                            ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)
+                                fail usage "The token is asked, never given on the command line." ;;
                         esac
                         jq -en --arg var "$var" "\$var | IN($KEY_ENV[])" >/dev/null \
-                            || die "$var is not an entry of a gateway key: $(jq -rn "$KEY_ENV | join(\", \")")"
+                            || fail invalid "$var is not an entry of a gateway key: $(jq -rn "$KEY_ENV | join(\", \")")"
                         extra+=("$pair")
                         ;;
                     *) key_usage ;;
@@ -820,25 +1123,26 @@ key_new() {
             read_token "$name" "${oauth:+Long-lived token}"
             # The store was unlocked while the token was typed.
             problem=$(name_problem "$name")
-            [ -z "$problem" ] || die "$problem"
-            [ ! -e "$file" ] || die "Another account is kept as ${file##*/}, choose another name."
-            [ -z "$like" ] || [ -f "$like" ] || die "$like_name is gone, nothing changed."
+            [ -z "$problem" ] || refuse_name "$problem"
+            [ ! -e "$file" ] || fail exists "Another account is kept as ${file##*/}, choose another name."
+            [ -z "$like" ] || [ -f "$like" ] || fail not-found "$like_name is gone, nothing changed."
             if [ -n "$oauth" ] || [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then
                 # A long-lived token is the login of a claude.ai subscription, which claude sends to the Anthropic API
                 # alone, with no model name of a gateway.
                 [ -z "$like$base$api" ] && [ "${#extra[@]}" -eq 0 ] \
-                    || die "A long-lived token goes to the Anthropic API as it is: --like, --base-url, --api-key and" \
-                        "--env don't go with it. Nothing changed."
-                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" \
-                    '{kind: "key", name: $name, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}' > "$file.tmp"
+                    || fail invalid "A long-lived token goes to the Anthropic API as it is: --like, --base-url," \
+                        "--api-key and --env don't go with it. Nothing changed."
+                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" \
+                    '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}' \
+                    > "$file.tmp"
             else
                 # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a
                 # bearer token.
-                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg base "$base" --arg api "$api" \
-                    --slurpfile like "${like:-/dev/null}" "(\$like[0].env // {} | $KEY_SET) as \$like_env
+                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" --arg base "$base" \
+                    --arg api "$api" --slurpfile like "${like:-/dev/null}" "(\$like[0].env // {} | $KEY_SET) as \$like_env
                     | (if \$api != \"\" or (\$like_env.ANTHROPIC_API_KEY != null and \$like_env.ANTHROPIC_AUTH_TOKEN == null)
                         then \"ANTHROPIC_API_KEY\" else \"ANTHROPIC_AUTH_TOKEN\" end) as \$var
-                    | {kind: \"key\", name: \$name, env: ((\$like_env | del(.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY))
+                    | {kind: \"key\", name: \$name, id: \$id, env: ((\$like_env | del(.ANTHROPIC_AUTH_TOKEN, .ANTHROPIC_API_KEY))
                         + (if \$base == \"\" then {} else {ANTHROPIC_BASE_URL: \$base} end)
                         + {(\$var): env.CLAUDE_SWITCH_TOKEN})}" > "$file.tmp"
                 for pair in "${extra[@]}"; do
@@ -859,17 +1163,18 @@ key_new() {
 key_renew() {
     local file active="" token=""
     file=$(require_account "$1") || exit 1
-    is_key "$file" || die "$1 is a claude.ai account, renew it with: claude-switch login $(printf %q "$1")"
+    is_key "$file" || fail invalid "$1 is a claude.ai account, renew it with: claude-switch login $(printf %q "$1")"
     read_account "$file"
     jq -e ".env | $KEY_SET | $KEY_TOKEN | length > 0" "$file" >/dev/null \
-        || die "$LABEL has no token, its key is in its headers. Keep new headers with: claude-switch key import NAME"
+        || fail unsupported "$LABEL has no token, its key is in its headers. Keep new headers with: claude-switch key" \
+            "import NAME"
     ! is_token "$file" || token=yes
     read_token "$LABEL" "${token:+Long-lived token}"
     # The store was unlocked while the token was typed.
-    [ -f "$file" ] || die "$LABEL is gone, nothing changed."
+    [ -f "$file" ] || fail not-found "$LABEL is gone, nothing changed."
     if [ -z "$token" ] && [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then
-        die "That is a long-lived token, and $LABEL is a gateway key, nothing changed. Keep the token as an account" \
-            "of its own: claude-switch key add NAME"
+        fail invalid "That is a long-lived token, and $LABEL is a gateway key, nothing changed. Keep the token as an" \
+            "account of its own: claude-switch key add NAME"
     fi
     [ "$(live_key || true)" != "$file" ] || active=yes
     CLAUDE_SWITCH_TOKEN=$TOKEN jq ".env |= if ($KEY_SET | .ANTHROPIC_AUTH_TOKEN) != null
@@ -893,9 +1198,10 @@ key_renew() {
 key_remove() {
     local file noun
     file=$(require_account "$1") || exit 1
-    is_key "$file" || die "$1 is a claude.ai account. To forget it: claude-switch delete $(printf %q "$1")"
+    is_key "$file" || fail invalid "$1 is a claude.ai account. To forget it: claude-switch delete $(printf %q "$1")"
     read_account "$file"
     noun=$(key_noun "$file")
+    CHANGED=yes
     if [ "$(live_key || true)" = "$file" ]; then
         set_key_env
         rm -f "$file"
@@ -944,10 +1250,15 @@ lock_store() {
     mkdir -p "$STORE"
     chmod 700 "$STORE"
     exec 9>>"$STORE/.lock"
-    if ! flock -n 9; then
-        warn "Waiting for the background refresh of an account..."
-        flock -w 300 9 || die "The accounts stayed locked for 5 minutes, nothing changed."
+    flock -n 9 && return 0
+    # Another program waits a little, then tries again: a switch can hold the store for more than a minute while
+    # Chrome and Desktop follow.
+    if [ -n "$JSON" ]; then
+        flock -w "$LOCK_WAIT" 9 || fail busy "Another run of claude-switch holds the accounts, nothing changed. Try again."
+        return 0
     fi
+    warn "Waiting for the background refresh of an account..."
+    flock -w 300 9 || fail busy "The accounts stayed locked for 5 minutes, nothing changed."
 }
 
 unlock_store() {
@@ -1049,7 +1360,7 @@ web_switch() {
     [ -x "$CHROME_HOST" ] || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$1")
     [ -n "$account" ] || return 0
-    "$CHROME_HOST" --switch "$account" 9>&- || warn "Switch claude.ai in Chrome by hand this time."
+    "$CHROME_HOST" --switch "$account" 7>&- 9>&- || warn "Switch claude.ai in Chrome by hand this time."
 }
 
 # claude.ai in Chrome back on the account Claude Code is on.
@@ -1069,21 +1380,25 @@ web_restore() {
     live=$(live_file) || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$live")
     [ -n "$account" ] || return 0
-    "$CHROME_HOST" --back "$account" 9>&- || warn "Put claude.ai in Chrome back on its account by hand this time."
+    "$CHROME_HOST" --back "$account" 7>&- 9>&- || warn "Put claude.ai in Chrome back on its account by hand this time."
 }
 
 # Claude Desktop follows the switch, when it is installed. It must be closed for that, so an open one is
-# restarted: on a switch claude-switch makes by itself, and on one typed in a terminal unless it says no.
+# restarted: on a switch claude-switch makes by itself or another program asks for with --json, and on one typed in
+# a terminal unless it says no.
 # FILE
 desktop_switch() {
     local account status=0 answer=no
     [ -x "$DESKTOP_HELPER" ] || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$1")
     [ -n "$account" ] || return 0
-    "$DESKTOP_HELPER" switch "$account" 9>&- || status=$?
-    [ "$status" -ne 6 ] || DESKTOP_KEPT=yes
+    "$DESKTOP_HELPER" switch "$account" 7>&- 9>&- || status=$?
+    if [ "$status" -eq 6 ]; then
+        DESKTOP_KEPT=yes
+        [ -z "$JSON" ] || warn "Claude Desktop stays on its account: it runs this, from one of its sessions."
+    fi
     [ "$status" -eq 3 ] || return 0
-    if [ -n "$AUTO" ]; then
+    if [ -n "$AUTO$JSON" ]; then
         answer=yes
     elif [ -t 0 ] && [ -t 1 ]; then
         answer=""
@@ -1099,13 +1414,13 @@ desktop_switch() {
             return 0
             ;;
     esac
-    if ! "$DESKTOP_HELPER" quit 9>&-; then
+    if ! "$DESKTOP_HELPER" quit 7>&- 9>&-; then
         warn "Claude Desktop didn't close, it stays on its account."
         return 0
     fi
     # It was open before, so it opens again whatever the switch says.
-    "$DESKTOP_HELPER" switch "$account" 9>&- || true
-    "$DESKTOP_HELPER" start 9>&- || warn "Start Claude Desktop again by hand."
+    "$DESKTOP_HELPER" switch "$account" 7>&- 9>&- || true
+    "$DESKTOP_HELPER" start 7>&- 9>&- || warn "Start Claude Desktop again by hand."
 }
 
 # The variables of this shell that a claude started from it takes before the account FILE. claude ranks a
@@ -1151,10 +1466,11 @@ remind_overrides() {
 }
 
 switch_to() {
-    local file=$1 ends key
+    local file=$1 ends key previous names
+    previous=$(active_file || true)
     read_account "$file"
     if is_key "$file"; then
-        switch_to_key "$file"
+        switch_to_key "$file" "$previous"
         return 0
     fi
     require_kept_key
@@ -1164,12 +1480,15 @@ switch_to() {
     if [ "$file" = "$(live_file || true)" ]; then
         if [ -n "$key" ]; then
             set_key_env
+            CHANGED=yes
+            landed "$file" "$previous"
             note_switch
             dialog_off
             warn_environment "$file"
             remind_overrides "$file"
             printf 'Switched to %s.\n' "$LABEL"
         else
+            landed "$file" "$previous"
             printf 'Already on %s.\n' "$LABEL"
         fi
         web_switch "$file"
@@ -1177,11 +1496,11 @@ switch_to() {
         return 0
     fi
     if jq -e '.dead' "$file" >/dev/null; then
-        die "$LABEL was signed out, nothing changed. Sign in again: $(login_hint)"
+        fail signed-out "$LABEL was signed out, nothing changed. Sign in again: $(login_hint)"
     fi
     ends=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$file")
     if [ "$ends" -gt 0 ] && [ "$ends" -lt "$(date +%s%3N)" ]; then
-        die "The login of $LABEL ended on $ENDS, nothing changed. Sign in again: $(login_hint)"
+        fail signed-out "The login of $LABEL ended on $ENDS, nothing changed. Sign in again: $(login_hint)"
     fi
     lock_live
     save_live
@@ -1190,6 +1509,8 @@ switch_to() {
     release_locks
     [ "$(live_file || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
     [ -z "$key" ] || set_key_env
+    CHANGED=yes
+    landed "$file" "$previous"
     note_switch
     dialog_off
     warn_environment "$file"
@@ -1199,6 +1520,10 @@ switch_to() {
     web_switch "$file"
     desktop_switch "$file"
     remote_follow
+    # Another program learns at once which sessions keep Remote Control off, where nothing can press its key.
+    if [ -n "$JSON" ] && [ -x "$USAGE_HELPER" ] && names=$("$USAGE_HELPER" remote held 7>&- 2>/dev/null); then
+        warn "Remote Control can't come back by itself in ${names//$'\n'/, }: run /remote-control there."
+    fi
 }
 
 # Remembers the running sessions before a switch to another claude.ai account, and which have Remote Control on:
@@ -1216,7 +1541,7 @@ remote_follow() {
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$XDG_RUNTIME_DIR/systemd/private" ] && command -v systemd-run >/dev/null; then
         command=(systemd-run --user --scope --quiet --collect -- "${command[@]}")
     fi
-    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 9>&- || true
+    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- 9>&- || true
 }
 
 # Runs /remote-control in each session remote_save remembered with it, once it dropped Remote Control, at its prompt
@@ -1326,9 +1651,11 @@ cmd_login() {
 
 # DONE says the account FILE was kept. With SWITCH the machine goes to it now, and nothing holds it there: it's no
 # choice by hand, so automatic switching moves the machine on at its next check when another account comes first.
-# Without, the machine stays, and automatic switching, when it is on, ranks the new account with the others at
-# once: the machine goes to it when it comes first. FILE SWITCH DONE
+# Without, the machine stays, and automatic switching, when it is on in the group the machine is on and the account
+# is of that group, ranks the new account with the others at once: the machine goes to it when it comes first.
+# FILE SWITCH DONE
 after_adding() {
+    use_group "$(group_of "$1")"
     if [ -n "$2" ]; then
         printf '%s\n' "$3"
         lock_store
@@ -1337,7 +1664,7 @@ after_adding() {
             rm -f "$HOLD"
             printf 'Automatic switching is on: at its next check it goes to the best account with room, which may be another one.\n'
         fi
-    elif auto_on; then
+    elif auto_on && [ "$GROUP" = "$ACTIVE_GROUP" ]; then
         printf '%s Automatic switching ranks it with the others:\n' "$3"
         lock_store
         route_and_say
@@ -1352,8 +1679,11 @@ after_adding() {
 # accountUuid, or may have it since its file can't be read. Its readings and a hold on it go too. The login in
 # ~/.claude stays, since the next run would save it again.
 delete_account() {
-    local file=$1 name=${1##*/} uuid="" other owner emptied="" shared=""
+    local file=$1 name=${1##*/} uuid="" other owner emptied="" shared="" group
     read_account "$file"
+    # Another program never deletes the account the machine is on: it switches away first, as its group needs.
+    [ -z "$JSON" ] || [ "$file" != "$(active_file || true)" ] \
+        || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."
     if is_key "$file"; then
         if [ "$(live_key || true)" = "$file" ]; then
             set_key_env
@@ -1361,13 +1691,13 @@ delete_account() {
         fi
     else
         [ "$file" != "$(live_file || true)" ] \
-            || die "$LABEL is the account Claude Code is on: switch to another one before you delete it."
+            || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."
         uuid=$(jq -r '.oauthAccount.accountUuid // empty' "$file")
     fi
+    group=$(group_of "$file")
     rm -f "$file" "$STORE/.usage/${name%.json}.json" "$STORE/.usage/${name%.json}.refused.json"
-    [ ! -f "$HOLD" ] || [ "$(head -n 1 "$HOLD")" != "$name" ] || rm -f "$HOLD"
-    # Out of an order of your own too: the same account added again later comes last, as any new one.
-    unorder "$name"
+    CHANGED=yes
+    forget_in_group "$group" "$name"
     # A uuid names the files of the saved sessions, so it must be one.
     if [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
         for other in "$STORE"/*.json; do
@@ -1384,10 +1714,28 @@ rename_account() {
     local new problem
     new=$(trim "$2")
     problem=$(name_problem "$new" "$1")
-    [ -z "$problem" ] || die "$problem"
+    [ -z "$problem" ] || refuse_name "$problem"
     read_account "$1"
+    [ "$new" = "$NAME" ] || CHANGED=yes
     set_name "$1" "$new"
     printf 'Renamed %s to %s.\n' "$LABEL" "$new"
+}
+
+# The account file NAME is out of the settings of GROUP: an order of your own, where the same account added again
+# later comes last as any new one, a hold, the account group use goes back to. GROUP NAME
+forget_in_group() {
+    local dir order
+    dir=$(group_dir "$1")
+    [ ! -f "$dir/.hold" ] || [ "$(head -n 1 "$dir/.hold")" != "$2" ] || rm -f "$dir/.hold"
+    [ ! -f "$dir/$LAST" ] || [ "$(head -n 1 "$dir/$LAST")" != "$2" ] || rm -f "$dir/$LAST"
+    order=$dir/.order
+    [ -f "$order" ] || return 0
+    grep -vxF -- "$2" "$order" > "$order.tmp" || true
+    if [ -s "$order.tmp" ]; then
+        mv "$order.tmp" "$order"
+    else
+        rm -f "$order.tmp" "$order"
+    fi
 }
 
 hours() {
@@ -1461,6 +1809,7 @@ finish_stub() {
             | if \$account.accountUuid == .oauthAccount.accountUuid then .oauthAccount = \$account else . end" \
             "$file" > "$file.tmp"
         mv "$file.tmp" "$file"
+        CHANGED=yes
         printf '%s: refreshed, access token good for %s\n' "$LABEL" \
             "$(hours $(( $(jq -r '.login.claudeAiOauth.expiresAt' "$file") - $(date +%s%3N) )))"
     fi
@@ -1628,6 +1977,12 @@ cmd_refresh() {
         check_deadline "$file"
         unlock_store
     done
+    # Another program learns which accounts are signed out from list, and from a note here: the refresh itself went
+    # as it could.
+    if [ -n "$JSON" ]; then
+        [ "$DEAD" -eq 0 ] || warn "An account is signed out: claude-switch login start --renew NAME signs it in again."
+        return 0
+    fi
     [ "$DEAD" -eq 0 ]
 }
 
@@ -1747,22 +2102,67 @@ window_flag() {
     [ ! -f "$FIVE_HOUR_FLAG" ] || printf '%s\n' --five-hour
 }
 
-# True while an order of your own names an account kept here. A name with a / in it names none.
+# True while an order of your own names an account kept here, the one of the group or the one in FILE. A name with a
+# / in it names none. [FILE]
 own_order() {
-    local name
-    [ -f "$ACCOUNT_ORDER" ] || return 1
+    local name saved=${1:-$ACCOUNT_ORDER}
+    [ -f "$saved" ] || return 1
     # A last line without its newline, as an editor may leave it, counts too.
     while IFS= read -r name || [ -n "$name" ]; do
         [[ $name == *.json && $name != */* ]] && [ -f "$STORE/$name" ] && return 0
-    done < "$ACCOUNT_ORDER"
+    done < "$saved"
     return 1
+}
+
+# " in the group GROUP" for a group other than own, which every word of the commands has always been about.
+in_group() {
+    [ "$GROUP" = own ] || printf ' in the group %s' "$GROUP"
+}
+
+# The groups there are: own, and proxy once an account or a setting names it.
+existing_groups() {
+    local group
+    for group in $GROUP_NAMES; do
+        if [ "$group" = own ] || [ -d "$(group_dir "$group")" ] || [ -n "$(group_files "$group")" ]; then
+            printf '%s\n' "$group"
+        fi
+    done
+}
+
+# Where GROUP stands, as protocol answers give it. GROUP
+group_state() {
+    local dir count auto="" five="" ranking=kind
+    dir=$(group_dir "$1")
+    count=$(group_files "$1" | wc -l)
+    [ ! -f "$dir/.auto" ] || auto=yes
+    [ ! -f "$dir/.auto-5-hour" ] || five=yes
+    ! own_order "$dir/.order" || ranking=own
+    jq -cn --arg name "$1" --arg active "$ACTIVE_GROUP" --arg auto "$auto" --arg five "$five" --arg order "$ranking" \
+        --argjson accounts "$count" '{name: $name, active: ($name == $active), auto: ($auto != ""),
+            five_hour: ($five != ""), order: $order, accounts: $accounts}'
+}
+
+# The ids of the account files FILE..., in their order, as a JSON array. FILE...
+ids_of() {
+    if [ $# -eq 0 ]; then
+        printf '[]\n'
+    else
+        jq -cn '[inputs | .id // ""]' "$@"
+    fi
+}
+
+# The folder of the settings of the group of the command, made when it's the first setting. Another program sees
+# the group from then on.
+make_group_dir() {
+    mkdir -p "$GROUP_DIR"
+    chmod 700 "$GROUP_DIR"
 }
 
 # Fills ORDERED with the account files in the order automatic switching takes the first with room from, which list
 # and the prompt show: the accounts an order of your own names first, then as usage.py ranks them. Without usage.py,
 # the others follow in the order of their files.
 ordered_accounts() {
-    local active name file files=("$STORE"/*.json)
+    local active name file files=(${GROUP_FILES[@]+"${GROUP_FILES[@]}"})
     local -A named=()
     ORDERED=()
     if [ -x "$USAGE_HELPER" ] && [ "${#files[@]}" -gt 0 ]; then
@@ -1815,43 +2215,79 @@ order_names() {
     printf '%s\n' "$text"
 }
 
-# Prints the order automatic switching takes the accounts in, or puts the accounts NAME... first, in that order, the
-# others after them in the order they had, and keeps that as an order of your own. [NAME...]
+# Prints the order automatic switching takes the accounts of the group in, or puts the accounts NAME... first, in
+# that order, the others after them in the order they had, and keeps that as an order of your own. With --by-kind,
+# goes back to the order by kind, the kinds KIND... first.
+# [--group GROUP] [NAME...] | [--group GROUP] --by-kind [KIND...]
 cmd_order() {
-    local name file new=()
+    local name file by_kind="" before new=() names=()
     local -A chosen=()
-    ordered_accounts
-    if [ "${#ORDERED[@]}" -eq 0 ]; then
-        printf 'There is no account yet. Add one with: claude-switch login\n'
-        return 0
-    elif [ $# -eq 0 ]; then
-        if own_order; then
-            printf 'Automatic switching takes the first account with room in your order: %s.\n' "$(order_names)"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --group)
+                [ $# -ge 2 ] || fail usage "Usage: claude-switch order [--group GROUP] [NAME...] or --by-kind [KIND...]"
+                require_group "$2"
+                use_group "$2"
+                shift 2
+                ;;
+            --by-kind)
+                by_kind=yes
+                shift
+                ;;
+            -*) fail usage "Usage: claude-switch order [--group GROUP] [NAME...] or --by-kind [KIND...]" ;;
+            *)
+                names+=("$1")
+                shift
+                ;;
+        esac
+    done
+    before=$(cat "$ACCOUNT_ORDER" "$ORDER_FILE" 2>/dev/null || true)
+    if [ -n "$by_kind" ]; then
+        [ "${#names[@]}" -le 3 ] || fail usage "Usage: claude-switch order --by-kind [KIND...], a KIND is ultra, max or key."
+        [ "${#names[@]}" -eq 0 ] || set_auto_order "${names[@]}"
+        rm -f "$ACCOUNT_ORDER"
+        [ "$(cat "$ACCOUNT_ORDER" "$ORDER_FILE" 2>/dev/null || true)" = "$before" ] || CHANGED=yes
+        ordered_accounts
+        printf 'Automatic switching%s ranks the accounts by kind, in this order: %s.\n' "$(in_group)" "$(order_text)"
+    else
+        ordered_accounts
+        if [ "${#ORDERED[@]}" -eq 0 ]; then
+            printf 'There is no account%s yet. Add one with: claude-switch login\n' "$(in_group)"
+        elif [ "${#names[@]}" -eq 0 ]; then
+            if own_order; then
+                printf 'Automatic switching takes the first account with room in your order: %s.\n' "$(order_names)"
+            else
+                printf 'Automatic switching takes the first account with room in this order, by kind: %s.\n' \
+                    "$(order_names)"
+            fi
         else
-            printf 'Automatic switching takes the first account with room in this order, by kind: %s.\n' "$(order_names)"
+            for name in "${names[@]}"; do
+                file=$(require_account "$(trim "$name")") || exit 1
+                [ "$(group_of "$file")" = "$GROUP" ] || fail invalid "$name is not an account of the group $GROUP."
+                [ -z "${chosen[$file]-}" ] || fail invalid "$name is twice in the order."
+                chosen[$file]=1
+                new+=("$file")
+            done
+            for file in "${ORDERED[@]}"; do
+                [ -n "${chosen[$file]-}" ] || new+=("$file")
+            done
+            make_group_dir
+            save_order "${new[@]}"
+            [ "$(cat "$ACCOUNT_ORDER" "$ORDER_FILE" 2>/dev/null || true)" = "$before" ] || CHANGED=yes
+            ORDERED=("${new[@]}")
+            printf 'Automatic switching takes the first account with room in your order now: %s.\n' "$(order_names)"
         fi
-        return 0
     fi
-    for name in "$@"; do
-        file=$(require_account "$(trim "$name")") || exit 1
-        [ -z "${chosen[$file]-}" ] || die "$name is twice in the order."
-        chosen[$file]=1
-        new+=("$file")
-    done
-    for file in "${ORDERED[@]}"; do
-        [ -n "${chosen[$file]-}" ] || new+=("$file")
-    done
-    save_order "${new[@]}"
-    ORDERED=("${new[@]}")
-    printf 'Automatic switching takes the first account with room in your order now: %s.\n' "$(order_names)"
-    if auto_on && ! route; then
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson group "$(group_state "$GROUP")" --argjson accounts "$(ids_of ${ORDERED[@]+"${ORDERED[@]}"})" \
+        '{group: $group, accounts: $accounts}')
+    if [ -n "$CHANGED" ] && [ "$GROUP" = "$ACTIVE_GROUP" ] && auto_on && ! route; then
         printf 'No account has room now.\n'
     fi
 }
 
 # Turns the 5-hour limit on or off for automatic switching, or says how it stands. [on|off]
 five_hour_setting() {
-    [ $# -le 1 ] || die "Usage: claude-switch auto 5-hour [on|off]"
+    [ $# -le 1 ] || fail usage "Usage: claude-switch auto 5-hour [on|off]"
     case ${1:-} in
         "")
             if [ -f "$FIVE_HOUR_FLAG" ]; then
@@ -1862,28 +2298,44 @@ five_hour_setting() {
             return 0
             ;;
         on)
+            make_group_dir
+            [ -f "$FIVE_HOUR_FLAG" ] || CHANGED=yes
             : > "$FIVE_HOUR_FLAG"
             printf 'The 5-hour limit counts now: an account that used up its 5 hours waits until they reset.\n'
             ;;
         off)
+            [ ! -f "$FIVE_HOUR_FLAG" ] || CHANGED=yes
             rm -f "$FIVE_HOUR_FLAG"
             printf 'Only the weekly limit counts now.\n'
             ;;
-        *) die "Usage: claude-switch auto 5-hour [on|off]" ;;
+        *) fail usage "Usage: claude-switch auto 5-hour [on|off]" ;;
     esac
     if ! auto_on; then
-        printf 'Automatic switching is off: claude-switch auto on turns it on.\n'
-    elif ! route; then
+        printf 'Automatic switching%s is off: claude-switch auto on turns it on.\n' "$(in_group)"
+    elif [ "$GROUP" = "$ACTIVE_GROUP" ] && ! route; then
         printf 'No account has room now.\n'
     fi
 }
 
-# Turns automatic switching on or off, says how it stands, sets the order of the kinds, or the 5-hour limit.
-# [on|off|order [KIND...]|5-hour [on|off]]
+# Turns automatic switching on or off in the group, says how it stands, sets the order of the kinds, or the 5-hour
+# limit. [--group GROUP] [on|off|order [KIND...]|5-hour [on|off]]
 cmd_auto() {
+    local arguments=()
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --group ]; then
+            [ $# -ge 2 ] || fail usage "Usage: claude-switch auto [--group GROUP] [on|off|order [KIND...]|5-hour [on|off]]"
+            require_group "$2"
+            use_group "$2"
+            shift 2
+        else
+            arguments+=("$1")
+            shift
+        fi
+    done
+    set -- ${arguments[@]+"${arguments[@]}"}
     case ${1:-} in
         order|5-hour|5h) ;;
-        *) [ $# -le 1 ] || die "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
+        *) [ $# -le 1 ] || fail usage "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
     esac
     case ${1:-} in
         "") auto_status ;;
@@ -1916,6 +2368,8 @@ cmd_auto() {
             ;;
         on)
             [ -x "$USAGE_HELPER" ] || die "usage.py is not in ~/.local/share/claude-switch, run install.sh first."
+            make_group_dir
+            [ -f "$AUTO_FLAG" ] || CHANGED=yes
             hook_current || set_auto_hook on
             : > "$AUTO_FLAG"
             rm -f "$HOLD"
@@ -1923,16 +2377,22 @@ cmd_auto() {
                 warn "$WATCH_TIMER didn't start, so only a limit a session meets switches. Start it with:" \
                     "systemctl --user enable --now $WATCH_TIMER"
             fi
-            printf 'Automatic switching is on: the machine goes to the best account with room, every 5 minutes while a session is open and as soon as a session meets a limit.\n'
-            route_and_say
+            printf 'Automatic switching is on%s: the machine goes to the best account with room, every 5 minutes while a session is open and as soon as a session meets a limit.\n' \
+                "$(in_group)"
+            # Only the group the machine is on rotates.
+            [ "$GROUP" != "$ACTIVE_GROUP" ] || route_and_say
             ;;
         off)
-            ! hook_in_settings || set_auto_hook off
+            [ ! -f "$AUTO_FLAG" ] || CHANGED=yes
             rm -f "$AUTO_FLAG" "$HOLD"
-            systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true
-            printf 'Automatic switching is off.\n'
+            # The hook and the timer stay while another group rotates.
+            if ! any_auto; then
+                ! hook_in_settings || set_auto_hook off
+                systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true
+            fi
+            printf 'Automatic switching%s is off.\n' "$(in_group)"
             ;;
-        *) die "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
+        *) fail usage "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]" ;;
     esac
 }
 
@@ -1959,10 +2419,10 @@ auto_status() {
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
     fi
-    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --timeout 5 ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null || true
     active=$(active_file || true)
     if best=$("$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
-        --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json 2>/dev/null); then
+        --saved "$ACCOUNT_ORDER" $(window_flag) ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null); then
         read_account "$best"
         printf 'The best account with room now is %s.\n' "$LABEL"
         if [ "$best" != "$active" ] && waiting=$(remote_holds "$best" "$active"); then
@@ -1977,7 +2437,7 @@ auto_status() {
 # Once a day at most: every account is out.
 nothing_left() {
     local first
-    first=$("$USAGE_HELPER" first $(window_flag) "$STORE"/*.json 2>/dev/null) || first=""
+    first=$("$USAGE_HELPER" first $(window_flag) ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null) || first=""
     notify_once "nothing" "No Claude account has room" "${first:+The first to have room again: $first.}"
 }
 
@@ -2005,14 +2465,17 @@ remote_holds() {
 route() {
     local active best hold="" why
     ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
+    # A group without an account has nothing to go to, and nothing to say about it.
+    [ "${#GROUP_FILES[@]}" -gt 0 ] || return 1
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
-    "$USAGE_HELPER" read --max-age 240 --timeout 10 "$STORE"/*.json 2>/dev/null || true
+    "$USAGE_HELPER" read --max-age 240 --timeout 10 ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null || true
     # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
     [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
     hold=$(held_file || true)
     if ! best=$("$USAGE_HELPER" best ${hold:+--hold "$hold"} ${active:+--active "$active"} \
-        --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) "$STORE"/*.json); then
+        --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) \
+        ${GROUP_FILES[@]+"${GROUP_FILES[@]}"}); then
         nothing_left
         return 1
     fi
@@ -2192,19 +2655,19 @@ note_unreadable() {
     done
 }
 
-# Brings the readings up to date and fills LEFT_OF with what each account has left.
+# Brings the readings of the accounts of the group up to date and fills LEFT_OF with what each has left.
 read_left() {
     local file text
     LEFT_OF=()
-    [ -x "$USAGE_HELPER" ] || return 0
-    "$USAGE_HELPER" read --timeout 5 "$STORE"/*.json 2>/dev/null || true
+    [ -x "$USAGE_HELPER" ] && [ "${#GROUP_FILES[@]}" -gt 0 ] || return 0
+    "$USAGE_HELPER" read --timeout 5 "${GROUP_FILES[@]}" 2>/dev/null || true
     while IFS=$'\t' read -r file text; do
         LEFT_OF[$file]=$text
-    done < <("$USAGE_HELPER" left $(window_flag) "$STORE"/*.json 2>/dev/null || true)
+    done < <("$USAGE_HELPER" left $(window_flag) "${GROUP_FILES[@]}" 2>/dev/null || true)
 }
 
 cmd_list() {
-    local file live marker
+    local file live marker group count
     live=$(active_file || true)
     read_left
     ordered_accounts
@@ -2214,6 +2677,13 @@ cmd_list() {
         marker=" "
         [ "$file" != "$live" ] || marker="*"
         printf '%s %-28s %-36s %-6s %-11s %s\n' "$marker" "$LABEL" "$EMAIL" "$PLAN" "$ENDS" "${LEFT_OF[$file]:--}"
+    done
+    # The accounts of the other group, which the list doesn't show.
+    for group in $(existing_groups); do
+        [ "$group" != "$ACTIVE_GROUP" ] || continue
+        count=$(group_files "$group" | wc -l)
+        [ "$count" -eq 0 ] \
+            || printf 'The group %s keeps %d accounts too: claude-switch group use %s goes there.\n' "$group" "$count" "$group"
     done
     note_unreadable
     remind_unkept_key
@@ -2425,6 +2895,10 @@ menu_refresh() {
     save_live_key
     keep_unkept_key
     unlock_store
+    # An account added, deleted or kept since, by a command of the prompt or another run, and the group the machine
+    # went to.
+    ACTIVE_GROUP=$(read_active_group)
+    use_group "$ACTIVE_GROUP"
     live=$(active_file || true)
     read_left
     ordered_accounts
@@ -2646,12 +3120,635 @@ cmd_prompt() {
     fi
 }
 
+# The protocol other programs drive claude-switch with, see docs/protocol.md. Each command answers with --json.
+
+# The kind of the account FILE in the answers: claude-ai, long-lived-token, api-key or gateway-key. FILE
+kind_of_account() {
+    "$USAGE_HELPER" accounts "$1" 7>&- 2>/dev/null | jq -r '.[0].kind // "claude-ai"'
+}
+
+# What list --json says of the account files FILE... of the group, in that order, which is the group's: what
+# usage.py reads of each from the readings kept, and whether the machine is on it or a switch by hand holds it.
+# FILE...
+entries_of() {
+    local active held
+    if [ $# -eq 0 ] || [ ! -x "$USAGE_HELPER" ]; then
+        printf '[]\n'
+        return 0
+    fi
+    active=$(active_file || true)
+    held=$(held_file || true)
+    "$USAGE_HELPER" accounts $(window_flag) "$@" 7>&- 2>/dev/null | jq -c --arg active "$active" --arg held "$held" \
+        '[to_entries[] | .value + {position: (.key + 1), active: (.value.file == $active), held: (.value.file == $held),
+            removable: (.value.file != $active), renamable: true} | del(.file)]'
+}
+
+# The entry of list --json of the account FILE, in its group. FILE
+entry_of() {
+    use_group "$(group_of "$1")"
+    ordered_accounts
+    entries_of ${ORDERED[@]+"${ORDERED[@]}"} | jq -c --arg id "$(jq -r '.id // ""' "$1")" \
+        'map(select(.id == $id)) | .[0] // null'
+}
+
+# The versions of the protocol, what claude-switch is and does, the kinds of its accounts and the ways to add one.
+cmd_protocol() {
+    local version=unknown
+    [ ! -s "$VERSION_FILE" ] || version=$(head -n 1 "$VERSION_FILE")
+    printf 'claude-switch %s speaks version %s of the protocol.\n' "$version" "$PROTOCOL"
+    ANSWER=$(jq -cn --arg version "$version" --argjson env "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
+        --argjson protocol "$PROTOCOL" '
+        def secret($text; $start; $example): {id: "secret", label: $text, type: "secret"}
+            + (if $start == "" then {} else {prefix: $start, placeholder: $example} end);
+        ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
+        | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
+            capabilities: ["groups", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
+                "refresh"],
+            groups: ["own", "proxy"],
+            kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
+                {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
+            methods: [
+                {id: "claude-ai", kind: "claude-ai", label: "Claude subscription",
+                    hint: "Sign in on claude.ai: a link to open, then the code it shows", flow: "code", groups: ["own"],
+                    fields: []},
+                {id: "long-lived-token", kind: "long-lived-token", label: "Long-lived token",
+                    hint: "The token claude setup-token prints, good for a year", flow: "secret", groups: ["own"],
+                    fields: [secret("Token"; "sk-ant-oat"; "sk-ant-oat01-…")]},
+                {id: "api-key", kind: "api-key", label: "Anthropic API key", hint: "Billed by use", flow: "secret",
+                    groups: ["own"], fields: [secret("API key"; "sk-ant-api"; "sk-ant-api03-…")]},
+                {id: "gateway-key", kind: "gateway-key", label: "Gateway key", hint: "An LLM gateway such as LiteLLM",
+                    flow: "secret", groups: ["own", "proxy"],
+                    fields: ([secret("Key"; ""; ""), {id: "base_url", label: "Gateway URL", type: "url"},
+                        {id: "auth", label: "Sent as", type: "choice", choices: ["bearer", "x-api-key"], optional: true},
+                        {id: "custom_headers", label: "Headers", type: "text", optional: true}]
+                        + [$models[] | {id: (ltrimstr("ANTHROPIC_") | ascii_downcase), label: ., type: "text",
+                            optional: true, groups: ["own"]}])}]}')
+}
+
+# The accounts of the group the machine is on, or of GROUP, or of every group, with what they have left as the
+# readings kept say, and the groups. --refresh reads them again first, those whose reading is older than the
+# switch's own rule. [--group GROUP | --all-groups] [--refresh]
+cmd_list_json() {
+    local groups=() group refresh="" accounts='[]' states='[]' active="" held="" file
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --group)
+                [ $# -ge 2 ] || fail usage "Usage: claude-switch list --json [--group GROUP | --all-groups] [--refresh]"
+                require_group "$2"
+                groups=("$2")
+                shift 2
+                ;;
+            --all-groups)
+                mapfile -t groups < <(existing_groups)
+                shift
+                ;;
+            --refresh)
+                refresh=yes
+                shift
+                ;;
+            *) fail usage "Usage: claude-switch list --json [--group GROUP | --all-groups] [--refresh]" ;;
+        esac
+    done
+    [ "${#groups[@]}" -gt 0 ] || groups=("$ACTIVE_GROUP")
+    [ -x "$USAGE_HELPER" ] || die "usage.py is not in ~/.local/share/claude-switch, run install.sh first."
+    for group in "${groups[@]}"; do
+        use_group "$group"
+        if [ -n "$refresh" ] && [ "${#GROUP_FILES[@]}" -gt 0 ]; then
+            "$USAGE_HELPER" read --timeout 10 "${GROUP_FILES[@]}" 7>&- 2>/dev/null || true
+        fi
+        ordered_accounts
+        accounts=$(jq -c --argjson more "$(entries_of ${ORDERED[@]+"${ORDERED[@]}"})" '. + $more' <<< "$accounts")
+    done
+    for group in $(existing_groups); do
+        states=$(jq -c --argjson state "$(group_state "$group")" '. + [$state]' <<< "$states")
+    done
+    file=$(active_file || true)
+    [ -z "$file" ] || active=$(jq -r '.id // ""' "$file")
+    use_group "$ACTIVE_GROUP"
+    file=$(held_file || true)
+    [ -z "$file" ] || held=$(jq -r '.id // ""' "$file")
+    ANSWER=$(jq -cn --arg group "${groups[0]}" --argjson groups "$states" --arg active "$active" --arg held "$held" \
+        --argjson accounts "$accounts" --argjson now "$(date +%s)" '{group: $group, read_at: $now, groups: $groups,
+            active: (if $active == "" then null else $active end), held: (if $held == "" then null else $held end),
+            accounts: $accounts}')
+    printf '%d accounts.\n' "$(jq length <<< "$accounts")"
+}
+
+# Switches the machine to the account NAME, a name, an email or an id, in its group, which becomes the group the
+# machine is on. NAME
+cmd_use() {
+    local file
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch use NAME"
+    file=$(require_account "$1") || exit 1
+    switch_to "$file"
+    use_group "$(group_of "$file")"
+    hold_account "$file"
+    remind_signins
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
+# The fields of the method go as --field ID=VALUE. --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]...
+# [--switch]
+cmd_add() {
+    local method="" name="" group=$ACTIVE_GROUP switch="" pair field value var problem file other secret
+    local base="" auth=bearer headers="" extra='{}'
+    local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch]"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --switch)
+                switch=yes
+                shift
+                continue
+                ;;
+            --method|--name|--group|--field) [ $# -ge 2 ] || fail usage "$usage_text" ;;
+            *) fail usage "$usage_text" ;;
+        esac
+        case $1 in
+            --method) method=$2 ;;
+            --name) name=$(trim "$2") ;;
+            --group) group=$2 ;;
+            --field)
+                pair=$2 field=${2%%=*} value=${2#*=}
+                [ "$pair" != "$field" ] || fail usage "--field takes ID=VALUE."
+                case $field in
+                    secret) fail usage "The secret comes on the standard input, never on the command line." ;;
+                    base_url) base=$value ;;
+                    auth) auth=$value ;;
+                    custom_headers) headers=$value ;;
+                    *)
+                        var=${field^^}
+                        [ "$var" = CLAUDE_CODE_AUTO_MODE_MODEL ] || var=ANTHROPIC_$var
+                        jq -en --arg var "$var" --argjson env "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
+                            '$var | IN($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"] | .[])' >/dev/null \
+                            || fail invalid "$field is not a field of a key: base_url, auth, custom_headers or a model name."
+                        extra=$(jq -c --arg var "$var" --arg value "$value" '. + {($var): $value}' <<< "$extra")
+                        ;;
+                esac
+                ;;
+        esac
+        shift 2
+    done
+    [ -n "$method" ] && [ -n "$name" ] || fail usage "$usage_text"
+    require_group "$group"
+    case $method in
+        claude-ai) fail usage "A claude.ai account signs in: claude-switch login start --method claude-ai" ;;
+        long-lived-token|api-key)
+            [ "$group" = own ] || fail invalid "The group $group keeps gateway keys only."
+            [ -z "$base$headers" ] && [ "$extra" = '{}' ] && [ "$auth" = bearer ] \
+                || fail invalid "A $method takes no field but its secret."
+            ;;
+        gateway-key)
+            [[ ${base,,} == http://?* || ${base,,} == https://?* ]] \
+                || fail invalid "A gateway key needs its URL, which starts with https:// or http://: --field base_url=URL"
+            [ "$auth" = bearer ] || [ "$auth" = x-api-key ] || fail invalid "auth is bearer or x-api-key."
+            [ "$group" = own ] || [ "$extra" = '{}' ] \
+                || fail invalid "The group $group keeps no model name: another program writes them."
+            ;;
+        *) fail not-found "There is no method $method: claude-ai, long-lived-token, api-key or gateway-key." ;;
+    esac
+    problem=$(name_problem "$name")
+    [ -z "$problem" ] || refuse_name "$problem"
+    file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
+    [ ! -e "$file" ] || fail exists "Another account is kept as ${file##*/}, choose another name."
+    [ ! -t 0 ] || fail usage "add reads the secret on its standard input, one line: claude-switch key add asks for it."
+    IFS= read -r secret || true
+    secret=$(trim "$secret")
+    [ -n "$secret" ] || fail invalid "No secret on the standard input, nothing changed."
+    case $method in
+        long-lived-token) [[ $secret == "$TOKEN_PREFIX"* ]] || fail invalid "A long-lived token starts with $TOKEN_PREFIX." ;;
+        api-key) [[ $secret == "$API_KEY_PREFIX"* ]] || fail invalid "An Anthropic API key starts with $API_KEY_PREFIX." ;;
+        gateway-key)
+            [[ $secret != "$TOKEN_PREFIX"* ]] || fail invalid "That is a long-lived token: --method long-lived-token"
+            ;;
+    esac
+    # The same credential twice could never be told apart: the one that keeps it is named, to be moved or used.
+    for other in "$STORE"/*.json; do
+        is_key "$other" || continue
+        if CLAUDE_SWITCH_TOKEN=$secret jq -e ".env // {} | $KEY_SET | $KEY_CREDENTIAL == env.CLAUDE_SWITCH_TOKEN" \
+            "$other" >/dev/null 2>&1; then
+            read_account "$other"
+            ERROR_ACCOUNT=$(jq -r '.id // ""' "$other")
+            fail exists "The same key is kept already as $LABEL, in the group $(group_of "$other"), nothing changed."
+        fi
+    done
+    CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
+        --arg method "$method" --arg base "$base" --arg auth "$auth" --arg headers "$headers" --argjson extra "$extra" '
+        {kind: "key", name: $name, id: $id} + (if $group == "own" then {} else {group: $group} end)
+        + {env: (if $method == "long-lived-token" then {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}
+            elif $method == "api-key" then {ANTHROPIC_API_KEY: env.CLAUDE_SWITCH_TOKEN}
+            else {(if $auth == "x-api-key" then "ANTHROPIC_API_KEY" else "ANTHROPIC_AUTH_TOKEN" end): env.CLAUDE_SWITCH_TOKEN,
+                ANTHROPIC_BASE_URL: $base} + (if $headers == "" then {} else {ANTHROPIC_CUSTOM_HEADERS: $headers} end)
+                + $extra end)}' > "$file.tmp"
+    mv "$file.tmp" "$file"
+    CHANGED=yes
+    use_group "$group"
+    [ "$group" = own ] || make_group_dir
+    dialog_off
+    read_account "$file"
+    if [ -n "$switch" ]; then
+        printf 'Kept %s.\n' "$LABEL"
+        switch_to "$file"
+        use_group "$group"
+        if auto_on; then
+            rm -f "$HOLD"
+            printf 'Automatic switching is on: at its next check it goes to the best account with room, which may be another one.\n'
+        fi
+    elif auto_on && [ "$group" = "$ACTIVE_GROUP" ]; then
+        printf 'Kept %s. Automatic switching ranks it with the others:\n' "$LABEL"
+        route_and_say
+    else
+        printf 'Kept %s.\n' "$LABEL"
+    fi
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# Gives the key or the long-lived token NAME the new secret the standard input gives, its other entries kept. NAME
+cmd_renew() {
+    local file
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch renew NAME, the new secret on the standard input"
+    [ -z "$JSON" ] || [ ! -t 0 ] || fail usage "renew reads the new secret on its standard input, not a terminal."
+    file=$(require_account "$1") || exit 1
+    is_key "$file" || fail invalid "$1 is a claude.ai account: claude-switch login start --renew $1 signs it in again."
+    key_renew "$1"
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# The groups, or GROUP made the one the machine is on, or the account NAME moved to GROUP.
+# [use GROUP | move NAME GROUP]
+cmd_group() {
+    local group states='[]'
+    case ${1:-} in
+        "")
+            [ $# -eq 0 ] || fail usage "Usage: claude-switch group [use GROUP | move NAME GROUP]"
+            for group in $(existing_groups); do
+                states=$(jq -c --argjson state "$(group_state "$group")" '. + [$state]' <<< "$states")
+                printf '%s%s: %s accounts.\n' "$group" "$([ "$group" != "$ACTIVE_GROUP" ] || printf ', the machine is on it')" \
+                    "$(group_files "$group" | wc -l)"
+            done
+            [ -z "$JSON" ] || ANSWER=$(jq -cn --arg active "$ACTIVE_GROUP" --argjson groups "$states" '{active: $active, groups: $groups}')
+            ;;
+        use)
+            [ $# -eq 2 ] || fail usage "Usage: claude-switch group use GROUP"
+            group_use "$2"
+            ;;
+        move)
+            [ $# -eq 3 ] || fail usage "Usage: claude-switch group move NAME GROUP"
+            group_move "$2" "$3"
+            ;;
+        *) fail usage "Usage: claude-switch group [use GROUP | move NAME GROUP]" ;;
+    esac
+}
+
+# Puts the machine on an account of GROUP: with automatic switching on there, the best with room; else the one it
+# was on when it left the group, else the first of the group's order. An empty group is refused: the machine would
+# stay on an account of the other group, whose entries the next switch would save. GROUP
+group_use() {
+    local target="" active last
+    require_group "$1"
+    use_group "$1"
+    [ "${#GROUP_FILES[@]}" -gt 0 ] || fail empty "The group $1 has no account, nothing changed. Add one to it first."
+    active=$(active_file || true)
+    if [ "$ACTIVE_GROUP" = "$1" ] && [ -n "$active" ] && [ "$(group_of "$active")" = "$1" ]; then
+        read_account "$active"
+        printf 'The machine is on %s, of the group %s, already.\n' "$LABEL" "$1"
+    else
+        if auto_on && [ -x "$USAGE_HELPER" ]; then
+            "$USAGE_HELPER" read --max-age 240 --timeout 10 "${GROUP_FILES[@]}" 7>&- 2>/dev/null || true
+            target=$("$USAGE_HELPER" best --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) \
+                "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || target=""
+        fi
+        if [ -z "$target" ]; then
+            last=$(head -n 1 "$GROUP_DIR/$LAST" 2>/dev/null || true)
+            if [ -n "$last" ] && [[ $last != */* ]] && [ -f "$STORE/$last" ] && [ "$(group_of "$STORE/$last")" = "$1" ]
+            then
+                target=$STORE/$last
+            fi
+        fi
+        if [ -z "$target" ]; then
+            ordered_accounts
+            target=${ORDERED[0]}
+        fi
+        switch_to "$target"
+        use_group "$1"
+    fi
+    active=$(active_file || true)
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson group "$(group_state "$1")" --argjson account "$(if [ -n "$active" ]; then
+        entry_of "$active"; else printf 'null'; fi)" '{group: $group, account: $account}')
+}
+
+# Moves the account NAME to GROUP, with its readings: only a gateway key goes to proxy, which keeps of it only the
+# entries proxy owns. Nothing in settings.json changes, even for the account the machine is on: group use does that.
+# NAME GROUP
+group_move() {
+    local file current
+    file=$(require_account "$1") || exit 1
+    require_group "$2"
+    current=$(group_of "$file")
+    read_account "$file"
+    if [ "$current" = "$2" ]; then
+        printf '%s is in the group %s already.\n' "$LABEL" "$2"
+    else
+        [ "$2" = own ] || [ "$(kind_of_account "$file")" = gateway-key ] \
+            || fail invalid "$LABEL is not a gateway key: only the group own keeps it."
+        jq --arg group "$2" --argjson owned "$(owned_env "$2")" "(if \$group == \"own\" then del(.group)
+            else .group = \$group end) | if .env then .env |= $OWNED_SET else . end" "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        forget_in_group "$current" "${file##*/}"
+        use_group "$2"
+        make_group_dir
+        CHANGED=yes
+        printf 'Moved %s to the group %s.\n' "$LABEL" "$2"
+        if [ "$file" = "$(active_file || true)" ] && [ "$2" != "$ACTIVE_GROUP" ]; then
+            warn "The machine is on $LABEL, of the group $2 now: claude-switch group use $2 makes that group the one" \
+                "it is on."
+        fi
+    fi
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# The sign-ins login start leads. Each is a file in FLOWS: where it stands, which login state reads, with the code
+# login input gives beside it until the sign-in typed it.
+
+flow_file() {
+    printf '%s/%s.json\n' "$FLOWS" "$1"
+}
+
+# True when STATE is one a sign-in ends in.
+final_state() {
+    case $1 in
+        done|failed|cancelled|expired) return 0 ;;
+    esac
+    return 1
+}
+
+# Writes FILTER, a jq program, into the sign-in FLOW, unless it ended already. FLOW FILTER [ARGS...]
+flow_set() {
+    local file filter=$2
+    file=$(flow_file "$1")
+    shift 2
+    [ -f "$file" ] || return 0
+    jq "$@" "if .state | IN(\"done\", \"failed\", \"cancelled\", \"expired\") then . else $filter end" "$file" \
+        > "$file.$$" && mv "$file.$$" "$file"
+}
+
+# The sign-in FLOW as answers give it.
+flow_answer() {
+    jq -c '{flow: {id, method, state, url, code, expires_at, words, account}}' "$(flow_file "$1")"
+}
+
+# True while the worker of the sign-in FLOW runs.
+flow_running() {
+    local pid
+    pid=$(jq -r '.pid // ""' "$(flow_file "$1")" 2>/dev/null) || return 1
+    [[ $pid =~ ^[0-9]+$ ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "login worker $1"
+}
+
+# Ends the sign-ins whose worker is gone or that outlived their time, and forgets those that ended an hour ago.
+tidy_flows() {
+    local file flow state started now
+    now=$(date +%s)
+    for file in "$FLOWS"/*.json; do
+        [ -f "$file" ] || continue
+        flow=${file##*/}
+        flow=${flow%.json}
+        IFS=$'\x1f' read -r state started < <(jq -r '[.state // "", (.started_at // 0 | tostring)] | join("\u001f")' \
+            "$file" 2>/dev/null) || continue
+        if final_state "$state"; then
+            if [ -n "$(find "$file" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+                rm -f "$file" "$FLOWS/$flow.code"
+            fi
+        elif ! flow_running "$flow" && [ $((now - ${started%.*})) -gt 30 ]; then
+            flow_set "$flow" '.state = "failed" | .words = "The sign-in stopped."'
+            rm -f "$FLOWS/$flow.code"
+        fi
+    done
+}
+
+# The sign-in under way, when there is one.
+running_flow() {
+    local file flow
+    for file in "$FLOWS"/*.json; do
+        [ -f "$file" ] || continue
+        flow=${file##*/}
+        flow=${flow%.json}
+        final_state "$(jq -r '.state // ""' "$file" 2>/dev/null)" && continue
+        printf '%s\n' "$flow"
+        return 0
+    done
+    return 1
+}
+
+# Starts a sign-in of a new claude.ai account, or of the account ID again, and answers at once: a worker of its own
+# leads Claude Code's own sign-in, in a folder of its own beside the store, so the login in use is never touched.
+# --method claude-ai [--name NAME] [--group own] [--switch] | --renew ID
+cmd_login_start() {
+    local method="" name="" group=own switch="" renew="" wanted="" email="" flow problem now running tries=0
+    local usage_text="Usage: claude-switch login start --method claude-ai [--name NAME] [--group own] [--switch] or --renew NAME"
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --switch)
+                switch=yes
+                shift
+                continue
+                ;;
+            --method|--name|--group|--renew) [ $# -ge 2 ] || fail usage "$usage_text" ;;
+            *) fail usage "$usage_text" ;;
+        esac
+        case $1 in
+            --method) method=$2 ;;
+            --name) name=$(trim "$2") ;;
+            --group) group=$2 ;;
+            --renew) renew=$2 ;;
+        esac
+        shift 2
+    done
+    [ -z "$renew" ] || [ -n "$method" ] || method=claude-ai
+    [ -n "$method" ] || fail usage "$usage_text"
+    [ "$method" = claude-ai ] || fail not-found "There is no sign-in for $method: claude-ai is the one."
+    require_group "$group"
+    [ "$group" = own ] || fail invalid "A claude.ai account goes in the group own only."
+    if [ -n "$renew" ]; then
+        wanted=$(require_account "$renew") || exit 1
+        ! is_key "$wanted" || fail invalid "$renew is a $(key_noun "$wanted"): claude-switch renew gives it a new one."
+        email=$(jq -r '.oauthAccount.emailAddress // ""' "$wanted")
+        renew=$(jq -r '.id // ""' "$wanted")
+    fi
+    if [ -n "$name" ]; then
+        problem=$(name_problem "$name")
+        [ -z "$problem" ] || refuse_name "$problem"
+    fi
+    [ -x "$SIGNIN_HELPER" ] || die "signin.py is not in ~/.local/share/claude-switch, run install.sh first."
+    mkdir -p "$FLOWS"
+    chmod 700 "$FLOWS"
+    tidy_flows
+    if running=$(running_flow); then
+        fail in-progress "A sign-in is under way already: claude-switch login cancel $running ends it."
+    fi
+    flow=$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+    now=$(date +%s)
+    jq -n --arg id "$flow" --argjson now "$now" --argjson deadline $((now + SIGNIN_TIMEOUT)) --arg name "$name" \
+        --arg switch "$switch" --arg renew "$renew" --arg email "$email" '{id: $id, method: "claude-ai",
+            state: "starting", url: null, code: null, expires_at: $deadline, words: "Starting the sign-in.",
+            account: null, started_at: $now, name: $name, switch: ($switch != ""), renew: $renew, email: $email,
+            pid: null}' > "$(flow_file "$flow")"
+    CHANGED=yes
+    setsid -f bash "$SELF" login worker "$flow" </dev/null >/dev/null 2>&1 7>&- 9>&- \
+        || fail internal "The sign-in could not start."
+    # Answered once Claude Code shows its link, or once the sign-in ended first.
+    while [ "$(jq -r .state "$(flow_file "$flow")")" = starting ] && [ "$tries" -lt 150 ]; do
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    if [ "$(jq -r .state "$(flow_file "$flow")")" = enter-code ]; then
+        printf 'Open %s, sign in, and give the code it shows to: claude-switch login input %s\n' \
+            "$(jq -r .url "$(flow_file "$flow")")" "$flow"
+    fi
+    ANSWER=$(flow_answer "$flow")
+}
+
+# Where the sign-in FLOW stands. FLOW
+cmd_login_state() {
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch login state FLOW"
+    [[ $1 =~ ^[0-9a-f]{16}$ ]] && [ -f "$(flow_file "$1")" ] || fail not-found "There is no sign-in $1."
+    tidy_flows
+    printf 'The sign-in %s is %s.\n' "$1" "$(jq -r .state "$(flow_file "$1")")"
+    ANSWER=$(flow_answer "$1")
+}
+
+# Gives the sign-in FLOW the code its page showed, which the standard input gives, one line. FLOW
+cmd_login_input() {
+    local file state code tries=0
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch login input FLOW, the code on the standard input"
+    [[ $1 =~ ^[0-9a-f]{16}$ ]] && [ -f "$(flow_file "$1")" ] || fail not-found "There is no sign-in $1."
+    file=$(flow_file "$1")
+    state=$(jq -r .state "$file")
+    [ "$state" = enter-code ] || fail invalid "The sign-in $1 waits for no code: it is $state."
+    if [ -t 0 ]; then
+        [ -z "$JSON" ] || fail usage "login input reads the code on its standard input, not a terminal."
+        read -r -p "Code: " code || true
+    else
+        IFS= read -r code || true
+    fi
+    code=$(trim "$code")
+    [ -n "$code" ] || fail invalid "No code given, nothing changed."
+    (umask 077 && printf '%s\n' "$code" > "$FLOWS/$1.code.tmp") && mv "$FLOWS/$1.code.tmp" "$FLOWS/$1.code"
+    CHANGED=yes
+    # Claude Code tries the code at once: the answer says how it went when it says so within half a minute.
+    while [ "$tries" -lt 300 ]; do
+        state=$(jq -r .state "$file")
+        [ "$state" = enter-code ] || [ "$state" = working ] || break
+        sleep 0.1
+        tries=$((tries + 1))
+    done
+    printf 'The sign-in %s is %s.\n' "$1" "$(jq -r .state "$file")"
+    ANSWER=$(flow_answer "$1")
+}
+
+# Ends the sign-in FLOW. FLOW
+cmd_login_cancel() {
+    local file pid
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch login cancel FLOW"
+    [[ $1 =~ ^[0-9a-f]{16}$ ]] && [ -f "$(flow_file "$1")" ] || fail not-found "There is no sign-in $1."
+    file=$(flow_file "$1")
+    if ! final_state "$(jq -r .state "$file")"; then
+        pid=$(jq -r '.pid // ""' "$file")
+        flow_set "$1" '.state = "cancelled" | .words = "The sign-in was cancelled."'
+        if flow_running "$1"; then
+            kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        fi
+        rm -f "$FLOWS/$1.code"
+        CHANGED=yes
+    fi
+    printf 'The sign-in %s is %s.\n' "$1" "$(jq -r .state "$file")"
+    ANSWER=$(flow_answer "$1")
+}
+
+# The worker of the sign-in FLOW, which login start runs in a session of its own: signin.py leads Claude Code's own
+# sign-in, and the account it signs in is kept as login keeps it, then switched to or ranked when asked. FLOW
+cmd_login_worker() {
+    local flow=$1 file email renew name switch wanted="" account known="" status=0 words
+    file=$(flow_file "$flow")
+    [ -f "$file" ] || exit 1
+    flow_set "$flow" '.pid = $pid' --argjson pid "$$"
+    IFS=$'\x1f' read -r email renew name switch < <(jq -r '[.email // "", .renew // "", .name // "",
+        (.switch | tostring)] | join("\u001f")' "$file")
+    mkdir -p "$STORE"
+    SIGNIN=$(mktemp -d "$STORE/.signin.XXXXXX")
+    if [ -n "$renew" ] && wanted=$(find_account "$renew"); then
+        # The sign-in page uses the claude.ai session of the browser, so that session goes first, and comes back.
+        WEB_AWAY=yes
+        web_switch "$wanted"
+    fi
+    claude_env
+    env "${CLEAN_ENV[@]}" -u DISPLAY -u WAYLAND_DISPLAY BROWSER=true CLAUDE_CONFIG_DIR="$SIGNIN" DISABLE_AUTOUPDATER=1 \
+        python3 -I "$SIGNIN_HELPER" "$file" "$FLOWS/$flow.code" "$(jq -r .expires_at "$file")" -- \
+        claude auth login ${email:+--email "$email"} || status=$?
+    rm -f "$FLOWS/$flow.code"
+    # signin.py said why it ended otherwise.
+    [ "$status" -eq 0 ] || exit 0
+    if ! jq -e "$SIGNED_IN" "$SIGNIN/.credentials.json" >/dev/null 2>&1 \
+        || ! account=$(account_file "$SIGNIN/.claude.json"); then
+        flow_set "$flow" '.state = "failed" | .words = "The sign-in ended, but it left no Claude login."'
+        exit 0
+    fi
+    lock_store
+    [ ! -f "$account" ] || known=yes
+    store_account "$SIGNIN/.credentials.json" "$SIGNIN/.claude.json" "$account"
+    forget_refusal "$account"
+    if [ -z "$known" ] && [ -n "$name" ] && [ -z "$(name_problem "$name" "$account")" ]; then
+        set_name "$account" "$name"
+    fi
+    read_account "$account"
+    words="Kept $LABEL."
+    [ -z "$known" ] || words="$LABEL was already here, its login is renewed."
+    if [ -n "$WEB_AWAY" ]; then
+        web_back
+    elif [ -z "$known" ] && [ "$switch" != true ]; then
+        web_restore
+    fi
+    if [ -n "$known" ] && [ "$account" = "$(live_file || true)" ]; then
+        lock_live
+        apply_account "$account"
+        release_locks
+    fi
+    # As login: the switch asked for, else the ranking of automatic switching. Desktop restarts without a question.
+    AUTO=yes
+    if [ "$switch" = true ]; then
+        (switch_to "$account") >/dev/null 2>&1 || words="$words The switch to it failed: claude-switch use $(jq -r .id "$account")"
+    elif ( use_group own && auto_on && [ "$ACTIVE_GROUP" = own ] ); then
+        (route) >/dev/null 2>&1 || true
+    fi
+    flow_set "$flow" '.state = "done" | .account = $account | .words = $words' --arg account "$(jq -r .id "$account")" \
+        --arg words "$words"
+}
+
+# --json, anywhere among the arguments, asks for the answer of the protocol.
+arguments=()
+for argument in "$@"; do
+    if [ "$argument" = --json ]; then
+        JSON=yes
+    else
+        arguments+=("$argument")
+    fi
+done
+set -- ${arguments[@]+"${arguments[@]}"}
+if [ -n "$JSON" ]; then
+    JSON_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-switch.XXXXXX") || {
+        printf '{"protocol": 1, "ok": false, "error": {"code": "internal", "message": "No temporary folder."}}\n'
+        exit 1
+    }
+    : > "$JSON_DIR/notes"
+    exec 7>&1 1>>"$JSON_DIR/words"
+fi
+
 case ${1:-} in
     help|-h|--help)
         usage
         exit 0
         ;;
     -*)
+        [ -z "$JSON" ] || fail usage "claude-switch has no option $1."
         usage >&2
         exit 2
         ;;
@@ -2659,7 +3756,15 @@ esac
 
 command -v jq >/dev/null || die "jq is required."
 command -v flock >/dev/null || die "flock is required."
-command -v claude >/dev/null || die "claude is not in the PATH."
+# Its settings alone: the accounts are read under the lock, below.
+ACTIVE_GROUP=$(read_active_group)
+group_settings "$ACTIVE_GROUP"
+if [ "${1:-}" = protocol ]; then
+    [ $# -eq 1 ] || fail usage "Usage: claude-switch protocol"
+    cmd_protocol
+    exit 0
+fi
+command -v claude >/dev/null || fail not-installed "claude is not in the PATH."
 
 case ${1:-} in
     watch)
@@ -2679,6 +3784,22 @@ case ${1:-} in
         trim_log
         exec 3>&2 >>"$AUTO_LOG" 2>&1
         ;;
+    login)
+        # A sign-in under way is read, given its code or ended without the store: a switch can hold it for a minute.
+        case ${2:-} in
+            state|input|cancel)
+                step=$2
+                shift 2
+                "cmd_login_$step" "$@"
+                exit 0
+                ;;
+            worker)
+                [ $# -eq 3 ] || fail usage "Usage: claude-switch login worker FLOW"
+                cmd_login_worker "$3"
+                exit 0
+                ;;
+        esac
+        ;;
 esac
 
 lock_store
@@ -2690,23 +3811,42 @@ recover_refreshes
 repair_live
 save_live
 save_live_key
+ensure_store
 # key import keeps the key settings.json holds under the name it's given.
 [ "${1:-} ${2:-}" = "key import" ] || keep_unkept_key
+# An account kept just now counts.
+use_group "$ACTIVE_GROUP"
 
 case ${1:-} in
     "")
-        if [ -t 0 ] && [ -t 1 ]; then
+        if [ -t 0 ] && [ -t 1 ] && [ -z "$JSON" ]; then
             unlock_store
             cmd_prompt
+        elif [ -n "$JSON" ]; then
+            fail usage "Usage: claude-switch COMMAND --json, see claude-switch help"
         else
             cmd_list
         fi
         ;;
-    list) cmd_list ;;
+    list)
+        shift
+        if [ -n "$JSON" ]; then
+            cmd_list_json "$@"
+        else
+            [ $# -eq 0 ] || fail usage "Usage: claude-switch list"
+            cmd_list
+        fi
+        ;;
     login)
         shift
-        unlock_store
-        cmd_login "$@"
+        if [ "${1:-}" = start ]; then
+            shift
+            cmd_login_start "$@"
+        else
+            [ -z "$JSON" ] || fail usage "With --json a sign-in goes through login start, state, input and cancel."
+            unlock_store
+            cmd_login "$@"
+        fi
         ;;
     refresh)
         shift
@@ -2718,14 +3858,17 @@ case ${1:-} in
         cmd_key "$@"
         ;;
     rename)
-        [ $# -eq 3 ] || die "Usage: claude-switch rename NAME NEW_NAME"
+        [ $# -eq 3 ] || fail usage "Usage: claude-switch rename NAME NEW_NAME"
         file=$(require_account "$2") || exit 1
         rename_account "$file" "$3"
+        [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
         ;;
     delete)
-        [ $# -eq 2 ] || die "Usage: claude-switch delete NAME"
+        [ $# -eq 2 ] || fail usage "Usage: claude-switch delete NAME"
         file=$(require_account "$2") || exit 1
+        id=$(jq -r '.id // ""' "$file")
         delete_account "$file"
+        [ -z "$JSON" ] || ANSWER=$(jq -cn --arg id "$id" '{account: $id}')
         ;;
     order)
         shift
@@ -2734,6 +3877,7 @@ case ${1:-} in
     auto)
         shift
         cmd_auto "$@"
+        [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson group "$(group_state "$GROUP")" '{group: $group}')
         ;;
     watch)
         shift
@@ -2743,11 +3887,29 @@ case ${1:-} in
         shift
         cmd_hook "$@"
         ;;
+    use)
+        shift
+        cmd_use "$@"
+        ;;
+    add)
+        shift
+        cmd_add "$@"
+        ;;
+    renew)
+        shift
+        cmd_renew "$@"
+        ;;
+    group)
+        shift
+        cmd_group "$@"
+        ;;
     *)
-        [ $# -eq 1 ] || die "Usage: claude-switch NAME"
+        [ $# -eq 1 ] || fail usage "Usage: claude-switch NAME"
         file=$(require_account "$1") || exit 1
         switch_to "$file"
+        use_group "$(group_of "$file")"
         hold_account "$file"
         remind_signins
+        [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
         ;;
 esac

@@ -63,6 +63,9 @@ sign-in, and everything else stays shared.
   order, and turn automatic switching on or off. Also `list`, `rename`, `delete`, and Tab completion in bash.
 - No token is ever printed or put on a command line. The logins stay in `~/.claude-accounts`, readable
   only by you.
+- Another program can drive it: each command answers one JSON object with `--json`, a sign-in can be led from
+  a web page, and a group of keys the program keeps stays apart from your accounts. See
+  [docs/protocol.md](docs/protocol.md).
 
 ## Requirements
 
@@ -98,7 +101,7 @@ else:
 | File | Installed to |
 |---|---|
 | `bin/claude-switch` | `~/.local/bin/claude-switch` |
-| `share/chrome-host.py`, `share/desktop.py`, `share/usage.py`, `share/chrome-extension/`, and the commit it was installed from, in `version` | `~/.local/share/claude-switch/` |
+| `share/chrome-host.py`, `share/desktop.py`, `share/usage.py`, `share/signin.py`, `share/chrome-extension/`, and the commit it was installed from, in `version` | `~/.local/share/claude-switch/` |
 | `share/completion.bash` | `~/.local/share/bash-completion/completions/claude-switch` |
 | `systemd/claude-switch-refresh.service` and `.timer`, `systemd/claude-switch-watch.service` and `.timer` | `~/.config/systemd/user/` |
 | The manifest of the Chrome native messaging host | `NativeMessagingHosts/` in `~/.config/google-chrome` and `~/.config/google-chrome-beta`, when they exist |
@@ -202,6 +205,9 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch auto [on\|off]` | Turns automatic switching on or off, or says how it stands. |
 | `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. It takes the place of an order of your own. |
 | `claude-switch auto 5-hour [on\|off]` | Counts the 5-hour limit of Max, Pro and the other plans too, or only the week, or says which. |
+| `claude-switch use NAME` | Switches to the account `NAME`, as `claude-switch NAME` does, by its id too. |
+| `claude-switch group [use GROUP \| move NAME GROUP]` | Says the groups, puts the machine on an account of `GROUP`, or moves an account to `GROUP`: `own` holds your accounts, `proxy` gateway keys another program keeps. See [docs/protocol.md](docs/protocol.md#groups). |
+| `claude-switch protocol` | Says the versions of the protocol other programs drive claude-switch with. |
 | `claude-switch help` | Prints the help, as `-h` and `--help` do. |
 
 Tab completes the commands and the account names and emails in bash, once bash-completion is installed.
@@ -449,6 +455,7 @@ Claude Code stays signed in to the active account.
 - [claude.ai in Chrome](docs/chrome.md)
 - [Claude Desktop](docs/desktop.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [The protocol other programs drive it with](docs/protocol.md)
 - [Tests](docs/testing.md)
 - [The Windows port](windows/README.md)
 

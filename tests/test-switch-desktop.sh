@@ -97,6 +97,20 @@ rm -f "$T/desktop.log"
 
 FAKE_DESKTOP_SWITCH=4 "$SCRIPT" second > "$T/out" 2>&1; rc=$?
 check "unnamed Desktop: the switch still succeeds" '[ "$rc" -eq 0 ] && [ "$(live)" = b@example.com ]'
+"$SCRIPT" a@example.com > "$T/out" 2>&1
+rm -f "$T/desktop.log"
+
+# Another program switches with --json: nobody answers a question, so an open Desktop restarts as on a switch
+# claude-switch makes by itself, and none of it keeps the standard output the answer goes to.
+FAKE_DESKTOP_SWITCH=3,0 "$SCRIPT" second --json > "$T/out" 2> "$T/err"; rc=$?
+check "--json, open Desktop: restarted without a question" \
+    '[ "$rc" -eq 0 ] && [ "$(calls)" = "switch acct-b|quit|switch acct-b|start|" ] && ! grep -q "\[Y/n\]" "$T/err"'
+check "--json: one JSON object on the standard output, the words on the standard error" \
+    'jq -e ".ok and .changed" "$T/out" && [ "$(wc -l < "$T/out")" -eq 1 ] && grep -q "Switched to second" "$T/err"'
+rm -f "$T/desktop.log"
+FAKE_DESKTOP_SWITCH=6 "$SCRIPT" a@example.com --json > "$T/out" 2> "$T/err"
+check "--json, run by Desktop: left alone, and a note says so" \
+    '[ "$(calls)" = "switch acct-a|" ] && jq -e ".notes | any(test(\"Desktop stays\"))" "$T/out"'
 
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

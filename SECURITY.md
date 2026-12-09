@@ -72,6 +72,12 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   systemd runs it with no capability but `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE` and `CAP_DAC_OVERRIDE`, no
   network, no home folders, a read-only system and pseudo-terminals as its only devices. Every press, every
   answer and every refusal goes to the journal.
+- Another program drives claude-switch through [the protocol](docs/protocol.md), with the rights of the user who
+  runs it, as that user would. A key comes on the standard input there too, and shows in an answer as its prefix,
+  `…` and its last 4 characters. A sign-in it leads with `login start` runs `claude auth login` in a folder of its
+  own beside the store, with no display and a browser that opens nothing. The code `login input` gives goes in a
+  file of mode 600 in `~/.claude-accounts/.flows` until the sign-in takes it, and in no other file. The answer of a
+  sign-in holds the link to open, never the code.
 - The Chrome extension sees claude.ai only, and talks to the host through the native messaging of Chrome.
   claude-switch reaches the host through a Unix socket in `~/.claude-accounts`.
 - The Claude Desktop sign-in is saved as Desktop encrypted it, and never decrypted.

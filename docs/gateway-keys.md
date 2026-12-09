@@ -28,6 +28,9 @@ The other entries of `env` and the rest of `settings.json` are yours, not the ke
 them alone. Each key is one file, `~/.claude-accounts/key_<name>.json`, mode 600. The model names are every one
 Claude Code reads, as its [environment variables](https://code.claude.com/docs/en/env-vars) list them.
 
+A key another program keeps can be in the group `proxy` instead, where it owns its token, its URL and its headers
+only, and the model names stay the program's. See [docs/protocol.md](protocol.md#groups).
+
 ## Saving a key
 
 `key import` saves the key `settings.json` holds now:
@@ -204,8 +207,8 @@ never loses them. Two keys with exactly the same entries could not be told apart
 
 ## A token no account keeps
 
-A switch replaces the token in `settings.json`, so a token no account keeps would be lost. Another tool may
-write one there, as dev-ai's managed mode does with its LLM proxy key, and so may you, by hand or by
+A switch replaces the token in `settings.json`, so a token no account keeps would be lost. Another program may
+write one there, the key of a gateway it keeps for instance, and so may you, by hand or by
 deleting the file of the active key. Every command of claude-switch, the hook and the timers too, keeps such
 a token first, as `key import` would, under the host of its gateway, and says so once:
 

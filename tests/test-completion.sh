@@ -45,7 +45,7 @@ account '$(touch PWNED)' x@example.com
 jq -n '{kind: "key", name: "gw", env: {ANTHROPIC_AUTH_TOKEN: "secret"}}' > "$STORE/key_gw.json"
 LAPTOP='my\ laptop' RUN='\$\(touch\ PWNED\)'
 ACCOUNTS=(lucas@example.com work lucas@example.org "$LAPTOP" other@example.net "$RUN" x@example.com gw)
-COMMANDS=(list login key rename delete order refresh auto help)
+COMMANDS=(list login key rename delete order refresh auto use group help)
 BEFORE=$(cd "$STORE" && ls -A && md5sum ./*.json)
 
 offers "claude-switch " > "$T/got"
@@ -95,6 +95,16 @@ offers "claude-switch key import " > "$T/got"
 check "key import: nothing for the new name" '[ ! -s "$T/got" ]'
 offers "claude-switch list " > "$T/got"
 check "list: nothing" '[ ! -s "$T/got" ]'
+offers "claude-switch use " > "$T/got"
+check "use: every account" 'expect "${ACCOUNTS[@]}" | diff - "$T/got"'
+offers "claude-switch group " > "$T/got"
+check "group: use and move" 'expect move use | diff - "$T/got"'
+offers "claude-switch group use " > "$T/got"
+check "group use: the groups" 'expect own proxy | diff - "$T/got"'
+offers "claude-switch group move " > "$T/got"
+check "group move: every account" 'expect "${ACCOUNTS[@]}" | diff - "$T/got"'
+offers "claude-switch group move work " > "$T/got"
+check "group move NAME: the groups" 'expect own proxy | diff - "$T/got"'
 offers "claude-switch rename work " > "$T/got"
 check "rename: nothing for the new name" '[ ! -s "$T/got" ]'
 offers "claude-switch work " > "$T/got"
