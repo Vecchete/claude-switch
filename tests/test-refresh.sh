@@ -143,7 +143,12 @@ check "offline: no folder left" '[ "$(stubs_left)" = 0 ]'
 # 8. A switch during a refresh waits, then puts the rotated login live, never the one being rotated.
 setup lock 3600000
 FAKE_DELAY=3 "$SCRIPT" refresh > "$S/out" 2>&1 &
-sleep 1
+# The refresh holds the store while claude rotates the login, 3 seconds here. On a busy machine it gets there after
+# more than a second.
+for _ in $(seq 200); do
+    [ ! -s "$FAKE_STATE/calls" ] || break
+    sleep 0.05
+done
 "$SCRIPT" bee > "$S/out2" 2>&1
 wait
 check "lock: the switch waited" 'grep -q "Waiting" "$S/out2"'
