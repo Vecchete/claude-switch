@@ -1262,6 +1262,13 @@ MUTANTS = [
     ("any-program-of-the-folder-stopped", "install", "install",
      '        if [ "${words[*]:0:3}" = "python3 -I $SHARE/chrome-host.py" ]; then\n',
      '        if [[ "${words[*]:0:3}" == "python3 -I $SHARE/"* ]]; then\n'),
+    # A run that waited for the store while another moved the machine to proxy went on in the group it had read: the
+    # watch rotated there, or where rotation is off.
+    ("group-read-before-the-store", "switch", "auto",
+     '        fi\n    fi\n    ACTIVE_GROUP=$(read_active_group)\n}\n', '        fi\n    fi\n}\n'),
+    ("watch-rotates-where-auto-is-off", "switch", "auto",
+     '    [ $# -eq 0 ] || die "Usage: claude-switch watch"\n    auto_on || return 0\n',
+     '    [ $# -eq 0 ] || die "Usage: claude-switch watch"\n'),
 ]
 
 

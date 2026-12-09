@@ -782,5 +782,71 @@ check "token: refused until its week resets, as its headers say" \
     '[ "$(jq -r .phrase "$STORE/.usage/key_tok.refused.json")" = "reached its weekly limit" ]'
 close_session
 
+# A watch that waits for the store while another run takes the machine to proxy, where rotation is off, goes on in
+# proxy: it switches nothing, in either group.
+export HOME=$T/watch-proxy
+SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude/sessions" "$STORE" "$SHARE"
+chmod 700 "$STORE"
+cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
+chmod +x "$SHARE/usage.py" "$SHARE/desktop.py"
+printf '{}\n' > "$SETTINGS"
+jq -n '{claudeAiOauth: {accessToken: "W-token", refreshToken: "W-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$HOME/.claude/.credentials.json"
+jq -n '{oauthAccount: {emailAddress: "w@example.com", accountUuid: "acct-w", organizationUuid: "org-w-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}, hasCompletedOnboarding: true}' \
+    > "$HOME/.claude.json"
+jq -n '{name: "vee", login: {claudeAiOauth: {accessToken: "V-token", refreshToken: "V-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}},
+        oauthAccount: {emailAddress: "v@example.com", accountUuid: "acct-v", organizationUuid: "org-v-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}}' > "$STORE/v@example.com_org-v-00.json"
+for key in p1 p2; do
+    jq -n --arg name "$key" --arg token "${key^^}-secret" --arg base "http://127.0.0.1:$PORT/proxy-w" '{kind: "key",
+        name: $name, id: ("00000000000" + ($name | ltrimstr("p"))), group: "proxy",
+        env: {ANTHROPIC_AUTH_TOKEN: $token, ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_$key.json"
+done
+chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$STORE"/*.json
+# Rotation on in own, where w is spent and vee has room; off in proxy, where p1 is spent and p2 has room.
+: > "$STORE/.auto"
+answer /api/oauth/usage W-token 200 "$(week 100 $(($(now) + 2 * DAY)))"
+answer /api/oauth/usage V-token 200 "$(week 10 $(($(now) + 2 * DAY)))"
+answer /key/info P1-secret 200 "$(budget 25 $(($(now) + 10 * DAY)))"
+answer /key/info P2-secret 200 "$(budget 1 $(($(now) + 10 * DAY)))"
+open_session
+# True once the run PID waits for the store: its flock runs. PID
+waits_for_store() {
+    local stat
+    for stat in /proc/[0-9]*/stat; do
+        [ "$(sed 's/.*) //' "$stat" 2>/dev/null | cut -d' ' -f2)" = "$1" ] || continue
+        [ "$(tr '\0' ' ' 2>/dev/null < "${stat%/stat}/cmdline" | cut -d' ' -f1)" != flock ] || return 0
+    done
+    return 1
+}
+# flock waits for sleep with the lock, which goes with flock: sleep has no copy of it.
+flock -o "$STORE/.lock" sleep 30 &
+HOLDER=$!
+for _ in $(seq 200); do
+    flock -n "$STORE/.lock" true || break
+    sleep 0.05
+done
+"$SCRIPT" watch > "$T/out" 2>&1 &
+WATCH=$!
+for _ in $(seq 200); do
+    waits_for_store "$WATCH" && break
+    sleep 0.05
+done
+# What group use proxy wrote meanwhile: the machine on p1, in proxy.
+printf 'proxy\n' > "$STORE/.group"
+jq -n --arg base "http://127.0.0.1:$PORT/proxy-w" '{env: {ANTHROPIC_AUTH_TOKEN: "P1-secret", ANTHROPIC_BASE_URL: $base}}' \
+    > "$SETTINGS"
+kill "$HOLDER"
+wait "$WATCH"
+check "a watch that waited while the machine went to proxy, where rotation is off: it stays on p1" \
+    '[ "$(env_token)" = P1-secret ] && [ "$(live_access)" = W-token ] && ! grep -q "^Switched" "$T/out"'
+check "...and own keeps no copy of p1" \
+    '[ "$(jq -s "[.[] | select(.env.ANTHROPIC_AUTH_TOKEN == \"P1-secret\")] | length" "$STORE"/*.json)" = 1 ]'
+close_session
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]
