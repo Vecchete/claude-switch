@@ -66,6 +66,9 @@ OWN_HOOK='any(.hooks[]?; (.command | strings | endswith(" hook") and contains("c
 
 # A login with a token in it. claude empties both tokens when the server refuses a refresh.
 SIGNED_IN='.claudeAiOauth.accessToken | type == "string" and length > 0'
+# A login claude renews, with its refresh token: the login of a claude.ai account. One signed in without it is a
+# long-lived token, which claude setup-token makes, see keep_live_token.
+RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
 
 # What belongs to the account in .credentials.json: what claude's own logout deletes with the login
 # (2.1.314). mcpOAuth and the rest never move.
@@ -394,10 +397,63 @@ account_file() {
     printf '%s/%s.json\n' "$STORE" "$id"
 }
 
-# The file of the live account. Fails when nobody is signed in.
+# The file of the live account. Fails when nobody is signed in, and when a long-lived token is: it's no claude.ai
+# account's login, and would sign out the account whose file took it.
 live_file() {
     jq -e "$SIGNED_IN" "$CREDENTIALS" >/dev/null 2>&1 || return 1
+    jq -e "$RENEWABLE" "$CREDENTIALS" >/dev/null 2>&1 || return 1
     account_file "$CONFIG"
+}
+
+# BASE, or BASE with a number when an account has that name or its file already: the name of a key claude-switch keeps
+# by itself. BASE
+free_key_name() {
+    local name=$1 number=1
+    while [ -n "$(name_problem "$name")" ] || [ -e "$STORE/key_${name//[^[:alnum:]@._-]/_}.json" ]; do
+        number=$((number + 1))
+        name="$1 $number"
+    done
+    printf '%s\n' "$name"
+}
+
+# True when Claude Code is signed in with a long-lived token in .credentials.json: a login without a refresh token.
+token_login() {
+    jq -e "($SIGNED_IN) and (($RENEWABLE) | not)" "$CREDENTIALS" >/dev/null 2>&1
+}
+
+# The long-lived token account whose token Claude Code is signed in with in .credentials.json. Fails when it isn't
+# signed in with a token, or no account keeps it.
+live_token() {
+    local file
+    token_login || return 1
+    for file in "$STORE"/*.json; do
+        is_token "$file" || continue
+        if jq -e --slurpfile live "$CREDENTIALS" '.env.CLAUDE_CODE_OAUTH_TOKEN == $live[0].claudeAiOauth.accessToken' \
+            "$file" >/dev/null 2>&1; then
+            printf '%s\n' "$file"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# A long-lived token Claude Code is signed in with in .credentials.json would be lost by the next switch to a claude.ai
+# account, which writes its own login there. So it's kept first, as key add --token keeps one, named after its kind,
+# with a number when that name is taken. A switch to it later puts it in settings.json, where claude takes it before
+# the login.
+keep_live_token() {
+    local name file
+    token_login || return 0
+    ! live_token >/dev/null || return 0
+    name=$(free_key_name "long-lived token")
+    file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
+    mkdir -p "$STORE"
+    jq --arg name "$name" --arg id "$(new_id)" \
+        '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: .claudeAiOauth.accessToken}}' \
+        "$CREDENTIALS" > "$file.tmp"
+    mv "$file.tmp" "$file"
+    warn "~/.claude/.credentials.json held a long-lived token no account kept: it is kept as $name. Rename it with:" \
+        "claude-switch rename $(printf %q "$name") NEW_NAME"
 }
 
 # The name stays when the file exists. CREDENTIALS CONFIG FILE
@@ -765,7 +821,7 @@ save_live_key() {
 # group owns, also when the other group keeps the same key: each group keeps it as an account of its own. KEPT is the
 # file it kept. With quiet it says nothing. [quiet]
 keep_unkept_key() {
-    local file base name group number=1
+    local file base name group
     KEPT=""
     key_in_settings || return 0
     group=$(key_group)
@@ -782,13 +838,8 @@ keep_unkept_key() {
             and (\$host | explode | all(. > 32 and (. < 127 or . > 159))) then \$host
         elif .ANTHROPIC_AUTH_TOKEN then \"gateway key\" elif .ANTHROPIC_API_KEY then \"API key\"
         else \"long-lived token\" end" "$SETTINGS")
-    name=$base
+    name=$(free_key_name "$base")
     file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
-    while [ -n "$(name_problem "$name")" ] || [ -e "$file" ]; do
-        number=$((number + 1))
-        name="$base $number"
-        file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
-    done
     jq -s --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
         --argjson owned "$(owned_env "$group")" "{kind: \"key\", name: \$name, id: \$id}
         + (if \$group == \"own\" then {} else {group: \$group} end)
@@ -807,7 +858,7 @@ active_file() {
     file=$(live_key) || status=$?
     case $status in
         0) printf '%s\n' "$file" ;;
-        1) live_file ;;
+        1) live_file || live_token ;;
         *) return 1 ;;
     esac
 }
@@ -818,6 +869,7 @@ active_file() {
 require_kept_key() {
     local status=0
     keep_unkept_key
+    keep_live_token
     live_key >/dev/null || status=$?
     [ "$status" -ne 2 ] || die "~/.claude/settings.json holds a gateway key several accounts keep, which a switch" \
         "can't tell apart, nothing changed. Delete the one you don't use: claude-switch delete NAME"
@@ -1525,6 +1577,12 @@ switch_to() {
     ends=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$file")
     if [ "$ends" -gt 0 ] && [ "$ends" -lt "$(date +%s%3N)" ]; then
         fail signed-out "The login of $LABEL ended on $ENDS, nothing changed. Sign in again: $(login_hint)"
+    fi
+    # The login of .credentials.json goes, and one no account keeps would be lost: one without its account in
+    # ~/.claude.json, which claude-switch can't name.
+    if jq -e "$SIGNED_IN" "$CREDENTIALS" >/dev/null 2>&1 && ! live_file >/dev/null && ! live_token >/dev/null; then
+        fail unwritable "~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, nothing" \
+            "changed."
     fi
     lock_live
     save_live
@@ -2920,6 +2978,7 @@ menu_refresh() {
     save_live
     save_live_key
     keep_unkept_key
+    keep_live_token
     unlock_store
     # An account added, deleted or kept since, by a command of the prompt or another run, and the group the machine
     # went to.
@@ -3856,6 +3915,7 @@ save_live_key
 ensure_store
 # key import keeps the key settings.json holds under the name it's given.
 [ "${1:-} ${2:-}" = "key import" ] || keep_unkept_key
+keep_live_token
 # An account kept just now counts.
 use_group "$ACTIVE_GROUP"
 

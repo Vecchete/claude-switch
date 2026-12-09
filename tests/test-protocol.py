@@ -824,6 +824,50 @@ tokens = [account for account in (answer or {}).get("accounts", []) if account["
 check("a long-lived token written while proxy is in use: kept in own, the key in use", lambda: status == 0
       and len(tokens) == 1 and tokens[0]["group"] == "own" and tokens[0]["active"])
 
+# Claude Code signed in with a long-lived token in .credentials.json: no refresh token, no account of claude.ai in
+# .claude.json. claude-switch keeps it as a long-lived token, the account in use, and a switch never loses it.
+home = fresh("token-login")
+LIVE = "sk-ant-oat01-signed-in-0123456789"
+SECRETS.add(LIVE)
+CREDENTIALS = home / ".claude" / ".credentials.json"
+CREDENTIALS.write_text(json.dumps({"claudeAiOauth": {"accessToken": LIVE, "refreshToken": None, "expiresAt": FAR,
+                                                     "scopes": ["user:inference"], "subscriptionType": None}}))
+(home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
+status, answer = run(home, "list")
+tokens = [account for account in (answer or {}).get("accounts", []) if account["kind"] == "long-lived-token"]
+check("signed in with a long-lived token: kept as one, the account in use", lambda: status == 0 and len(tokens) == 1
+      and tokens[0]["active"] and answer["active"] == tokens[0]["id"])
+check("...and a note says so", lambda: any(".credentials.json held a long-lived token" in note for note in answer["notes"]))
+status, answer = run(home, "refresh")
+check("a refresh leaves it: nothing signed out", lambda: status == 0 and not any("signed out" in note
+                                                                                 for note in answer["notes"]))
+status, answer = run(home, "use", "b@example.com")
+status2, listed = run(home, "list")
+check("a switch to a claude.ai account: done, the token still kept, once", lambda: status == 0
+      and json.loads(CREDENTIALS.read_text())["claudeAiOauth"]["accessToken"] == "B-access"
+      and [account["id"] for account in listed["accounts"] if account["kind"] == "long-lived-token"] == [tokens[0]["id"]])
+status, answer = run(home, "use", tokens[0]["id"] if tokens else "none")
+check("back on the token: in settings.json, where Claude Code takes it first", lambda: status == 0
+      and env_of(home)["CLAUDE_CODE_OAUTH_TOKEN"] == LIVE and answer["account"]["active"])
+
+# The same token, with the account of claude.ai another login left in .claude.json: still a token, never that account's
+# login.
+home = fresh("token-over-an-account")
+(home / ".claude" / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+    "accessToken": LIVE, "refreshToken": None, "expiresAt": FAR, "scopes": ["user:inference"]}}))
+status, answer = run(home, "list")
+check("a token where .claude.json names an account: kept as a token, the account's file never takes it", lambda:
+      status == 0 and not list((home / ".claude-accounts").glob("a@example.com_*.json"))
+      and [account["kind"] for account in answer["accounts"] if account["active"]] == ["long-lived-token"])
+
+# A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
+home = fresh("login-without-account")
+(home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))
+status, answer = run(home, "use", "b@example.com")
+check("a switch over a login no account keeps: unwritable, the login stays", lambda: status == 1
+      and code_of(answer) == "unwritable" and valid(answer, "error")
+      and json.loads((home / ".claude" / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"] == "A-access")
+
 # Over everything above.
 check("every answer: one JSON object alone on the standard output", not NOT_ONE)
 for line in NOT_ONE[:5]:

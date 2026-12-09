@@ -125,6 +125,17 @@ in that session brings it back once the machine is on a claude.ai account again.
 [automatic switching](auto.md) doesn't go to a better long-lived token while a session has Remote Control on,
 until the account in use runs out. Its claude.ai connectors don't load either. MCP servers of your own do.
 
+Claude Code can also be signed in with a long-lived token in `~/.claude/.credentials.json`, as the login itself:
+one without a refresh token. That token is no claude.ai account's login, even where `~/.claude.json` still names
+an account, so claude-switch keeps it as a long-lived token, named `long-lived token`, and says so once. It's the
+account in use while Claude Code is signed in with it, and a switch to it later puts it in `settings.json`. A
+switch to a claude.ai account writes its own login over the token there, which is why it's kept first. A login
+there that no account keeps, and that claude-switch can't name, stops the switch instead:
+
+```text
+claude-switch: ~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, nothing changed.
+```
+
 ## Switching
 
 ```bash
