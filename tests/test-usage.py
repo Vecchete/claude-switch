@@ -1171,6 +1171,58 @@ def main():
         check("accounts: a key added last says so, another doesn't",
               [entry.get("last") for entry in json.loads(out or "[]")] == [True, False])
         os.remove(fallback)
+        # A long-lived token kept as the backup of a claude.ai account is that account's subscription: it ranks right
+        # after the account, takes its place when its sign-in ends, and a limit either one meets holds for both.
+        max1 = m.account("max1", "max1@example.com", "default_claude_max_5x", "MX-token", id="0000000000a1")
+        ultra2 = m.account("ultra2", "ultra2@example.com", "default_claude_max_20x", "UX-token", id="0000000000a2")
+        tok3 = m.key("tok3", {"CLAUDE_CODE_OAUTH_TOKEN": "T3-token"})
+        tok4 = m.key("tok4", {"CLAUDE_CODE_OAUTH_TOKEN": "T4-token"})
+        for token, of in ((tok3, "0000000000a1"), (tok4, "0000000000a2")):
+            pathlib.Path(token).write_text(json.dumps({**json.loads(pathlib.Path(token).read_text()), "backup_of": of}))
+        four = (max1, ultra2, tok3, tok4)
+        saved.write_text("".join(f"{pathlib.Path(file).name}\n" for file in four))
+
+        def refusal_of(file):
+            return m.store / ".usage" / f"{pathlib.Path(file).stem}.refused.json"
+
+        def best():
+            return m.run("best", "--saved", str(saved), *four)[1].strip()
+
+        rc, out, _ = m.run("order", "--saved", str(saved), *four)
+        check("order: a backup right after the account it backs up, wherever your order puts it",
+              out.split() == [max1, tok3, ultra2, tok4])
+        rc, out, _ = m.run("order", *four)
+        check("order by kind: a backup right after its account too", out.split() == [ultra2, tok4, max1, tok3])
+        check("best: the account itself before its backup", best() == max1)
+        m.run("refuse", max1, "billing_error", "")
+        check("best: a limit the account met holds for its backup, the next subscription goes", best() == ultra2)
+        rc, out, _ = m.run("best", "--saved", str(saved), "--hold", tok3, *four)
+        check("best: a hold on the backup ends with the room of its account", out.strip() == ultra2)
+        rc, out, _ = m.run("accounts", tok3, ultra2, max1)
+        entries = json.loads(out or "[]")
+        check("accounts: a backup names its account, and has no room while the account met a limit",
+              [(entry.get("backup_of"), entry.get("room")) for entry in entries[:2]] == [("0000000000a1", False),
+                                                                                            (None, True)])
+        os.remove(refusal_of(max1))
+        week_used = m.store / ".usage" / f"{pathlib.Path(max1).stem}.json"
+        week_used.write_text(json.dumps({"at": now_ms(), "weekly": {"used": 100, "resets": now_ms() + DAY}}))
+        check("best: the account's week read used up holds for its backup too", best() == ultra2)
+        os.remove(week_used)
+        m.run("refuse", tok3, "billing_error", "")
+        check("best: a limit the backup met holds for its account too", best() == ultra2)
+        os.remove(refusal_of(tok3))
+        m.run("refuse", max1, "authentication_failed", "")
+        check("best: a sign-in refused on the account, its backup takes its place", best() == tok3)
+        os.remove(refusal_of(max1))
+        pathlib.Path(max1).write_text(json.dumps({**json.loads(pathlib.Path(max1).read_text()), "dead": True}))
+        check("best: the account signed out, its backup before the next subscription", best() == tok3)
+        m.run("refuse", tok3, "billing_error", "")
+        check("best: the backup used up too, the next subscription", best() == ultra2)
+        os.remove(refusal_of(tok3))
+        pathlib.Path(max1).write_text(json.dumps({**json.loads(pathlib.Path(max1).read_text()), "dead": False}))
+        check("best: the account signed in again, back to it, the top of the order", best() == max1)
+        for file in four:
+            os.remove(file)
 
         # With --five-hour the 5 hours of a plan count too: a window used up is no room until it resets.
         window_ends = now_ms() + 2 * HOUR

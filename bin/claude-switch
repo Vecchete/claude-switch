@@ -141,7 +141,7 @@ LAST=.last
 # The values you had of the gateway entries, kept while the machine is on a key: see set_key_env.
 OWN_ENV=$STORE/.own-env
 # The names that are commands of this script, which no account may take: claude-switch NAME switches.
-VERBS="list login key rename delete order refresh help auto watch hook remote use add renew group protocol start
+VERBS="list login key rename delete order backup refresh help auto watch hook remote use add renew group protocol start
 state input cancel worker"
 
 # The protocol other programs drive claude-switch with, see docs/protocol.md: the commands with --json answer one
@@ -281,6 +281,11 @@ Usage:
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
                                          the first account with room in it.
+  claude-switch backup NAME --of ACCOUNT Keep the long-lived token NAME as the backup of the claude.ai account
+                                         ACCOUNT, the login of the same subscription: automatic switching
+                                         ranks it right after ACCOUNT, goes to it when the sign-in of
+                                         ACCOUNT ends, and a limit either one meets holds for both. With
+                                         --none in place of --of ACCOUNT it backs up no account.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
                                          claude.ai account with its login saved here and its saved
@@ -1857,6 +1862,36 @@ delete_account() {
     printf 'Deleted %s%s.\n' "$LABEL" "$emptied"
 }
 
+# Keeps the long-lived token NAME as the backup of the claude.ai account ACCOUNT, the login of the same subscription:
+# automatic switching ranks it right after ACCOUNT and goes to it when the sign-in of ACCOUNT ends, and a limit one of
+# them meets holds for both, see usage.py. --none ends it. NAME (--of ACCOUNT | --none)
+cmd_backup() {
+    local file account
+    if ! { [ $# -eq 3 ] && [ "$2" = --of ]; } && ! { [ $# -eq 2 ] && [ "$2" = --none ]; }; then
+        fail usage "Usage: claude-switch backup NAME --of ACCOUNT, or claude-switch backup NAME --none"
+    fi
+    file=$(require_account "$1") || exit 1
+    read_account "$file"
+    is_token "$file" \
+        || fail invalid "$LABEL is no long-lived token: only one backs up a claude.ai account, nothing changed."
+    if [ "$2" = --none ]; then
+        jq 'del(.backup_of)' "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        printf '%s backs up no account now.\n' "$LABEL"
+    else
+        account=$(require_account "$3") || exit 1
+        ! is_key "$account" \
+            || fail invalid "$3 is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
+        jq --arg id "$(jq -r '.id // ""' "$account")" '.backup_of = $id' "$file" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        read_account "$account"
+        printf '%s backs up %s now: it comes right after it, and takes its place when its sign-in ends.\n' \
+            "$(jq -r .name "$file")" "$LABEL"
+    fi
+    CHANGED=yes
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
 rename_account() {
     local new problem
     new=$(trim "$2")
@@ -3313,7 +3348,7 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh", "last", "watch-open"],
+                "rename", "refresh", "last", "watch-open", "backup"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -3399,13 +3434,14 @@ cmd_use() {
 
 # Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
 # The fields of the method go as --field ID=VALUE. With --last it ranks after the other accounts of GROUP, a fallback
-# another program adds, until an order of your own names it. --method METHOD --name NAME [--group GROUP]
-# [--field ID=VALUE]... [--switch] [--last]
+# another program adds, until an order of your own names it. With --backup-of a long-lived token is the backup of that
+# claude.ai account, see cmd_backup. --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch]
+# [--last] [--backup-of ACCOUNT]
 cmd_add() {
     local method="" name="" group=$ACTIVE_GROUP switch="" last="" pair field value var problem file other secret
-    local base="" auth=bearer headers="" extra='{}'
+    local base="" auth=bearer headers="" extra='{}' backup_of="" backed=""
     local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]..."
-    usage_text+=" [--switch] [--last]"
+    usage_text+=" [--switch] [--last] [--backup-of ACCOUNT]"
     while [ $# -gt 0 ]; do
         case $1 in
             --switch)
@@ -3418,10 +3454,11 @@ cmd_add() {
                 shift
                 continue
                 ;;
-            --method|--name|--group|--field) [ $# -ge 2 ] || fail usage "$usage_text" ;;
+            --method|--name|--group|--field|--backup-of) [ $# -ge 2 ] || fail usage "$usage_text" ;;
             *) fail usage "$usage_text" ;;
         esac
         case $1 in
+            --backup-of) backup_of=$2 ;;
             --method) method=$2 ;;
             --name) name=$(trim "$2") ;;
             --group) group=$2 ;;
@@ -3464,6 +3501,13 @@ cmd_add() {
             ;;
         *) fail not-found "There is no method $method: claude-ai, long-lived-token, api-key or gateway-key." ;;
     esac
+    if [ -n "$backup_of" ]; then
+        [ "$method" = long-lived-token ] || fail invalid "Only a long-lived token backs up a claude.ai account."
+        backed=$(require_account "$backup_of") || exit 1
+        ! is_key "$backed" || fail invalid \
+            "$backup_of is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
+        backed=$(jq -r '.id // ""' "$backed")
+    fi
     problem=$(name_problem "$name")
     [ -z "$problem" ] || refuse_name "$problem"
     file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
@@ -3491,9 +3535,10 @@ cmd_add() {
         fi
     done
     CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" --arg last "$last" \
+        --arg backed "$backed" \
         --arg method "$method" --arg base "$base" --arg auth "$auth" --arg headers "$headers" --argjson extra "$extra" '
         {kind: "key", name: $name, id: $id} + (if $group == "own" then {} else {group: $group} end)
-        + (if $last == "" then {} else {last: true} end)
+        + (if $last == "" then {} else {last: true} end) + (if $backed == "" then {} else {backup_of: $backed} end)
         + {env: (if $method == "long-lived-token" then {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}
             elif $method == "api-key" then {ANTHROPIC_API_KEY: env.CLAUDE_SWITCH_TOKEN}
             else {(if $auth == "x-api-key" then "ANTHROPIC_API_KEY" else "ANTHROPIC_AUTH_TOKEN" end): env.CLAUDE_SWITCH_TOKEN,
@@ -4039,6 +4084,10 @@ case ${1:-} in
         file=$(require_account "$2") || exit 1
         rename_account "$file" "$3"
         [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+        ;;
+    backup)
+        shift
+        cmd_backup "$@"
         ;;
     delete)
         [ $# -eq 2 ] || fail usage "Usage: claude-switch delete NAME"

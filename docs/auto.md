@@ -67,6 +67,21 @@ goes unused:
   key with no budget, then a gateway that didn't answer, then a key whose credit nobody can read, an Anthropic
   API key for instance.
 
+### A long-lived token as a backup
+
+A [long-lived token](gateway-keys.md#a-long-lived-token) is a login of its subscription, so it can stand in for
+the claude.ai account of that subscription when that account can't sign in. `claude-switch backup TOKEN --of
+ACCOUNT` keeps it as the backup of ACCOUNT, and `claude-switch backup TOKEN --none` ends that:
+
+- It ranks right after ACCOUNT, in your order or by kind, wherever it would rank itself.
+- While ACCOUNT can't sign in, signed out or its sign-in refused, automatic switching takes the token in its
+  place, before the next account. Once ACCOUNT signs in again, it goes back to ACCOUNT.
+- They share one subscription, so a limit either one meets, or a reading that shows it used up, holds for both:
+  automatic switching goes on to the next account, and comes back to ACCOUNT once the subscription has room again.
+
+With a Max and an Ultra, each with its token as its backup, and the order Max, then Ultra: the machine is on Max,
+on its token while Max can't sign in, on Ultra or its token once Max is used up, and back on Max once it resets.
+
 ### Room
 
 An account has room while:

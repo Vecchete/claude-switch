@@ -44,11 +44,13 @@ _claude_switch_words() {
 }
 
 # Each name and email of the accounts, one per line: of all of them, of the claude.ai ones (logins), or the
-# names of the gateway keys (keys). [KIND]
+# names of the gateway keys (keys), or of the long-lived tokens (tokens). [KIND]
 _claude_switch_accounts() {
     local files
     mapfile -t files < <(compgen -G "$HOME/.claude-accounts/*.json")
     [ "${#files[@]}" -eq 0 ] || jq -r --arg kind "${1:-all}" 'if $kind == "keys" then select(.kind == "key") | .name
+        elif $kind == "tokens" then select(.kind == "key" and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != ""
+            and (.env.ANTHROPIC_AUTH_TOKEN // "") == "" and (.env.ANTHROPIC_API_KEY // "") == "") | .name
         elif $kind == "logins" then select(.kind != "key") | .name, .oauthAccount.emailAddress
         else .name, .oauthAccount.emailAddress end | strings | select(length > 0)' "${files[@]}" 2>/dev/null
 }
@@ -70,7 +72,7 @@ _claude_switch() {
         case ${#WORDS[@]}:${WORDS[1]-} in
             2:-*) printf '%s\n' -h --help ;;
             2:*)
-                printf '%s\n' list login key rename delete order refresh auto use group help
+                printf '%s\n' list login key rename delete order backup refresh auto use group help
                 _claude_switch_accounts
                 ;;
             3:auto) printf '%s\n' on off order 5-hour ;;
@@ -84,6 +86,9 @@ _claude_switch() {
             3:delete) _claude_switch_accounts ;;
             # order takes accounts, as many as it is given.
             *:order) _claude_switch_accounts ;;
+            3:backup) _claude_switch_accounts tokens ;;
+            4:backup) printf '%s\n' --of --none ;;
+            5:backup) [ "${WORDS[3]}" != --of ] || _claude_switch_accounts logins ;;
             3:key) printf '%s\n' import add renew remove ;;
             3:refresh) printf '%s\n' --force ;;
             # No case in this case: bash 5.1 breaks the whole function on one inside a process substitution.

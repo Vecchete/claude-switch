@@ -642,11 +642,46 @@ def rank(file, account, reading, now, order=KINDS, active=None):
     return place + expires + (pathlib.Path(file).name,)
 
 
-def usable(file, account, now, window=False):
+def stopped_until(file, now, window=False):
+    """When the subscription FILE is a login of has room again by what FILE met or read, None while it has room: a
+    limit a session met there, or a reading that shows it used up. A sign-in refused there stops that login alone."""
+    untils = [full_until(load(reading_path(file)), now, window)]
+    refusal = refused_until(file, now)
+    if refusal and refusal.get("reason") != "authentication_failed":
+        untils.append(refusal["until"])
+    return max((until for until in untils if until), default=None)
+
+
+def usable(file, account, now, window=False, shared=()):
+    """True when FILE can take requests now. SHARED are the other logins of its subscription: what stops the
+    subscription there stops FILE too, a sign-in that ended there doesn't."""
     reading = load(reading_path(file))
     if signed_out(account, now, reading) or refused_until(file, now):
         return False
-    return full_until(reading, now, window) is None
+    if full_until(reading, now, window) is not None:
+        return False
+    return not any(stopped_until(other, now, window) for other in shared)
+
+
+def backups_of(files, accounts):
+    """The long-lived tokens among FILES kept as the backup of a claude.ai account among them, each with the file of
+    that account: the same subscription, as backup_of says, the account's id."""
+    by_id = {}
+    for file in files:
+        account = accounts.get(file) or {}
+        if account and not is_key(account) and isinstance(account.get("id"), str) and account["id"]:
+            by_id[account["id"]] = file
+    return {file: by_id[(accounts.get(file) or {}).get("backup_of")] for file in files
+            if is_token(accounts.get(file) or {}) and (accounts.get(file) or {}).get("backup_of") in by_id}
+
+
+def sharers(files, accounts):
+    """For each of FILES, the other logins of its subscription among them: a backup and the account it backs up."""
+    found = {}
+    for token, account in backups_of(files, accounts).items():
+        found.setdefault(token, []).append(account)
+        found.setdefault(account, []).append(token)
+    return found
 
 
 def saved_order(path):
@@ -674,7 +709,14 @@ def prioritized(files, accounts, now, order, active, saved):
         return (2 if account.get("last") is True else 1,) + rank(file, account, load(reading_path(file)), now, order,
                                                                   active)
 
-    return sorted(files, key=key)
+    # A backup comes right after the account it backs up, wherever it would rank itself: the same subscription.
+    ranked = sorted(files, key=key)
+    backed = backups_of(files, accounts)
+    after = {}
+    for file in ranked:
+        if file in backed:
+            after.setdefault(backed[file], []).append(file)
+    return [each for file in ranked if file not in backed for each in [file] + after.get(file, [])]
 
 
 def command_order(arguments):
@@ -690,14 +732,15 @@ def command_best(arguments):
     now = now_ms()
     window = arguments.five_hour
     accounts = {file: load(file) for file in arguments.files}
+    shared = sharers(list(accounts), accounts)
     if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now,
-                                                                 window):
+                                                                 window, shared.get(arguments.hold, ())):
         print(arguments.hold)
         return 0
     order = parse_order(arguments.order)
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
                                            saved_order(arguments.saved))
-              if accounts[file] and usable(file, accounts[file], now, window)]
+              if accounts[file] and usable(file, accounts[file], now, window, shared.get(file, ()))]
     if not ranked:
         return 1
     print(ranked[0])
@@ -903,9 +946,9 @@ def limits_of(reading, now):
     return found
 
 
-def account_answer(file, account, now, window=False):
+def account_answer(file, account, now, window=False, shared=()):
     """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
-    which costs nothing. No secret goes in it."""
+    which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable."""
     reading = latest(file, account)
     kind = protocol_kind(account)
     env = key_env(account)
@@ -947,12 +990,16 @@ def account_answer(file, account, now, window=False):
         state, text = "ok", left_text(file, account, now, window)
         head, between, tail = text.partition(" until ")
         words = None if text == "-" else "No limit" if text == "no limit" else f"{head} left{between}{tail}"
+    stopped = [until for until in (stopped_until(other, now, window) for other in shared) if until]
+    if state in ("ok", "unknown") and stopped:
+        state, until, words = "no-room", max(stopped), "No room on its subscription"
     budget = reading.get("budget") if kind == "gateway-key" else None
     return {
         "file": file, "id": account.get("id") or "", "name": label(account), "group": account.get("group") or "own",
         "kind": kind, "title": title, "detail": detail, "logo": logo,
         "room": state in ("ok", "unreadable", "unknown"), "state": state, "until": seconds(until), "words": words,
         "last": account.get("last") is True,
+        "backup_of": account["backup_of"] if is_token(account) and isinstance(account.get("backup_of"), str) else None,
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
         "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
                                            "max": None if budget.get("max") is None else float(budget["max"]),
@@ -966,10 +1013,11 @@ def account_answer(file, account, now, window=False):
 def command_accounts(arguments):
     now = now_ms()
     answers = []
+    accounts = {file: load(file) for file in arguments.files}
+    shared = sharers(arguments.files, accounts)
     for file in arguments.files:
-        account = load(file)
-        if account is not None:
-            answers.append(account_answer(file, account, now, arguments.five_hour))
+        if accounts[file] is not None:
+            answers.append(account_answer(file, accounts[file], now, arguments.five_hour, shared.get(file, ())))
     print(json.dumps(answers))
     return 0
 

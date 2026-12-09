@@ -77,7 +77,7 @@ never repeat the `use`.
 | `protocol --json` | no | the versions, the switch, what it does, its kinds of accounts and the ways to add one |
 | `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
 | `use ID --json` | no | the account the AI tool uses now |
-| `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] --json` | the secret | the account added |
+| `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] [--backup-of ID] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
 | `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
 | `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
@@ -88,6 +88,7 @@ never repeat the `use`.
 | `rename ID NEW --json` | no | renamed |
 | `order [--group G] [ID...] --json` | no | the order of the group, those accounts first |
 | `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
+| `backup ID --of ID --json`, `backup ID --none --json` | no | the long-lived token, the backup of that claude.ai account now, or of none |
 | `auto [on \| off] [--group G] --json` | no | rotation on or off in the group |
 | `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
 | `group --json` | no | the groups |
@@ -121,7 +122,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -159,6 +160,7 @@ so.
 | `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
 | `.position` | 1 for the first in the order of its group |
 | `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order of the person's own names it |
+| `.backup_of` | the id of the claude.ai account a long-lived token backs up, else null |
 | `.title`, `.detail` | what a person reads: the plan or the kind, then an email, a masked key, a host |
 | `.logo` | a mark to draw: `claude`, `anthropic`, `gateway` |
 | `.room` | it could take requests now |
@@ -190,6 +192,13 @@ rotation goes to it only once they have no room, and the add moves the machine t
 key of its own to the person's accounts this way, a copy of its LLM proxy key in `own` for instance. It ranks there
 until an order of the person's own names it, `order ID...` or a move in claude-switch's list, which puts it where
 they put it. `list` says so in `.last`.
+
+With `--backup-of ID` a long-lived token is the backup of the claude.ai account ID, a login of the same
+subscription: it ranks right after that account, rotation takes it in the account's place while the account can't
+sign in, and a limit either one meets, or a reading that shows it used up, holds for both. `backup ID --of ID` does
+the same for a token kept already, and `backup ID --none` ends it. Anything but a long-lived token backing up a
+claude.ai account is refused, `invalid`. `list` gives the account's id in `.backup_of`. See
+[auto.md](auto.md#a-long-lived-token-as-a-backup).
 
 ## Rotation for sessions of other users
 

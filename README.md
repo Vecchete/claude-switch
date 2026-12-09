@@ -195,6 +195,7 @@ the week resets, or of the budget of a gateway key. See [docs/auto.md](docs/auto
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
 | `claude-switch order [NAME...]` | Puts the accounts `NAME...` first, in that order, the others after them, or prints the order. Automatic switching takes the first account with room in it. |
+| `claude-switch backup NAME --of ACCOUNT` | Keeps the long-lived token `NAME` as the backup of the claude.ai account `ACCOUNT`, the same subscription: it comes right after it and takes its place while it can't sign in. `--none` in place of `--of ACCOUNT` ends that. See [docs/auto.md](docs/auto.md#a-long-lived-token-as-a-backup). |
 | `claude-switch rename NAME NEW_NAME` | Renames an account. |
 | `claude-switch delete NAME` | Deletes an account: a gateway key as `key remove` does, a claude.ai account with its login saved here and its saved sessions of Chrome and Desktop. Not the account Claude Code is on. |
 | `claude-switch key import NAME` | Saves the gateway key in `~/.claude/settings.json` as the account `NAME`. |
@@ -324,7 +325,8 @@ From then on, the machine stays on the best account that has room left:
   puts Max first on this machine, for instance, and takes the place of an order of your own. Within a kind,
   the account in use stays until it runs out, so one is used up before the next starts. Otherwise the
   allowance that resets first goes first. A key another program adds as a fallback, with `add --last`, comes
-  after all of them until your order names it.
+  after all of them until your order names it. A long-lived token kept as the backup of an account, with
+  `claude-switch backup`, comes right after it, and takes its place while that account can't sign in.
 - Only the week counts, unless `claude-switch auto 5-hour on`, or the second checkbox of the list, counts
   the 5-hour limit of Max, Pro and the other plans too: an account that used up its 5 hours has no room
   until they reset, so the machine moves to the next one, and comes back then.

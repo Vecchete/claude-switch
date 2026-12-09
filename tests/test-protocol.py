@@ -886,6 +886,37 @@ status2, listed = run(home, "list")
 check("...named first in an order of the person's own, it goes there", lambda: status == 0
       and listed["accounts"][0]["name"] == "proxy-copy" and listed["accounts"][0]["position"] == 1)
 
+# A long-lived token as the backup of a claude.ai account, the same subscription: add --backup-of, backup ID --of ID or
+# --none, list gives backup_of.
+home = fresh("backup")
+BACKUP = "sk-ant-oat01-backup-0123456789"
+SECRETS.add(BACKUP)
+status, answer = run(home, "protocol")
+check("the protocol says a long-lived token can back up an account", lambda: "backup" in answer["capabilities"])
+status, listed = run(home, "list")
+ids = {account.get("detail"): account.get("id") for account in (listed or {}).get("accounts", [])}
+status, answer = run(home, "add", "--method", "long-lived-token", "--name", "max-token", "--backup-of",
+                     ids.get("a@example.com") or "none", stdin=BACKUP + "\n")
+check("add --backup-of: kept as the backup of that account", lambda: status == 0
+      and answer["account"]["backup_of"] == ids["a@example.com"] and valid(answer, "account-answer"))
+token_id = ((answer or {}).get("account") or {}).get("id") or "none"
+status, answer = run(home, "backup", token_id, "--of", ids.get("b@example.com") or "none")
+check("backup --of: backs up that account now", lambda: status == 0 and answer["account"]["backup_of"] == ids["b@example.com"])
+status, answer = run(home, "backup", token_id, "--none")
+check("backup --none: backs up no account", lambda: status == 0 and answer["account"]["backup_of"] is None)
+status, answer = run(home, "backup", ids.get("b@example.com") or "none", "--of", ids.get("a@example.com") or "none")
+check("backup with a claude.ai account: refused, only a long-lived token backs up", lambda: status == 1
+      and code_of(answer) == "invalid")
+status, answer = run(home, "backup", token_id, "--of", token_id)
+check("backup of a long-lived token: refused, it backs up a claude.ai account", lambda: status == 1
+      and code_of(answer) == "invalid")
+status, answer = run(home, "backup", token_id)
+check("backup with neither --of nor --none: usage", lambda: status == 2 and code_of(answer) == "usage")
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "gk", "--field", "base_url=https://g.example",
+                     "--backup-of", ids.get("a@example.com") or "none", stdin="sk-g-0123456789\n")
+check("add --backup-of with a gateway key: refused", lambda: status == 1 and code_of(answer) == "invalid"
+      and not list((home / ".claude-accounts").glob("key_gk.json")))
+
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.
 home = fresh("own-values")

@@ -182,6 +182,7 @@
           }
         },
         "last": {"type": "boolean"},
+        "backup_of": {"type": ["string", "null"]},
         "removable": {"type": "boolean"},
         "renamable": {"type": "boolean"}
       }

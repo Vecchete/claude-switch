@@ -45,7 +45,7 @@ account '$(touch PWNED)' x@example.com
 jq -n '{kind: "key", name: "gw", env: {ANTHROPIC_AUTH_TOKEN: "secret"}}' > "$STORE/key_gw.json"
 LAPTOP='my\ laptop' RUN='\$\(touch\ PWNED\)'
 ACCOUNTS=(lucas@example.com work lucas@example.org "$LAPTOP" other@example.net "$RUN" x@example.com gw)
-COMMANDS=(list login key rename delete order refresh auto use group help)
+COMMANDS=(list login key rename delete order backup refresh auto use group help)
 BEFORE=$(cd "$STORE" && ls -A && md5sum ./*.json)
 
 offers "claude-switch " > "$T/got"
@@ -109,6 +109,17 @@ offers "claude-switch rename work " > "$T/got"
 check "rename: nothing for the new name" '[ ! -s "$T/got" ]'
 offers "claude-switch work " > "$T/got"
 check "a switch: nothing after the name" '[ ! -s "$T/got" ]'
+# A long-lived token backs up the sign-in of its subscription.
+jq -n '{kind: "key", name: "tk", env: {CLAUDE_CODE_OAUTH_TOKEN: "secret"}}' > "$STORE/key_tk.json"
+offers "claude-switch backup " > "$T/got"
+check "backup: the long-lived tokens only" 'expect tk | diff - "$T/got"'
+offers "claude-switch backup tk " > "$T/got"
+check "backup NAME: --of or --none" 'expect --none --of | diff - "$T/got"'
+offers "claude-switch backup tk --of " > "$T/got"
+check "backup NAME --of: the claude.ai accounts only" 'expect "${ACCOUNTS[@]:0:7}" | diff - "$T/got"'
+offers "claude-switch backup tk --none " > "$T/got"
+check "backup NAME --none: nothing more" '[ ! -s "$T/got" ]'
+rm "$STORE/key_tk.json"
 offers "claude-switch lucas@example.o" > "$T/got"
 check "past an @: from the @ on, readline keeps what is before" 'expect @example.org | diff - "$T/got"'
 offers "claude-switch my" > "$T/got"
