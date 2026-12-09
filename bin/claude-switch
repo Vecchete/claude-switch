@@ -85,10 +85,22 @@ DROP_CACHES='del(.managedSettingsNoticeSeenOrg, .additionalModelOptionsCache,
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there
 # goes before the claude.ai login, and the model names and the URL belong to the gateway. A switch
 # replaces all of them, the other entries of env stay. A long-lived token, from claude setup-token, is a key
-# account too, its token in CLAUDE_CODE_OAUTH_TOKEN, which claude also takes before the claude.ai login.
-KEY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN"]'
+# account too, its token in CLAUDE_CODE_OAUTH_TOKEN, which claude also takes before the claude.ai login. The model
+# names are every one Claude Code reads (code.claude.com/docs/en/env-vars, 2026-12-09): the model, the small fast
+# one, the default of new sessions, what each alias resolves to with the name, the description and the capabilities
+# the /model picker shows for it, a custom entry of the picker with the same three, and the model of auto mode.
+KEY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME", "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_CUSTOM_MODEL_OPTION",
+    "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+    "ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES", "CLAUDE_CODE_AUTO_MODE_MODEL"]'
 # The gateway entries of an env that hold a value. claude takes an empty one as unset, and a switch leaves
 # "" in place of an entry it takes out: a running session takes in an entry that changes, but keeps one
 # that is gone.

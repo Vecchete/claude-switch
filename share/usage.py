@@ -90,9 +90,15 @@ SESSIONS = HOME / ".claude" / "sessions"
 # gateway must not get a login.
 ANTHROPIC = (os.environ.get("CLAUDE_SWITCH_ANTHROPIC_URL") or "https://api.anthropic.com").rstrip("/")
 AGENT = "claude-switch"
-KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-           "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-           "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN")
+# The entries of a gateway key, as claude-switch keeps them: the credential, the URL, the headers, and every model name
+# Claude Code reads.
+MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_MODEL") + tuple(
+    f"{name}{part}" for name in ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                                 "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+                                 "ANTHROPIC_CUSTOM_MODEL_OPTION")
+    for part in ("", "_NAME", "_DESCRIPTION", "_SUPPORTED_CAPABILITIES")) + ("CLAUDE_CODE_AUTO_MODE_MODEL",)
+KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+           "CLAUDE_CODE_OAUTH_TOKEN") + MODEL_ENV
 # What a long-lived token is read with: the headers of a request to the Anthropic API that asks for no output, which the
 # API takes from a token of Claude Code only with Claude Code's system prompt. The model is the smallest, the next one
 # when the API retired it.

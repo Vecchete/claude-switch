@@ -291,6 +291,23 @@ check "to a key with ANTHROPIC_MODEL: nothing said" '! grep -q "keeps it" "$T/ou
 "$SCRIPT" gw2 > "$T/out" 2>&1
 check "from it to a key without: said" 'grep -q "started on the model vertex/main keeps it" "$T/out"'
 
+# Every model name Claude Code reads belongs to the key: kept with it, emptied when the machine leaves it.
+fresh every-model
+set_env '.env.ANTHROPIC_DEFAULT_FABLE_MODEL = "vertex/fable" | .env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = "Sonnet here"
+    | .env.ANTHROPIC_CUSTOM_MODEL_OPTION = "vertex/custom" | .env.CLAUDE_CODE_AUTO_MODE_MODEL = "vertex/auto"
+    | .env.ANTHROPIC_DEFAULT_MODEL = "vertex/default"'
+"$SCRIPT" a@example.com > "$T/out" 2>&1
+check "every model name: kept with the key" \
+    '[ "$(jq -r ".env | [.ANTHROPIC_DEFAULT_FABLE_MODEL, .ANTHROPIC_DEFAULT_SONNET_MODEL_NAME, .ANTHROPIC_CUSTOM_MODEL_OPTION,
+        .CLAUDE_CODE_AUTO_MODE_MODEL, .ANTHROPIC_DEFAULT_MODEL] | join(\",\")" "$HOME/.claude-accounts/key_gw1.json")" \
+        = "vertex/fable,Sonnet here,vertex/custom,vertex/auto,vertex/default" ]'
+check "every model name: emptied when the machine leaves the key" \
+    'emptied ANTHROPIC_DEFAULT_FABLE_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL_NAME ANTHROPIC_CUSTOM_MODEL_OPTION \
+        CLAUDE_CODE_AUTO_MODE_MODEL ANTHROPIC_DEFAULT_MODEL'
+"$SCRIPT" gw1 > /dev/null 2>&1
+check "every model name: back with the key" \
+    '[ "$(env_of ANTHROPIC_DEFAULT_FABLE_MODEL)" = vertex/fable ] && [ "$(env_of CLAUDE_CODE_AUTO_MODE_MODEL)" = vertex/auto ]'
+
 # A gateway key has no sign-in.
 fresh login
 rm -f "$T/calls"
@@ -461,7 +478,17 @@ fresh unlocked
 mkfifo "$T/fifo"
 "$SCRIPT" key add slow < "$T/fifo" > "$T/out-slow" 2>&1 &
 exec 7>"$T/fifo"
-sleep 1
+# key add holds the store while it starts, then lets it go to wait for the token: on a busy machine that start can
+# take more than a second.
+held=""
+for _ in $(seq 200); do
+    if flock -n "$HOME/.claude-accounts/.lock" true; then
+        [ -z "$held" ] || break
+    else
+        held=yes
+    fi
+    sleep 0.05
+done
 timeout 10 "$SCRIPT" list > "$T/out" 2>&1
 status=$?
 check "while a key add waits: list runs" '[ "$status" -eq 0 ] && ! grep -q Waiting "$T/out"'

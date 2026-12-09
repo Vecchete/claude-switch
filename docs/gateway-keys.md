@@ -16,12 +16,17 @@ A gateway key account is the set of these entries of the `env`:
 | `ANTHROPIC_API_KEY` | A token sent as `X-Api-Key` instead, a Claude Console API key for instance |
 | `ANTHROPIC_BASE_URL` | The URL of the gateway |
 | `ANTHROPIC_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL` | The models the gateway serves |
-| `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` | What the aliases `haiku`, `sonnet` and `opus` mean on that gateway |
+| `ANTHROPIC_DEFAULT_MODEL` | The model new sessions start on |
+| `ANTHROPIC_DEFAULT_HAIKU_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_FABLE_MODEL` | What the aliases `haiku`, `sonnet`, `opus` and `fable` mean on that gateway |
+| The same four with `_NAME`, `_DESCRIPTION` and `_SUPPORTED_CAPABILITIES` | What the `/model` picker shows of each |
+| `ANTHROPIC_CUSTOM_MODEL_OPTION`, with its `_NAME`, `_DESCRIPTION` and `_SUPPORTED_CAPABILITIES` | One more model in the `/model` picker |
+| `CLAUDE_CODE_AUTO_MODE_MODEL` | The model of auto mode's checks |
 | `ANTHROPIC_CUSTOM_HEADERS` | Headers, for a gateway that takes its key in a header |
 | `CLAUDE_CODE_OAUTH_TOKEN` | A long-lived token of a subscription, alone, see [A long-lived token](#a-long-lived-token) |
 
 The other entries of `env` and the rest of `settings.json` are yours, not the key's, and a switch leaves
-them alone. Each key is one file, `~/.claude-accounts/key_<name>.json`, mode 600.
+them alone. Each key is one file, `~/.claude-accounts/key_<name>.json`, mode 600. The model names are every one
+Claude Code reads, as its [environment variables](https://code.claude.com/docs/en/env-vars) list them.
 
 ## Saving a key
 

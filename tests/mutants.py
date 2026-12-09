@@ -1089,6 +1089,9 @@ MUTANTS = [
     ("version-not-installed", "install", "install",
      'place "$VERSION" "$SHARE/version" 644\n',
      ''),
+    ("every-model-name-not-a-key-entry", "switch", "keys",
+     '"ANTHROPIC_DEFAULT_FABLE_MODEL",\n',
+     '\n'),
 ]
 
 
