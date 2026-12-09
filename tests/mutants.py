@@ -32,8 +32,7 @@ TARGETS = {
 MUTANTS = [
     # The switch itself.
     ("apply-not-atomic", "switch", "switch",
-     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
-     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"\n'
+     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" "$DROP_CACHES | $named" "$config" > "$config.switch"\n'
      "    # A stop between the renames would leave the login of one account under the name of the other, so\n"
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
@@ -42,8 +41,7 @@ MUTANTS = [
      "    # it waits until both are done.\n"
      "    trap 'stopped=1' TERM INT HUP\n"
      '    put_in_place "$credentials.switch" "$credentials"\n'
-     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \\\n'
-     '        "$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"\n'),
+     '    jq --slurpfile account "$1" --argjson moves "$(account_moves)" "$DROP_CACHES | $named" "$config" > "$config.switch"\n'),
     # A dev container shares ~/.claude and ~/.claude.json with another user through links, the files 660 in a group
     # of both (2026-12-08): a rename over the link left the shared file on the previous account.
     ("linked-config-replaced", "switch", "switch",
@@ -59,8 +57,8 @@ MUTANTS = [
     # Claude Code 2.1.337 asks in each session that started on another account whether it goes on, Exit chosen, and
     # turns its Remote Control off meanwhile, unless the move is approved in ~/.claude.json.
     ("moves-not-approved", "switch", "switch",
-     '"$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES"',
-     '"$DROP_CACHES | .oauthAccount = \\$account[0].oauthAccount"'),
+     '    named=".oauthAccount = \\$account[0].oauthAccount | $APPROVE_MOVES"\n',
+     '    named=".oauthAccount = \\$account[0].oauthAccount"\n'),
     ("moves-one-way", "switch", "switch", "select($from != $to)", "select($from < $to)"),
     ("moves-replace-own", "switch", "switch", "(((.approvedAccountMoves | objects) // {}) + $moves)", "$moves"),
     # A move to or from a key has no "don't ask again": the question is off while a key is among the accounts.
@@ -247,7 +245,7 @@ MUTANTS = [
     ("token-renews-a-gateway-key", "switch", "keys",
      '    if [ -z "$token" ] && [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then\n', "    if false; then\n"),
     ("token-renewed-reading-kept", "switch", "keys", '    [ -z "$token" ] || forget_reading "$file"\n', ""),
-    ("token-switch-unsaid", "switch", "keys", '    if is_token "$file"; then\n        printf "Switched to %s, a long-lived token.',
+    ("token-switch-unsaid", "switch", "keys", '    if is_token "$1"; then\n        printf "Switched to %s, a long-lived token.',
      '    if false; then\n        printf "Switched to %s, a long-lived token.'),
     ("token-called-gateway-key", "switch", "keys", "    if is_token \"$1\"; then\n        printf 'long-lived token'\n",
      "    if false; then\n        printf 'long-lived token'\n"),
@@ -256,8 +254,7 @@ MUTANTS = [
     ("key-like-bearer", "switch", "keys",
      "(\\$like_env.ANTHROPIC_API_KEY != null and \\$like_env.ANTHROPIC_AUTH_TOKEN == null)", "false"),
     ("key-add-holds-lock", "switch", "keys", '    TOKEN=""\n    unlock_store\n', '    TOKEN=""\n'),
-    ("key-renew-not-live", "switch", "keys",
-     "        set_key_env \"$file\"\n        printf 'Renewed %s. Running", "        printf 'Renewed %s. Running"),
+    ("key-renew-not-live", "switch", "keys", '    [ -z "$active" ] || set_key_env "$file"\n', ''),
     ("key-remove-leaves-entries", "switch", "keys", '        set_key_env\n        rm -f "$file"\n', '        rm -f "$file"\n'),
     # claude --resume and --continue bring back the model of the conversation (2.1.333).
     ("key-resume-model-unsaid", "switch", "keys",
@@ -275,7 +272,8 @@ MUTANTS = [
     ("key-already-on-unapproved", "switch", "keys",
      '        # A key put in settings.json some other way may never have been approved.\n        approve_api_key "$file"\n', ""),
     ("key-shell-ranks-ignored", "switch", "keys",
-     "        ! jq -e --arg var \"$var\" '.env[$var] // \"\" | length > 0' \"$1\" >/dev/null 2>&1 || break\n", ""),
+     "        ! jq -en --arg var \"$var\" --slurpfile account \"$account\" '$account[0].env[$var] // \"\" | length > 0' \\\n"
+     "            >/dev/null 2>&1 || break\n", ""),
     ("key-shell-settings-ignored", "switch", "keys",
      "        jq -e -s --arg var \"$var\" '(.[0] // {}) | .env // {} | has($var)' \"$SETTINGS\" >/dev/null 2>&1 && continue\n",
      ""),
@@ -285,11 +283,17 @@ MUTANTS = [
     ("key-overrides-unsaid", "switch", "keys",
      '    remind_unkept_key\n    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n}\n',
      '    remind_unkept_key\n    remind_signins\n}\n'),
-    ("key-overrides-unranked", "switch", "keys", "then 2\n            elif (.CLAUDE_CODE_OAUTH_TOKEN",
-     "then 7\n            elif (.CLAUDE_CODE_OAUTH_TOKEN"),
-    # A long-lived token ranks with CLAUDE_CODE_OAUTH_TOKEN: apiKeyHelper goes before it, its own entry doesn't.
-    ("token-overrides-own-entry", "switch", "keys", "then 5 else 7 end", "then 7 else 7 end"),
-    ("token-overrides-ranked-as-gateway", "switch", "keys", "then 5 else 7 end", "then 2 else 7 end"),
+    ("key-overrides-unranked", "switch", "keys", "then 2\n            elif \\$key.CLAUDE_CODE_OAUTH_TOKEN",
+     "then 7\n            elif \\$key.CLAUDE_CODE_OAUTH_TOKEN"),
+    # A long-lived token ranks with the login, which a switch makes it: apiKeyHelper and a profile go before it. Where
+    # settings.json holds it, as another program writes it there, it ranks with that entry, which is no override.
+    ("token-overrides-own-entry", "switch", "keys", "TOKEN) then 5\n", "TOKEN) then 7\n"),
+    ("token-overrides-ranked-as-gateway", "switch", "keys", "TOKEN) then 5\n", "TOKEN) then 2\n"),
+    ("token-overrides-ranked-as-its-entry", "switch", "keys", "TOKEN) then 5\n            else 7 end",
+     "TOKEN) then 5\n            else 5 end"),
+    ("token-ranked-by-any-entry", "switch", "keys", "            elif \\$key.CLAUDE_CODE_OAUTH_TOKEN != null\n"
+     "                and \\$key.CLAUDE_CODE_OAUTH_TOKEN == ((.[0] // {}) | .env.CLAUDE_CODE_OAUTH_TOKEN) then 5\n",
+     "            elif \\$key.CLAUDE_CODE_OAUTH_TOKEN != null then 5\n"),
     ("key-prompt-forgets-unkept", "switch", "keys",
      '    remind_unkept_key\n    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n    printf',
      '    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n    printf'),
@@ -375,8 +379,9 @@ MUTANTS = [
      '    if [ -n "$uuid" ]; then\n'),
     ("delete-name-free", "switch", "switch", 'VERBS="list login key rename delete order', 'VERBS="list login key rename order'),
     # Remote Control comes back after a switch to another claude.ai account.
-    ("remote-not-remembered", "switch", "auto", '    save_live\n    remote_save\n    apply_account "$file"\n',
-     '    save_live\n    apply_account "$file"\n'),
+    ("remote-not-remembered", "switch", "auto", '    is_token "$file" || remote_save\n    apply_account "$file"\n',
+     '    apply_account "$file"\n'),
+    ("remote-planned-for-a-token", "switch", "auto", '    is_token "$file" || remote_save\n', '    remote_save\n'),
     ("remote-not-followed", "switch", "auto", '    desktop_switch "$file"\n    remote_follow\n', '    desktop_switch "$file"\n'),
     ("remote-follower-holds-the-store", "switch", "auto",
      '    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- 9>&- || true\n',
@@ -1322,6 +1327,29 @@ MUTANTS = [
      '        if [ -z "$live" ]; then\n            if jq -s --argjson emptied'),
     ("own-values-never-back", "switch", "protocol", '    [ -n "${1:-}" ] || [ ! -f "$OWN_ENV" ] || account=$OWN_ENV\n', ''),
     ("own-values-back-twice", "switch", "protocol", '    [ -n "${1:-}" ] || rm -f "$OWN_ENV"\n', ''),
+    # A switch to a long-lived token in settings.json never reached a sandbox of Yep Anywhere, which copies settings.json
+    # once and reads .credentials.json live (2026-12-09, a shared server): the token goes there, as the login.
+    ("token-switched-in-settings", "switch", "keys", '    if is_key "$file" && ! is_token "$file"; then\n        switch_to_key',
+     '    if is_key "$file"; then\n        switch_to_key'),
+    ("token-login-renewable", "switch", "keys", 'refreshToken: null,\n    expiresAt',
+     'refreshToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN,\n    expiresAt'),
+    ("token-login-expired", "switch", "keys", '((now | floor) * 1000 + 31536000000)', '((now | floor) * 1000)'),
+    ("token-login-every-scope", "switch", "keys", 'scopes: ["user:inference"]}}', 'scopes: ["user:inference", "user:profile"]}}'),
+    ("token-login-names-the-account", "switch", "keys", "        named='del(.oauthAccount)'\n", "        named='.'\n"),
+    ("token-login-beside-the-old", "switch", "keys", '"$DROP_LOGIN + $login"', '". + $login"'),
+    ("token-already-on-switched-again", "switch", "keys", '    if [ "$file" = "$(live_file || live_token || true)" ]; then\n',
+     '    if [ "$file" = "$(live_file || true)" ]; then\n'),
+    ("token-switch-unchecked", "switch", "keys", '    [ "$(live_file || live_token || true)" = "$file" ] || die',
+     '    [ "$(live_file || true)" = "$file" ] || die'),
+    ("token-renew-login-unchanged", "switch", "keys",
+     '    if [ -n "$login" ]; then\n        lock_live\n        apply_account "$file"\n        release_locks\n    fi\n', ''),
+    ("token-renew-unsaid", "switch", "keys", '    if [ -n "$active$login" ]; then\n', '    if [ -n "$active" ]; then\n'),
+    ("token-removed-while-signed-in", "switch", "keys", '    [ "$file" != "$(live_token || true)" ] \\\n'
+     '        || fail active "$LABEL is the account Claude Code is on: switch to another one before you remove it."\n', ''),
+    ("token-deleted-while-signed-in", "switch", "keys", '        [ "$file" != "$(live_token || true)" ] \\\n'
+     '            || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."\n',
+     ''),
+    ("token-shell-token-unwarned", "switch", "keys", '    ! is_token "$1" || account=/dev/null\n', ''),
 ]
 
 

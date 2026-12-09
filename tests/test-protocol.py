@@ -848,8 +848,11 @@ check("a switch to a claude.ai account: done, the token still kept, once", lambd
       and json.loads(CREDENTIALS.read_text())["claudeAiOauth"]["accessToken"] == "B-access"
       and [account["id"] for account in listed["accounts"] if account["kind"] == "long-lived-token"] == [tokens[0]["id"]])
 status, answer = run(home, "use", tokens[0]["id"] if tokens else "none")
-check("back on the token: in settings.json, where Claude Code takes it first", lambda: status == 0
-      and env_of(home)["CLAUDE_CODE_OAUTH_TOKEN"] == LIVE and answer["account"]["active"])
+login = json.loads(CREDENTIALS.read_text()).get("claudeAiOauth") or {}
+check("back on the token: the login of .credentials.json again, as it came, and never in settings.json", lambda:
+      status == 0 and answer["account"]["active"] and login.get("accessToken") == LIVE and login.get("refreshToken", 0) is None
+      and login.get("scopes") == ["user:inference"] and login.get("expiresAt", 0) > (time.time() + 364 * 86400) * 1000
+      and env_of(home).get("CLAUDE_CODE_OAUTH_TOKEN", "") == "")
 
 # The same token, with the account of claude.ai another login left in .claude.json: still a token, never that account's
 # login.

@@ -177,6 +177,15 @@ check "interrupted switch: one account on both files" \
     '[ "$(live_conf .oauthAccount.emailAddress)" = b@example.com ] && [ "$(live_cred .claudeAiOauth.refreshToken)" = "$(jq -r .login.claudeAiOauth.refreshToken "$B_FILE")" ]'
 "$SCRIPT" a@example.com > "$T/out" 2>&1
 check "interrupted switch: the way back works" '[ "$(live_conf .oauthAccount.emailAddress)" = a@example.com ]'
+# Both files are written aside before either is renamed: a failure on the way, at the second, changes neither.
+mkdir -p "$T/jqbin"
+cp "$HERE/fake-jq.sh" "$T/jqbin/jq"
+chmod +x "$T/jqbin/jq"
+before=$(md5sum < "$HOME/.claude/.credentials.json")
+REAL_JQ=$(command -v jq)
+PATH=$T/jqbin:$PATH FAKE_JQ_REAL=$REAL_JQ FAKE_JQ_FAIL=managedSettingsNoticeSeenOrg "$SCRIPT" second > "$T/out" 2>&1
+check "a switch that fails on the way: neither file changed" \
+    '[ "$(md5sum < "$HOME/.claude/.credentials.json")" = "$before" ] && [ "$(live_conf .oauthAccount.emailAddress)" = a@example.com ]'
 
 # login NAME asks the sign-in page for that account, and says when another one signed in.
 STUB_ARGS_LOG=$T/args STUB_EMAIL=b@example.com STUB_TOKEN=B4 "$SCRIPT" login second > "$T/out" 2>&1

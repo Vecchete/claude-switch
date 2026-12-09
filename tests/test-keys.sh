@@ -595,11 +595,21 @@ check "key remove of a claude.ai account: says how to forget it" \
 
 # A key another tool writes while the prompt waits is in test-prompt.sh too.
 
-# A long-lived token, which claude setup-token prints, is the login of a subscription that claude takes from
-# CLAUDE_CODE_OAUTH_TOKEN, before the claude.ai login and after a gateway token. It's kept as a key, and goes to the
-# Anthropic API as it is.
+# A long-lived token, which claude setup-token prints, is the login of a subscription. It's kept as a key, goes to the
+# Anthropic API as it is, and a switch puts it in .credentials.json as the login, where every session reads it, a
+# sandbox that copied settings.json once too.
 fresh token
 TOK=$HOME/.claude-accounts/key_tok.json
+# The login of .credentials.json is the long-lived token TOKEN, as such a login comes: no refresh token, a year ahead,
+# for inference only. TOKEN
+token_login_is() {
+    jq -e --arg token "$1" --argjson low "$(( $(date +%s%3N) + 364 * 86400000 ))" \
+        --argjson high "$(( $(date +%s%3N) + 366 * 86400000 ))" '.claudeAiOauth
+        | keys == ["accessToken", "expiresAt", "refreshToken", "scopes"] and .accessToken == $token
+        and .refreshToken == null and .scopes == ["user:inference"] and .expiresAt > $low and .expiresAt < $high' \
+        "$HOME/.claude/.credentials.json"
+}
+logged_in() { (cd / && "$REAL_CLAUDE" auth status </dev/null 2>/dev/null | jq -r .loggedIn); }
 printf 'sk-ant-oat01-T1-secret\n' | "$SCRIPT" key add tok > "$T/out" 2>&1
 check "token: known by its prefix, kept in CLAUDE_CODE_OAUTH_TOKEN alone" \
     '[ "$(jq -c ".env | keys" "$TOK")" = "[\"CLAUDE_CODE_OAUTH_TOKEN\"]" ] && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$TOK")" = sk-ant-oat01-T1-secret ]'
@@ -608,25 +618,35 @@ check "token: the file is private" '[ "$(stat -c %a "$TOK")" = 600 ]'
 check "token: add prints no token" no_secret
 "$SCRIPT" list > "$T/out" 2>&1
 check "token: listed as a long-lived token" 'grep -qE "^  tok +long-lived token +token " "$T/out"'
+# Beside the login, .credentials.json holds the logins of MCP servers, which are no account's.
+jq '.mcpOAuth = {srv: {accessToken: "M-access"}} | .organizationUuid = "org-of-a-0000"' "$HOME/.claude/.credentials.json" \
+    > "$T/credentials" && cat "$T/credentials" > "$HOME/.claude/.credentials.json"
 (cd / && "$SCRIPT" tok) > "$T/out" 2>&1
 check "token: switched, and said Remote Control doesn't run on it" \
     'grep -q "^Switched to tok, a long-lived token. Remote Control doesn.t run on one" "$T/out"'
-check "token: in settings, the gateway entries emptied" \
-    '[ "$(env_of CLAUDE_CODE_OAUTH_TOKEN)" = sk-ant-oat01-T1-secret ] \
-    && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_SONNET_MODEL'
-check "token: claude takes it before the login" '[ "$(auth_method)" = oauth_token ]'
-check "token: marked, the login untouched" 'marked tok && [ "$(live_access)" = A-access ]'
+check "token: the login of .credentials.json, as such a login comes" 'token_login_is sk-ant-oat01-T1-secret'
+check "token: out of settings.json, the gateway entries there emptied" \
+    '! grep -q sk-ant-oat "$SETTINGS" && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_DEFAULT_SONNET_MODEL'
+check "token: claude is signed in with it" '[ "$(auth_method)" = claude.ai ] && [ "$(logged_in)" = true ]'
+check "token: marked, the login it replaced kept by its account, no account of claude.ai named" \
+    'marked tok && [ "$(jq -r .login.claudeAiOauth.accessToken "$HOME"/.claude-accounts/a@example.com_*.json)" = A-access ] \
+    && [ "$(jq -c "[.oauthAccount, .hasCompletedOnboarding]" "$HOME/.claude.json")" = "[null,true]" ]'
+check "token: what is no login stays in .credentials.json, the rest of the login it replaced goes" \
+    '[ "$(jq -c "[.mcpOAuth, .organizationUuid]" "$HOME/.claude/.credentials.json")" = "[{\"srv\":{\"accessToken\":\"M-access\"}},null]" ]'
 check "token: the account question off for new sessions" '[ "$(env_of CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG)" = 1 ]'
 check "token: the switch prints no token" no_secret
 "$SCRIPT" tok > "$T/out" 2>&1
 check "token: the same token again" 'grep -q "Already on tok" "$T/out"'
 "$SCRIPT" b@example.com > "$T/out" 2>&1
-check "token to a login: the token emptied, not taken out" '[ "$(live_access)" = B-access ] && emptied CLAUDE_CODE_OAUTH_TOKEN'
+check "token to a login: the login in its place, its account named, the token still kept" \
+    '[ "$(live_access)" = B-access ] && [ "$(jq -r .oauthAccount.emailAddress "$HOME/.claude.json")" = b@example.com ] \
+    && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$TOK")" = sk-ant-oat01-T1-secret ] && marked b@example.com'
 check "token to a login: claude takes the login" '[ "$(auth_method)" = claude.ai ]'
 "$SCRIPT" tok >/dev/null 2>&1
 "$SCRIPT" gw1 > "$T/out" 2>&1
-check "token to a gateway key: the token emptied" \
-    '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G1-secret ] && emptied CLAUDE_CODE_OAUTH_TOKEN && marked gw1'
+check "token to a gateway key: the key in settings.json, which claude takes before the token, still the login" \
+    '[ "$(env_of ANTHROPIC_AUTH_TOKEN)" = G1-secret ] && marked gw1 && token_login_is sk-ant-oat01-T1-secret \
+    && [ "$(auth_method)" = oauth_token ]'
 printf 'sk-ant-oat01-T2-secret\n' | "$SCRIPT" key add tok2 --base-url https://gw.example > "$T/out" 2>&1
 check "token: an option of a gateway is refused" \
     '[ ! -e "$HOME/.claude-accounts/key_tok2.json" ] && grep -q "A long-lived token goes to the Anthropic API as it is" "$T/out"'
@@ -635,11 +655,15 @@ check "token: --token keeps one whatever it starts with" \
     '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_tok3.json")" = other-T3-secret ]'
 printf 'x\n' | "$SCRIPT" key add like-tok --like tok > "$T/out" 2>&1
 check "token: --like a token is refused" '[ ! -e "$HOME/.claude-accounts/key_like-tok.json" ] && grep -q "tok is a long-lived token" "$T/out"'
-"$SCRIPT" tok >/dev/null 2>&1
+"$SCRIPT" tok > "$T/out" 2>&1
+check "a gateway key to the token that is the login behind it: the key emptied, the login as it was" \
+    'grep -q "^Switched to tok, a long-lived token" "$T/out" && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \
+    && token_login_is sk-ant-oat01-T1-secret && marked tok'
 printf 'sk-ant-oat01-T4-secret\n' | "$SCRIPT" key renew tok > "$T/out" 2>&1
-check "token renew: the new token, in settings too, in the same entry" \
+check "token renew: the new token in the same entry, and in the login" \
     '[ "$(jq -c ".env" "$TOK")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"sk-ant-oat01-T4-secret\"}" ] \
-    && [ "$(env_of CLAUDE_CODE_OAUTH_TOKEN)" = sk-ant-oat01-T4-secret ] && marked tok'
+    && token_login_is sk-ant-oat01-T4-secret && ! grep -q sk-ant-oat "$SETTINGS" && marked tok \
+    && grep -q "^Renewed tok. Running sessions take the new token at their next request.$" "$T/out"'
 check "token renew: prints no token" no_secret
 mkdir -p "$HOME/.claude-accounts/.usage"
 printf '{"rejected": 1}\n' > "$HOME/.claude-accounts/.usage/key_tok3.json"
@@ -653,32 +677,64 @@ rm -f "$T/calls"
 "$SCRIPT" login tok > "$T/out" 2>&1
 check "login with a token: refused, says what renews it" \
     'grep -q "tok is a long-lived token, it has no sign-in" "$T/out" && grep -q "key renew tok" "$T/out" && [ ! -e "$T/calls" ]'
+# The token Claude Code is signed in with would come back as an account at the next run: it goes once another is in use.
+"$SCRIPT" key remove tok > "$T/out" 2>&1
+check "token remove while it's the login: refused, it stays" \
+    'grep -q "tok is the account Claude Code is on: switch to another one before you remove it." "$T/out" && [ -f "$TOK" ] \
+    && token_login_is sk-ant-oat01-T4-secret'
+"$SCRIPT" delete tok > "$T/out" 2>&1
+check "token delete while it's the login: refused too" \
+    'grep -q "tok is the account Claude Code is on: switch to another one before you delete it." "$T/out" && [ -f "$TOK" ]'
 # A token another tool writes in settings.json, or one written there by hand: kept as an account first.
 set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T7-secret"'
 "$SCRIPT" list > "$T/out" 2>&1
 check "an unkept token: kept as long-lived token" \
     '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_long-lived_token.json")" = sk-ant-oat01-T7-secret ] \
     && grep -q "held a long-lived token no account kept: it is kept as long-lived token" "$T/out" && marked "long-lived token"'
+check "an unkept token in settings.json: its own entry there is no override" '! grep -q "which claude uses before" "$T/out"'
+set_env '.apiKeyHelper = "echo helper"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "an unkept token in settings.json: apiKeyHelper goes before it there, said" \
+    'grep -q "sets apiKeyHelper, which claude uses before long-lived token" "$T/out"'
+set_env 'del(.apiKeyHelper)'
 check "an unkept token: prints no token" no_secret
 "$SCRIPT" key remove "long-lived token" > "$T/out" 2>&1
-check "token remove: the active one emptied in settings" \
+check "token remove: the active one emptied in settings, the login behind it in use again" \
     'grep -q "^Removed the long-lived token long-lived token, and emptied its entries" "$T/out" && emptied CLAUDE_CODE_OAUTH_TOKEN \
-    && marked b@example.com'
-# Behind a token, what settings.json sets that claude takes first: apiKeyHelper, not CLAUDE_CODE_OAUTH_TOKEN itself.
+    && marked tok'
+# A token an older claude-switch put in settings.json goes to .credentials.json at the next switch to it.
+"$SCRIPT" b@example.com >/dev/null 2>&1
+set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T4-secret"'
+"$SCRIPT" tok > "$T/out" 2>&1
+check "a token in settings.json, as an older version put it there: the login now, emptied there" \
+    'grep -q "^Switched to tok, a long-lived token" "$T/out" && token_login_is sk-ant-oat01-T4-secret \
+    && emptied CLAUDE_CODE_OAUTH_TOKEN && marked tok \
+    && [ "$(jq -r .login.claudeAiOauth.accessToken "$HOME"/.claude-accounts/b@example.com_*.json)" = B-access ]'
+# Behind a token, what settings.json sets that claude takes first: apiKeyHelper and a profile, which go before any
+# login, not CLAUDE_CODE_OAUTH_TOKEN emptied.
 "$SCRIPT" tok >/dev/null 2>&1
 "$SCRIPT" list > "$T/out" 2>&1
 check "token: its own entry is no override" '! grep -q "which claude uses before" "$T/out"'
 set_env '.apiKeyHelper = "echo helper"'
 "$SCRIPT" list > "$T/out" 2>&1
 check "token: apiKeyHelper goes before it, said" 'grep -q "sets apiKeyHelper, which claude uses before tok" "$T/out"'
-set_env 'del(.apiKeyHelper)'
+set_env 'del(.apiKeyHelper) | .env.ANTHROPIC_PROFILE = "work"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: a profile goes before it, as before any login, said" \
+    'grep -q "sets ANTHROPIC_PROFILE, which claude uses before tok" "$T/out"'
+set_env 'del(.env.ANTHROPIC_PROFILE)'
 ANTHROPIC_API_KEY=shell-key "$SCRIPT" b@example.com >/dev/null 2>&1
 ANTHROPIC_API_KEY=shell-key "$SCRIPT" tok > "$T/out" 2>&1
 check "token: an API key in the shell that settings.json doesn't cancel, warned" \
     'grep -q "ANTHROPIC_API_KEY is set in this shell" "$T/out"'
 CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" b@example.com >/dev/null 2>&1
 CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" tok > "$T/out" 2>&1
-check "token: another token in the shell, no warning, settings.json goes first" '! grep -q "set in this shell" "$T/out"'
+check "token: another token in the shell that settings.json empties, no warning" '! grep -q "set in this shell" "$T/out"'
+set_env 'del(.env.CLAUDE_CODE_OAUTH_TOKEN)'
+CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" b@example.com >/dev/null 2>&1
+CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" tok > "$T/out" 2>&1
+check "token: another token in the shell that nothing empties, warned: claude takes it before the login" \
+    'grep -q "CLAUDE_CODE_OAUTH_TOKEN is set in this shell" "$T/out"'
 
 # Each group keeps a key once: own and proxy keep the same key as accounts of their own.
 fresh both-groups

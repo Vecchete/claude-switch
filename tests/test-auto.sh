@@ -771,13 +771,16 @@ kill "$TOK_PID" 2>/dev/null
 rm -f "$TOK_RECORD"
 open_session
 "$SCRIPT" watch > "$T/out" 2>&1
-check "token: once no session has Remote Control on, the machine goes to it" \
-    'marked tok && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$SETTINGS")" = T3-secret ] && grep -q "^Switched to tok: " "$T/out"'
+check "token: once no session has Remote Control on, the machine goes to it, as the login" \
+    'marked tok && [ "$(jq -r .claudeAiOauth.accessToken "$HOME/.claude/.credentials.json")" = T3-secret ] \
+    && ! grep -q T3-secret "$SETTINGS" && grep -q "^Switched to tok: " "$T/out"'
+check "token: nothing to bring Remote Control back there, where it can't run" '[ ! -e "$STORE/.remote.json" ]'
 answer_headers /v1/messages T3-secret 429 "$(unified 1.0 $(($(now) + 2 * DAY)) rejected)"
 old_switch
 hook '{"session_id": "t1", "error": "rate_limit", "last_assistant_message": "You have hit your limit"}'
-check "token: a limit a session meets on it moves the machine on, the token emptied" \
-    '[ "$RC" -eq 2 ] && marked p@example.com && refused key_tok && [ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$SETTINGS")" = "" ]'
+check "token: a limit a session meets on it moves the machine on, the login of the account in place of the token" \
+    '[ "$RC" -eq 2 ] && marked p@example.com && refused key_tok \
+    && [ "$(jq -r .claudeAiOauth.accessToken "$HOME/.claude/.credentials.json")" = P3-token ]'
 check "token: refused until its week resets, as its headers say" \
     '[ "$(jq -r .phrase "$STORE/.usage/key_tok.refused.json")" = "reached its weekly limit" ]'
 close_session

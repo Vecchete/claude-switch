@@ -4,7 +4,8 @@ Claude Code can reach Claude through an LLM gateway such as LiteLLM instead of a
 key, the URL and the model names of the gateway go in the `env` of `~/.claude/settings.json`, and Claude
 Code takes that key before the claude.ai login. claude-switch keeps such a key as an account, so a
 switch moves between gateway keys and claude.ai accounts the same way. It keeps a
-[long-lived token](#a-long-lived-token) of a subscription, which `claude setup-token` prints, the same way too.
+[long-lived token](#a-long-lived-token) of a subscription, which `claude setup-token` prints, the same way too,
+and a switch makes that token the login.
 
 ## What a key holds
 
@@ -108,11 +109,17 @@ gateway key never takes it with `key renew`. In the prompt, `a` then `t` asks fo
 a new token, `key remove NAME` forgets it, and `list` shows it as `token`, with `long-lived token` in place of an
 email.
 
-A switch to it puts the token in the `env` of `settings.json` and empties the gateway entries there, a switch
-away empties it to `""`. Running sessions follow both ways at their next request, as with a key: checked with
-Claude Code 2.1.339, which took the token in, then lost it to `Not logged in` once emptied, then took it again.
-The claude.ai login in `~/.claude` stays as it was. `claude auth status` says `oauth_token` while the token is
-the active account.
+A switch to it puts the token in `~/.claude/.credentials.json` as the login, in place of the claude.ai one, which
+is saved to its account first. It goes there as a login without a refresh token: the token as the access token, a
+year ahead, for inference only. `~/.claude.json` names no claude.ai account then. The gateway entries of
+`settings.json` are emptied, `CLAUDE_CODE_OAUTH_TOKEN` too, so nothing there goes before it. So every session that
+reads `.credentials.json` follows the switch, also one in a sandbox that copied `settings.json` once, as Yep
+Anywhere's does. `claude auth status` says `claude.ai` while the token is in use, checked with Claude Code 2.1.340.
+A switch away puts the login of the other account in its place, and the token stays kept.
+
+`key remove NAME` and `delete NAME` refuse the token Claude Code is signed in with, since the next run would keep
+it again: switch to another account first. A token another program writes in `settings.json`, or an older
+claude-switch did, is still the account in use, and a switch to it moves it to the login.
 
 What it has left is read from the `anthropic-ratelimit-unified-*` headers the Anthropic API answers with, since
 the usage endpoint refuses such a token: a request with the token that asks for no output, which counts a few
@@ -128,8 +135,8 @@ until the account in use runs out. Its claude.ai connectors don't load either. M
 Claude Code can also be signed in with a long-lived token in `~/.claude/.credentials.json`, as the login itself:
 one without a refresh token. That token is no claude.ai account's login, even where `~/.claude.json` still names
 an account, so claude-switch keeps it as a long-lived token, named `long-lived token`, and says so once. It's the
-account in use while Claude Code is signed in with it, and a switch to it later puts it in `settings.json`. A
-switch to a claude.ai account writes its own login over the token there, which is why it's kept first. A login
+account in use while Claude Code is signed in with it, and a switch to it later puts it back there. A switch to a
+claude.ai account writes its own login over the token there, which is why it's kept first. A login
 there that no account keeps, and that claude-switch can't name, stops the switch instead:
 
 ```text

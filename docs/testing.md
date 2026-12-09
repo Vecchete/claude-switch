@@ -191,6 +191,10 @@ real services and apps:
   systemd 255 with its sandbox, `CAP_SYS_PTRACE` and `ptrace` added, the claude-switch-remote service answered
   the stand-in of its suite, which draws the question the same way, and refused another dialog and a move from
   an account not kept.
+- Claude Code 2.1.340, offline in a container, with a long-lived token as the login of `.credentials.json`, no
+  refresh token, a year ahead, `user:inference`, and no account in `.claude.json`: `claude auth status` says
+  `loggedIn` and `claude.ai`. Another token in `CLAUDE_CODE_OAUTH_TOKEN` of `settings.json` goes before it,
+  `oauth_token`, and `""` there leaves the login in use. `test-keys.sh` checks the first with the real `claude`.
 - Claude Code 2.1.339, with a long-lived token of `claude setup-token` in a configuration folder of its own: an
   interactive session started on `CLAUDE_CODE_OAUTH_TOKEN` in the `env` of its `settings.json` answered, said
   `Not logged in` at its next message once the entry was emptied to `""`, and answered again once the token was

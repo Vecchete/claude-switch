@@ -278,8 +278,12 @@ The kinds of its accounts, and the ways to add each:
 
 Claude Code signed in with a long-lived token in `~/.claude/.credentials.json`, a login without a refresh token, has
 no account of claude.ai: claude-switch keeps that token as a `long-lived-token`, the account in use, and a note says
-so. A switch to it later puts it in `settings.json`, where Claude Code takes it before the login. A switch never
-writes over a login there that no account keeps: it refuses, `unwritable`.
+so. A switch to it later puts it back there. A switch never writes over a login there that no account keeps: it
+refuses, `unwritable`.
+
+A `use` of a long-lived token puts it in `~/.claude/.credentials.json` as the login, as for a claude.ai account,
+and empties `CLAUDE_CODE_OAUTH_TOKEN` in `settings.json`. So the sessions that read `.credentials.json` follow it,
+one in a sandbox that copied `settings.json` once too.
 
 The id of a claude.ai account comes from its account and its organization, so it's the same when the account is
 signed in again after a `delete`. A key gets a random one when it's added.

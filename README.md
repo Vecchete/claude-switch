@@ -262,8 +262,9 @@ active mark stay.
 - **Claude Desktop**: its claude.ai session and the tokens of its Code tab. Desktop has to be closed for
   that, so when it's open, claude-switch asks whether to restart it, Yes by default, and an automatic
   switch restarts it without asking. See [docs/desktop.md](docs/desktop.md).
-- **A gateway key** or **a long-lived token**: its entries in the `env` of `~/.claude/settings.json`. See
-  [Gateway keys](#gateway-keys).
+- **A gateway key**: its entries in the `env` of `~/.claude/settings.json`. See [Gateway keys](#gateway-keys).
+- **A long-lived token**: the login in `~/.claude/.credentials.json`, as for a claude.ai account, and no account
+  in `~/.claude.json`. See [Gateway keys](#gateway-keys).
 
 When `~/.claude.json` or the login in `~/.claude` is a symbolic link, to a file a dev container shares with
 another user for instance, the switch writes the file the link stands for, with its mode, owner and group, and
@@ -295,8 +296,8 @@ While a key is among the accounts, claude-switch also sets `CLAUDE_CODE_DISABLE_
 key. claude.ai in Chrome and Claude Desktop stay on their account. [docs/gateway-keys.md](docs/gateway-keys.md)
 explains the rest.
 
-A long-lived token, which `claude setup-token` prints for a machine without a browser, is kept the same way, in
-`CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code takes before the claude.ai login:
+A long-lived token, which `claude setup-token` prints for a machine without a browser, is kept the same way. A
+switch to it puts it in `~/.claude/.credentials.json` as the login, so every session that reads that file follows:
 
 ```bash
 claude-switch key add ci                      # paste the token, sk-ant-oat01-...

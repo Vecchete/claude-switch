@@ -69,6 +69,12 @@ SIGNED_IN='.claudeAiOauth.accessToken | type == "string" and length > 0'
 # A login claude renews, with its refresh token: the login of a claude.ai account. One signed in without it is a
 # long-lived token, which claude setup-token makes, see keep_live_token.
 RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
+# The login a long-lived token goes in .credentials.json as, from its account in $account: the token as the access
+# token, no refresh token, so claude never tries to renew it, a year ahead, the most such a token lasts, and inference,
+# the one scope it has. claude takes it as the login of a subscription, and every session that reads .credentials.json
+# follows a switch to it, one in a sandbox that copied settings.json once too.
+TOKEN_LOGIN='{claudeAiOauth: {accessToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN, refreshToken: null,
+    expiresAt: ((now | floor) * 1000 + 31536000000), scopes: ["user:inference"]}}'
 
 # What belongs to the account in .credentials.json: what claude's own logout deletes with the login
 # (2.1.314). mcpOAuth and the rest never move.
@@ -87,8 +93,9 @@ DROP_CACHES='del(.managedSettingsNoticeSeenOrg, .additionalModelOptionsCache,
 
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there
 # goes before the claude.ai login, and the model names and the URL belong to the gateway. A switch
-# replaces all of them, the other entries of env stay. A long-lived token, from claude setup-token, is a key
-# account too, its token in CLAUDE_CODE_OAUTH_TOKEN, which claude also takes before the claude.ai login. The model
+# replaces all of them, the other entries of env stay. A long-lived token, from claude setup-token, is kept as a key
+# account too, its token in CLAUDE_CODE_OAUTH_TOKEN, which claude takes before the claude.ai login when another
+# program writes it there: a switch puts it in .credentials.json instead, see TOKEN_LOGIN. The model
 # names are every one Claude Code reads (code.claude.com/docs/en/env-vars, 2026-12-09): the model, the small fast
 # one, the default of new sessions, what each alias resolves to with the name, the description and the capabilities
 # the /model picker shows for it, a custom entry of the picker with the same three, and the model of auto mode.
@@ -344,11 +351,11 @@ sends its last reply again, which the Claude app may not show, or carries on whe
 claude-switch names the sessions it can't bring back. While one it can't reach has Remote Control on,
 automatic switching doesn't go to a better claude.ai account, only away from one that runs out.
 
-A long-lived token goes in the env of ~/.claude/settings.json too, in CLAUDE_CODE_OAUTH_TOKEN, which
-claude takes before the claude.ai login. It ranks as the plan it was made on, and what it has left is
-read from the headers of a request to the Anthropic API that asks for no output. Remote Control doesn't
-run on it: automatic switching doesn't go to it while a session has Remote Control on and the account
-in use has room.
+A long-lived token goes in ~/.claude/.credentials.json, as the login of a subscription, so every session
+that reads that file follows a switch to it. It ranks as the plan it was made on, and what it has left
+is read from the headers of a request to the Anthropic API that asks for no output. Remote Control
+doesn't run on it: automatic switching doesn't go to it while a session has Remote Control on and the
+account in use has room.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page of
 the Claude Console shows it.
@@ -441,8 +448,7 @@ live_token() {
 
 # A long-lived token Claude Code is signed in with in .credentials.json would be lost by the next switch to a claude.ai
 # account, which writes its own login there. So it's kept first, as key add --token keeps one, named after its kind,
-# with a number when that name is taken. A switch to it later puts it in settings.json, where claude takes it before
-# the login.
+# with a number when that name is taken. A switch to it later puts it back there.
 keep_live_token() {
     local name file
     token_login || return 0
@@ -1076,12 +1082,17 @@ switch_to_key() {
     dialog_off
     warn_environment "$file"
     remind_overrides "$file"
-    if is_token "$file"; then
+    printf 'Switched to %s, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.\n' "$LABEL"
+}
+
+# What a switch to the login FILE says once it's done. FILE
+say_switched() {
+    if is_token "$1"; then
         printf "Switched to %s, a long-lived token. Remote Control doesn't run on one, and claude.ai in Chrome and\n" \
             "$LABEL"
         printf 'Claude Desktop stay on their account.\n'
     else
-        printf 'Switched to %s, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.\n' "$LABEL"
+        printf 'Switched to %s.\n' "$LABEL"
     fi
 }
 
@@ -1252,9 +1263,10 @@ key_new() {
 }
 
 # A new token for the gateway key NAME, in the variable its token is in. Its URL and model names stay, and
-# settings.json takes the new token too when NAME is the active key. A long-lived token gets a new one the same way.
+# settings.json takes the new token too when NAME is the active key. A long-lived token gets a new one the same way,
+# and .credentials.json takes it when Claude Code is signed in with that token.
 key_renew() {
-    local file active="" token=""
+    local file active="" login="" token=""
     file=$(require_account "$1") || exit 1
     is_key "$file" || fail invalid "$1 is a claude.ai account, renew it with: claude-switch login $(printf %q "$1")"
     read_account "$file"
@@ -1270,6 +1282,7 @@ key_renew() {
             "account of its own: claude-switch key add NAME"
     fi
     [ "$(live_key || true)" != "$file" ] || active=yes
+    [ "$(live_token || true)" != "$file" ] || login=yes
     CLAUDE_SWITCH_TOKEN=$TOKEN jq ".env |= if ($KEY_SET | .ANTHROPIC_AUTH_TOKEN) != null
         then .ANTHROPIC_AUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN elif ($KEY_SET | .ANTHROPIC_API_KEY) != null
         then .ANTHROPIC_API_KEY = env.CLAUDE_SWITCH_TOKEN else .CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN end" \
@@ -1278,8 +1291,13 @@ key_renew() {
     forget_refusal "$file"
     # A token the API refused at its last reading is known by that reading: the new one starts without it.
     [ -z "$token" ] || forget_reading "$file"
-    if [ -n "$active" ]; then
-        set_key_env "$file"
+    if [ -n "$login" ]; then
+        lock_live
+        apply_account "$file"
+        release_locks
+    fi
+    [ -z "$active" ] || set_key_env "$file"
+    if [ -n "$active$login" ]; then
         printf 'Renewed %s. Running sessions take the new token at their next request.\n' "$LABEL"
     else
         printf 'Renewed the %s %s.\n' "$(key_noun "$file")" "$LABEL"
@@ -1287,12 +1305,14 @@ key_renew() {
 }
 
 # Forgets the gateway key NAME. The active key is emptied in settings.json first, as on a switch to the
-# claude.ai login.
+# claude.ai login. A long-lived token Claude Code is signed in with stays: the next run would keep it again.
 key_remove() {
     local file noun
     file=$(require_account "$1") || exit 1
     is_key "$file" || fail invalid "$1 is a claude.ai account. To forget it: claude-switch delete $(printf %q "$1")"
     read_account "$file"
+    [ "$file" != "$(live_token || true)" ] \
+        || fail active "$LABEL is the account Claude Code is on: switch to another one before you remove it."
     noun=$(key_noun "$file")
     CHANGED=yes
     if [ "$(live_key || true)" = "$file" ]; then
@@ -1412,17 +1432,22 @@ APPROVE_MOVES='if $moves == {} then . else
 # Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside
 # first and renamed after, since running sessions read them at any moment: a failure on the way leaves
 # the previous account whole, never half a switch. Each is written behind its symbolic link, with its mode,
-# owner and group.
+# owner and group. A long-lived token goes there as TOKEN_LOGIN, and ~/.claude.json names no account of claude.ai
+# then, as when claude is signed in with one. FILE
 apply_account() {
-    local stopped="" credentials config
+    local stopped="" credentials config login='$account[0].login' named
+    named=".oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES"
+    if is_token "$1"; then
+        login=$TOKEN_LOGIN
+        named='del(.oauthAccount)'
+    fi
     credentials=$(real_path "$CREDENTIALS")
     config=$(real_path "$CONFIG")
     [ -f "$credentials" ] || printf '{}\n' > "$credentials"
     [ -f "$config" ] || printf '{}\n' > "$config"
     WRITING=("$credentials.switch" "$config.switch")
-    jq --slurpfile account "$1" "$DROP_LOGIN + \$account[0].login" "$credentials" > "$credentials.switch"
-    jq --slurpfile account "$1" --argjson moves "$(account_moves)" \
-        "$DROP_CACHES | .oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES" "$config" > "$config.switch"
+    jq --slurpfile account "$1" "$DROP_LOGIN + $login" "$credentials" > "$credentials.switch"
+    jq --slurpfile account "$1" --argjson moves "$(account_moves)" "$DROP_CACHES | $named" "$config" > "$config.switch"
     # A stop between the renames would leave the login of one account under the name of the other, so
     # it waits until both are done.
     trap 'stopped=1' TERM INT HUP
@@ -1525,13 +1550,17 @@ desktop_switch() {
 # claude.ai login, and what settings.json sets, "" too, goes before the shell. CLAUDE_CONFIG_DIR takes
 # another folder altogether.
 warn_environment() {
-    local var value
+    local var value account=$1
     [ -z "${CLAUDE_CONFIG_DIR:-}" ] \
         || warn "CLAUDE_CONFIG_DIR is set in this shell, a claude started from here doesn't follow the switch."
+    # A long-lived token is the login: each of them goes before it.
+    ! is_token "$1" || account=/dev/null
     for var in CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_AUTH_TOKEN \
         ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN; do
-        # The token of a key, and what claude ranks after it, doesn't count.
-        ! jq -e --arg var "$var" '.env[$var] // "" | length > 0' "$1" >/dev/null 2>&1 || break
+        # The token of a key, and what claude ranks after it, doesn't count. Read with -n, since jq 1.6 says yes to
+        # -e on an empty input.
+        ! jq -en --arg var "$var" --slurpfile account "$account" '$account[0].env[$var] // "" | length > 0' \
+            >/dev/null 2>&1 || break
         value=${!var:-}
         case ${value,,} in
             ""|0|false|no|off) continue ;;
@@ -1544,13 +1573,17 @@ warn_environment() {
 # What settings.json sets that claude takes before the account FILE, ranked as claude ranks them: a cloud
 # provider before everything, then a gateway token, then apiKeyHelper, CLAUDE_CODE_OAUTH_TOKEN and a
 # profile named in ANTHROPIC_PROFILE, then the claude.ai login. A gateway key that sends only headers
-# ranks with the login, a long-lived token with CLAUDE_CODE_OAUTH_TOKEN, its own entry.
+# ranks with the login, and so does a long-lived token, which a switch makes the login, but with
+# CLAUDE_CODE_OAUTH_TOKEN where settings.json holds it there, as another program writes it.
 remind_overrides() {
     local rank=7 override
     read_account "$1"
     if is_key "$1"; then
-        rank=$(jq -r ".env | $KEY_SET | if (.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // \"\") != \"\" then 2
-            elif (.CLAUDE_CODE_OAUTH_TOKEN // \"\") != \"\" then 5 else 7 end" "$1")
+        rank=$(jq -r -s --slurpfile account "$1" "(\$account[0].env | $KEY_SET) as \$key
+            | if (\$key.ANTHROPIC_AUTH_TOKEN // \$key.ANTHROPIC_API_KEY // \"\") != \"\" then 2
+            elif \$key.CLAUDE_CODE_OAUTH_TOKEN != null
+                and \$key.CLAUDE_CODE_OAUTH_TOKEN == ((.[0] // {}) | .env.CLAUDE_CODE_OAUTH_TOKEN) then 5
+            else 7 end" "$SETTINGS" 2>/dev/null) || rank=7
     fi
     override=$(jq -r -s --argjson rank "$rank" '(.[0] // {}) as $settings | ($settings.env // {}) as $vars
         | [(("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
@@ -1562,11 +1595,13 @@ remind_overrides() {
     [ -z "$override" ] || warn "~/.claude/settings.json sets $override, which claude uses before $LABEL."
 }
 
+# Puts the machine on FILE: a gateway key in settings.json, see switch_to_key, a claude.ai account or a long-lived
+# token in .credentials.json, as the login, the active key out of settings.json then. FILE
 switch_to() {
     local file=$1 ends key previous names
     previous=$(active_file || true)
     read_account "$file"
-    if is_key "$file"; then
+    if is_key "$file" && ! is_token "$file"; then
         switch_to_key "$file" "$previous"
         return 0
     fi
@@ -1574,7 +1609,7 @@ switch_to() {
     # The active key goes out of settings.json once the login is in place.
     key=$(live_key || true)
     [ -z "$key" ] || require_writable_settings
-    if [ "$file" = "$(live_file || true)" ]; then
+    if [ "$file" = "$(live_file || live_token || true)" ]; then
         if [ -n "$key" ]; then
             set_key_env
             CHANGED=yes
@@ -1583,7 +1618,7 @@ switch_to() {
             dialog_off
             warn_environment "$file"
             remind_overrides "$file"
-            printf 'Switched to %s.\n' "$LABEL"
+            say_switched "$file"
         else
             landed "$file" "$previous"
             printf 'Already on %s.\n' "$LABEL"
@@ -1607,10 +1642,11 @@ switch_to() {
     fi
     lock_live
     save_live
-    remote_save
+    # Remote Control can't run on a long-lived token, nothing brings it back there.
+    is_token "$file" || remote_save
     apply_account "$file"
     release_locks
-    [ "$(live_file || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
+    [ "$(live_file || live_token || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
     [ -z "$key" ] || set_key_env
     CHANGED=yes
     landed "$file" "$previous"
@@ -1619,7 +1655,11 @@ switch_to() {
     warn_environment "$file"
     remind_overrides "$file"
     check_login_keys
-    printf 'Switched to %s.\n' "$LABEL"
+    say_switched "$file"
+    # claude.ai in Chrome, Claude Desktop and Remote Control follow a claude.ai account. A long-lived token has none.
+    if is_token "$file"; then
+        return 0
+    fi
     web_switch "$file"
     desktop_switch "$file"
     remote_follow
@@ -1788,6 +1828,9 @@ delete_account() {
     [ -z "$JSON" ] || [ "$file" != "$(active_file || true)" ] \
         || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."
     if is_key "$file"; then
+        # A long-lived token Claude Code is signed in with: the next run would keep it again.
+        [ "$file" != "$(live_token || true)" ] \
+            || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."
         if [ "$(live_key || true)" = "$file" ]; then
             set_key_env
             emptied=", and emptied its entries in ~/.claude/settings.json"
