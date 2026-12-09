@@ -52,7 +52,7 @@ An answer that ends well:
 | `usage` | the call itself is wrong |
 | `busy` | another run holds the store |
 | `not-found` | no such account, group, method or sign-in |
-| `exists` | that name, or that same credential, is kept already: `error.account` is the id of the account that keeps the credential |
+| `exists` | that name is taken, or the group keeps that same credential already: `error.account` is the id of its account that keeps it |
 | `invalid` | a secret, a field or a name doesn't do: `message` says how |
 | `refused` | the vendor or the gateway refused it |
 | `not-installed` | the AI tool the switch drives isn't installed |
@@ -178,9 +178,10 @@ answers from the readings kept, and reads nothing.
 printf '%s\n' "$KEY" | claude-switch add --method gateway-key --name team --field base_url=https://gw.example --json
 ```
 
-It refuses a second account with the same credential, `exists`, naming the account that keeps it. It switches
-to the new account with `--switch` alone. With rotation on in the active group, and the account added there, the
-new account ranks with the others at once.
+It refuses a second account with the same credential in the same group, `exists`, naming the account of that group
+that keeps it. The other group may keep the same key: each group keeps it once, as an account of its own. It
+switches to the new account with `--switch` alone. With rotation on in the active group, and the account added
+there, the new account ranks with the others at once.
 
 ## `login`
 
@@ -216,6 +217,13 @@ changing either.
 
 - An account is in one group. `add --group` and `login start --group` choose it, the active group when it's left
   out. `group move` moves one, with its readings.
+- Each group keeps a key once, so the same key can be an account of both groups, each with its own id, its own
+  readings and the entries its group owns. `add`, `group move` and the keeping of a key no account keeps refuse a
+  key only where the group keeps it already, `exists`. `delete` of one leaves the other, and `renew` renews the
+  one it names. A sign-in is kept once, in all the groups: its refresh token changes at each renewal, so a second
+  copy would hold a stale one.
+- The key in use is the account of the active group that keeps it, never one of the other group: a switch,
+  the saving of entries changed by hand and `held` go to that account alone.
 - A group exists once an account or a setting names it: `add`, `login start`, `auto`, `order` or `group move`.
 - `group use G` makes G active, on its first account with room when rotation is on in G, else on the account the
   machine was on when it left G, else on the first in the order of G. A G without an account is refused, `empty`, and nothing
@@ -223,8 +231,10 @@ changing either.
   with what another program wrote.
 - `use ID` of an account of another group makes that group active.
 - Leaving a group saves the entries of its account in use first, those the group owns.
-- A credential another program wrote that no account keeps is kept in the active group, with what that group
-  owns of it.
+- A credential another program wrote that no account of the active group keeps is kept in the active group, with
+  what that group owns of it, even when the other group keeps it. So a key in use that `group move` takes out of
+  the active group is kept there again, and a note names it: `group use` then puts the machine on the group it
+  went to.
 
 ### The groups of claude-switch
 
@@ -235,8 +245,8 @@ changing either.
 
 A switch to an account of `proxy`, the saving of its entries and the keeping of a key no account keeps touch only
 the four entries `proxy` owns: the model names in `settings.json` stay as the other program wrote them. Before
-there were groups, every account was in `own`, and stays there, a key another program wrote included, which
-`group move` takes to `proxy`.
+there were groups, every account was in `own`, and stays there, a key another program wrote included, which that
+program adds to `proxy` too.
 
 So that neither side empties what the other just wrote, a program that writes the model names of `proxy` moves
 the machine this way:

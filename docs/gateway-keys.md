@@ -205,6 +205,9 @@ name their key. Before any command, claude-switch saves those changes to the act
 never loses them. Two keys with exactly the same entries could not be told apart, so `key add`,
 `key import` and `key renew` refuse a second one.
 
+Only the keys of the group the machine is on count, see [the groups](protocol.md#groups): the group `proxy` may
+keep the same key as an account of its own, which never takes the entries of yours, nor yours its own.
+
 ## A token no account keeps
 
 A switch replaces the token in `settings.json`, so a token no account keeps would be lost. Another program may

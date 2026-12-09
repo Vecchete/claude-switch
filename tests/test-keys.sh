@@ -680,5 +680,39 @@ CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" b@example.com >/dev/null 2>&1
 CLAUDE_CODE_OAUTH_TOKEN=shell-token "$SCRIPT" tok > "$T/out" 2>&1
 check "token: another token in the shell, no warning, settings.json goes first" '! grep -q "set in this shell" "$T/out"'
 
+# Each group keeps a key once: own and proxy keep the same key as accounts of their own.
+fresh both-groups
+proxy_key() {
+    jq -n --arg name "$1" --arg token "$2" --arg base "$3" '{kind: "key", name: $name, id: ("0a0b0c0d0e0" + ($name | length
+        | tostring)), group: "proxy", env: {ANTHROPIC_AUTH_TOKEN: $token, ANTHROPIC_BASE_URL: $base}}' \
+        > "$HOME/.claude-accounts/key_$1.json"
+    chmod 600 "$HOME/.claude-accounts/key_$1.json"
+}
+proxy_key px X-secret https://x.example
+printf 'X-secret\n' | "$SCRIPT" key add mine --base-url https://x.example > "$T/out" 2>&1
+check "key add of a key proxy keeps: kept in own too, proxy's stays" \
+    '[ "$(jq -r "(.group // \"own\") + \" \" + .env.ANTHROPIC_AUTH_TOKEN" "$HOME/.claude-accounts/key_mine.json")" = "own X-secret" ] \
+    && [ "$(jq -r .group "$HOME/.claude-accounts/key_px.json")" = proxy ]'
+printf 'X-secret\n' | "$SCRIPT" key add again --base-url https://x.example > "$T/out" 2>&1
+check "key add of it in own again: refused" \
+    'grep -q "already kept as mine" "$T/out" && [ ! -e "$HOME/.claude-accounts/key_again.json" ]'
+printf 'Y-secret\n' | "$SCRIPT" key renew mine > "$T/out" 2>&1
+printf 'Y-secret\n' | "$SCRIPT" key renew px >> "$T/out" 2>&1
+check "key renew of each copy: both take the new key" \
+    '[ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_mine.json")" = Y-secret ] \
+    && [ "$(jq -r .env.ANTHROPIC_AUTH_TOKEN "$HOME/.claude-accounts/key_px.json")" = Y-secret ]'
+check "key renew of each copy: prints no token" no_secret
+# key import keeps the key in use in own, where proxy alone keeps it.
+proxy_key pz Z-secret https://z.example
+printf 'proxy\n' > "$HOME/.claude-accounts/.group"
+set_env '.env = {ANTHROPIC_AUTH_TOKEN: "Z-secret", ANTHROPIC_BASE_URL: "https://z.example"}'
+"$SCRIPT" key import mine-z > "$T/out" 2>&1
+check "key import of the key proxy keeps, in proxy: kept in own, proxy's still in use" \
+    '[ "$(jq -r "(.group // \"own\") + \" \" + .env.ANTHROPIC_AUTH_TOKEN" "$HOME/.claude-accounts/key_mine-z.json")" = "own Z-secret" ] \
+    && marked pz'
+"$SCRIPT" key import mine-z2 > "$T/out" 2>&1
+check "key import of it again: refused, own keeps it" \
+    'grep -q "already kept as mine-z" "$T/out" && [ ! -e "$HOME/.claude-accounts/key_mine-z2.json" ]'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

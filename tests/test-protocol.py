@@ -644,7 +644,7 @@ status, answer = run(home, "use", "b@example.com")
 check("use an account signed out: signed-out", status == 1 and code_of(answer) == "signed-out")
 
 # A store of an earlier version, with a token another program wrote in settings.json and an account named like a
-# command that came since: the first run gives ids, renames, and keeps the token in own, where it can be moved.
+# command that came since: the first run gives ids, renames, and keeps the token in own.
 home = fresh("upgrade")
 (home / ".claude-accounts" / "key_use.json").write_text(json.dumps({"kind": "key", "name": "use", "env": {
     "ANTHROPIC_AUTH_TOKEN": "sk-old-0123456789abcd", "ANTHROPIC_BASE_URL": "https://old.example"}}))
@@ -661,19 +661,168 @@ check("an account named like a command: renamed, and said", "use 2" in [account[
 adopted = by_detail(answer, "llm-proxy.example")
 check("the token another program wrote: kept in own, in use", len(adopted) == 1 and adopted[0]["group"] == "own"
       and adopted[0]["active"])
+mine = adopted[0] if adopted else {}
+MINE = next((home / ".claude-accounts").glob("key_llm-proxy.example*.json"))
+
+
+def account_of(answer, ident):
+    return next((account for account in (answer or {}).get("accounts", []) if account["id"] == ident), {})
+
+
+# A key is kept once in each group: the same key goes to proxy as an account of its own, and own keeps its copy.
 status, answer = run(home, "add", "--method", "gateway-key", "--name", "proxy-1", "--group", "proxy", "--field",
                      "base_url=https://llm-proxy.example", stdin=f"{PX}\n")
-check("its add to proxy: exists, naming it", status == 1 and code_of(answer) == "exists"
-      and answer["error"]["account"] == adopted[0]["id"])
-status, answer = run(home, "group", "move", adopted[0]["id"], "proxy")
-moved = json.loads(next((home / ".claude-accounts").glob("key_llm-proxy.example*.json")).read_text())
-check("moved to proxy: the model name another program wrote left out",
-      status == 0 and moved["env"] == {"ANTHROPIC_AUTH_TOKEN": PX, "ANTHROPIC_BASE_URL": "https://llm-proxy.example"})
-check("moved: a note says how the machine goes to proxy", any("group use proxy" in note for note in answer["notes"]))
+copy = (answer or {}).get("account") or {}
+check("the same key added to proxy: an account of proxy, with an id of its own, not in use", lambda: status == 0
+      and valid(answer, "account-answer") and copy["group"] == "proxy" and copy["id"] != mine["id"] and not copy["active"])
+check("...and own's copy stays as it was, with its model name", lambda: json.loads(MINE.read_text())["env"] == {
+    "ANTHROPIC_AUTH_TOKEN": PX, "ANTHROPIC_BASE_URL": "https://llm-proxy.example",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "proxy/sonnet"})
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "proxy-2", "--group", "proxy", "--field",
+                     "base_url=https://llm-proxy.example", stdin=f"{PX}\n")
+check("the same key to proxy again: exists, naming proxy's copy", lambda: status == 1 and code_of(answer) == "exists"
+      and answer["error"]["account"] == copy.get("id"))
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "own-2", "--field",
+                     "base_url=https://llm-proxy.example", stdin=f"{PX}\n")
+check("the same key to own again: exists, naming own's copy", lambda: status == 1 and code_of(answer) == "exists"
+      and answer["error"]["account"] == mine.get("id"))
+status, answer = run(home, "group", "move", mine.get("id", "none"), "proxy")
+check("own's copy moved to proxy, which keeps the key: exists, naming proxy's copy, nothing moved", lambda: status == 1
+      and code_of(answer) == "exists" and answer["error"]["account"] == copy.get("id")
+      and "group" not in json.loads(MINE.read_text()))
+
+# Lock: the machine goes to proxy's copy, then the other program writes its model names.
 status, answer = run(home, "group", "use", "proxy")
-check("group use proxy: on it, proxy active", status == 0 and answer["account"]["id"] == adopted[0]["id"]
+check("Lock: on proxy's copy, proxy active", lambda: status == 0 and answer["account"]["id"] == copy.get("id")
       and answer["group"]["active"] and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX
       and (home / ".claude-accounts" / ".group").read_text().strip() == "proxy")
+check("Lock: the model name of own's copy emptied", lambda: env_of(home).get("ANTHROPIC_DEFAULT_SONNET_MODEL") == "")
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": "lock/sonnet"})
+status, answer = run(home, "list", "--all-groups")
+check("list: proxy's copy in use, own's not, and own's may be deleted", lambda: status == 0
+      and answer["active"] == copy.get("id") and account_of(answer, copy.get("id")).get("active")
+      and not account_of(answer, mine["id"]).get("active") and account_of(answer, mine["id"]).get("removable"))
+check("own's copy never takes the model name written for proxy, nor proxy's copy", lambda:
+      json.loads(MINE.read_text())["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "proxy/sonnet"
+      and "ANTHROPIC_DEFAULT_SONNET_MODEL" not in stored(home, "proxy-1")["env"])
+
+# Unlock: the other program empties its model names, and own comes back as it was.
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": ""})
+status, answer = run(home, "group", "use", "own")
+check("Unlock: back on own's copy, with its model name", lambda: status == 0 and answer["account"]["id"] == mine["id"]
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX and env_of(home)["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "proxy/sonnet")
+set_env(home, {"ANTHROPIC_DEFAULT_OPUS_MODEL": "mine/opus"})
+status, answer = run(home, "list", "--all-groups")
+check("a model name changed by hand in own: saved to own's copy alone", lambda:
+      json.loads(MINE.read_text())["env"].get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "mine/opus"
+      and "ANTHROPIC_DEFAULT_OPUS_MODEL" not in stored(home, "proxy-1")["env"])
+
+
+def waiting(process):
+    """True once PROCESS waits for the store: its flock runs."""
+    for entry in pathlib.Path("/proc").iterdir():
+        try:
+            parent = int((entry / "stat").read_text().rpartition(")")[2].split()[1])
+            if parent == process.pid and (entry / "cmdline").read_bytes().startswith(b"flock\0"):
+                return True
+        except (OSError, ValueError, IndexError):
+            pass
+    return False
+
+
+# A run that waits for the store while another run takes the machine to proxy goes on in proxy: what it saves is
+# proxy's copy's, never own's.
+LOCK = str(home / ".claude-accounts" / ".lock")
+holder = subprocess.Popen(["flock", "-o", LOCK, "sleep", "60"])
+gone(lambda: subprocess.run(["flock", "-n", LOCK, "true"]).returncode != 0)
+waiter = subprocess.Popen([str(SCRIPT), "list", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          cwd="/", env={**BASE_ENV, "HOME": str(home)})
+check("a run that waits for the store: its flock runs", gone(lambda: waiting(waiter)))
+# What group use proxy and the other program wrote meanwhile.
+(home / ".claude-accounts" / ".group").write_text("proxy\n")
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": "lock/sonnet", "ANTHROPIC_DEFAULT_OPUS_MODEL": ""})
+holder.kill()
+holder.wait()
+output, errors = waiter.communicate(timeout=60)
+OUTPUTS.append(output + errors)
+check("...it saves nothing of proxy's into own's copy", lambda: waiter.returncode == 0
+      and json.loads(MINE.read_text())["env"].get("ANTHROPIC_DEFAULT_SONNET_MODEL") == "proxy/sonnet"
+      and json.loads(MINE.read_text())["env"].get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "mine/opus"
+      and json.loads(output)["active"] == copy.get("id"))
+set_env(home, {"ANTHROPIC_DEFAULT_SONNET_MODEL": ""})
+status, answer = run(home, "group", "use", "own")
+check("and own comes back with its model names", lambda: status == 0 and answer["account"]["id"] == mine["id"]
+      and env_of(home)["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "proxy/sonnet"
+      and env_of(home)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "mine/opus")
+
+# A new key at the gateway: each copy renewed.
+PX2 = "sk-proxy-new-0123456789ab"
+SECRETS.add(PX2)
+status, answer = run(home, "renew", copy.get("id", "none"), stdin=f"{PX2}\n")
+check("renew proxy's copy: its new key, the key in use left as it is", lambda: status == 0
+      and stored(home, "proxy-1")["env"]["ANTHROPIC_AUTH_TOKEN"] == PX2 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX)
+status, answer = run(home, "renew", mine.get("id", "none"), stdin=f"{PX2}\n")
+check("renew own's copy, the one in use: its new key, in settings.json too", lambda: status == 0
+      and json.loads(MINE.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"] == PX2 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX2)
+
+# Deleting one copy leaves the other.
+status, answer = run(home, "delete", copy.get("id", "none"))
+check("delete proxy's copy: gone, own's stays in use, settings.json as it was", lambda: status == 0
+      and not (home / ".claude-accounts" / "key_proxy-1.json").exists() and MINE.exists()
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == PX2 and env_of(home)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "mine/opus")
+
+# A key the group the machine is on doesn't keep is kept there, though the other group keeps it.
+OTHER = "sk-proxy-other-0123456789"
+SECRETS.add(OTHER)
+run(home, "add", "--method", "gateway-key", "--name", "proxy-3", "--group", "proxy", "--field",
+    "base_url=https://other.example", stdin=f"{OTHER}\n")
+status, answer = run(home, "group", "use", "proxy")
+set_env(home, {"ANTHROPIC_AUTH_TOKEN": PX2, "ANTHROPIC_BASE_URL": "https://llm-proxy.example"})
+status, answer = run(home, "list", "--all-groups")
+kept = [account for account in by_detail(answer or {"accounts": []}, "llm-proxy.example") if account["group"] == "proxy"]
+check("a key own alone keeps, written while proxy is in use: kept in proxy too, in use", lambda: status == 0
+      and len(kept) == 1 and kept[0]["active"] and kept[0]["id"] != mine["id"]
+      and not account_of(answer, mine["id"]).get("active"))
+
+# The key in use, moved out of the group the machine is on: that group keeps it again, and says so.
+run(home, "use", "proxy-3")
+status, answer = run(home, "group", "move", "proxy-3", "own")
+check("the key in use moved to own: moved", lambda: status == 0 and answer["account"]["group"] == "own")
+notes = (answer or {}).get("notes", [])
+status, answer = run(home, "list", "--all-groups")
+again = [account for account in by_detail(answer or {"accounts": []}, "other.example") if account["group"] == "proxy"]
+check("...and proxy, which the machine is on, keeps it again, in use, as a note of the move says", lambda:
+      len(again) == 1 and again[0]["active"] and any("keeps it as" in note for note in notes))
+
+# Another program that comes once the machine is back in own: the key it keeps in proxy goes to own too, with its
+# model names.
+home = fresh("both")
+KEY = "sk-both-0123456789abcd"
+SECRETS.add(KEY)
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "llm-proxy", "--group", "proxy", "--field",
+                     "base_url=https://both.example", stdin=f"{KEY}\n")
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "llm-proxy-own", "--field",
+                     "base_url=https://both.example", "--field", "default_sonnet_model=both/sonnet", "--field",
+                     "model=both/main", stdin=f"{KEY}\n")
+check("the key proxy keeps, added to own with model names: an account of own with them", lambda: status == 0
+      and answer["account"]["group"] == "own" and stored(home, "llm-proxy-own")["env"] == {
+          "ANTHROPIC_AUTH_TOKEN": KEY, "ANTHROPIC_BASE_URL": "https://both.example",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL": "both/sonnet", "ANTHROPIC_MODEL": "both/main"}
+      and stored(home, "llm-proxy")["env"] == {"ANTHROPIC_AUTH_TOKEN": KEY, "ANTHROPIC_BASE_URL": "https://both.example"})
+status, answer = run(home, "use", "llm-proxy-own")
+check("rotation in own can go to it: on it, with its model names, in own", lambda: status == 0
+      and answer["account"]["group"] == "own" and env_of(home)["ANTHROPIC_MODEL"] == "both/main"
+      and not (home / ".claude-accounts" / ".group").exists())
+
+# A long-lived token is own's alone: one written while proxy is in use is kept in own.
+run(home, "group", "use", "proxy")
+TOKEN = "sk-ant-oat01-written-0123456789"
+SECRETS.add(TOKEN)
+set_env(home, {"ANTHROPIC_AUTH_TOKEN": "", "ANTHROPIC_BASE_URL": "", "CLAUDE_CODE_OAUTH_TOKEN": TOKEN})
+status, answer = run(home, "list", "--all-groups")
+tokens = [account for account in (answer or {}).get("accounts", []) if account["kind"] == "long-lived-token"]
+check("a long-lived token written while proxy is in use: kept in own, the key in use", lambda: status == 0
+      and len(tokens) == 1 and tokens[0]["group"] == "own" and tokens[0]["active"])
 
 # Over everything above.
 check("every answer: one JSON object alone on the standard output", not NOT_ONE)

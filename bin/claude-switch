@@ -695,19 +695,33 @@ key_in_settings() {
     jq -e -s "(.[0] // {}) | .env // {} | $KEY_SET | ${1:-$KEY_TOKEN} | length > 0" "$SETTINGS" >/dev/null 2>&1
 }
 
-# The key account whose gateway entries are those in the env of settings.json. A key is known by its
-# credential, then by its URL, then by the rest, so entries changed by hand still name it, see
-# save_live_key. Fails with 1 when no key is there, 2 when the token there is kept by no account, or by
+# The group whose accounts the key in the env of settings.json belongs to: the group the machine is on, own for a
+# long-lived token, which only own keeps. Each group keeps a key once, so the same key can be an account of both, and
+# the one of this group is the key in use.
+key_group() {
+    if jq -e -s "(.[0] // {}) | .env // {} | $KEY_SET | .CLAUDE_CODE_OAUTH_TOKEN != null
+        and .ANTHROPIC_AUTH_TOKEN == null and .ANTHROPIC_API_KEY == null" "$SETTINGS" >/dev/null 2>&1; then
+        printf 'own\n'
+    else
+        printf '%s\n' "$ACTIVE_GROUP"
+    fi
+}
+
+# The key account of GROUP, key_group's by default, whose gateway entries are those in the env of settings.json. A
+# key is known by its credential, then by its URL, then by the rest, so entries changed by hand still name it, see
+# save_live_key. Fails with 1 when no key is there, 2 when the token there is kept by no account of the group, or by
 # several that can't be told apart. Headers without a token fail with 1: claude takes no key from them
 # before the login, and a proxy in front of claude.ai may want headers too. Tokens are compared inside
-# jq, never printed.
+# jq, never printed. [GROUP]
 live_key() {
-    local file score best=0 found=()
+    local file score best=0 found=() group=${1:-}
     key_in_settings "$KEY_CREDENTIAL" || return 1
+    [ -n "$group" ] || group=$(key_group)
     for file in "$STORE"/*.json; do
         # Within the entries its group owns: the model names in the env aren't those of a key of proxy.
         score=$(jq -r --slurpfile settings "$SETTINGS" --argjson own "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
-            "if .kind != \"key\" then 0 else (if (.group // \"own\") == \"own\" then \$own else \$proxy end) as \$owned
+            --arg group "$group" "if .kind != \"key\" or (.group // \"own\") != \$group then 0
+            else (if (.group // \"own\") == \"own\" then \$own else \$proxy end) as \$owned
             | (.env // {} | $OWNED_SET) as \$key | (\$settings[0].env // {} | $OWNED_SET) as \$live
             | if (\$key | $KEY_CREDENTIAL) != (\$live | $KEY_CREDENTIAL) then 0 elif \$key == \$live then 3
             elif \$key.ANTHROPIC_BASE_URL == \$live.ANTHROPIC_BASE_URL then 2 else 1 end end" "$file" 2>/dev/null) \
@@ -747,13 +761,18 @@ save_live_key() {
 # writes one there, the key of a gateway it keeps for instance. So it's kept as key import keeps it, under the
 # host of its gateway, else its kind, with a number when that name is taken. A host no name can be, one that starts
 # with - or holds a control character, which no number would mend, gives way to the kind too. A token several
-# accounts keep is not this case.
+# accounts keep is not this case. It goes in the group the machine is on, as key_group says, with the entries that
+# group owns, also when the other group keeps the same key: each group keeps it as an account of its own. KEPT is the
+# file it kept. With quiet it says nothing. [quiet]
 keep_unkept_key() {
     local file base name group number=1
+    KEPT=""
     key_in_settings || return 0
+    group=$(key_group)
     for file in "$STORE"/*.json; do
         is_key "$file" || continue
-        jq -e --slurpfile settings "$SETTINGS" "(.env // {} | $KEY_SET | $KEY_CREDENTIAL)
+        jq -e --slurpfile settings "$SETTINGS" --arg group "$group" "(.group // \"own\") == \$group
+            and (.env // {} | $KEY_SET | $KEY_CREDENTIAL)
             == ((\$settings[0] // {}) | .env // {} | $KEY_SET | $KEY_CREDENTIAL)" "$file" >/dev/null 2>&1 && return 0
     done
     base=$(jq -r -s "(.[0] // {}) | .env // {} | $KEY_SET | ((.ANTHROPIC_BASE_URL | strings) // \"\"
@@ -770,16 +789,15 @@ keep_unkept_key() {
         name="$base $number"
         file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
     done
-    # In the group the machine is on, with the entries that group owns. A long-lived token is a key of own only.
-    group=$ACTIVE_GROUP
-    key_in_settings '(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // "")' || group=own
     jq -s --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
         --argjson owned "$(owned_env "$group")" "{kind: \"key\", name: \$name, id: \$id}
         + (if \$group == \"own\" then {} else {group: \$group} end)
         + {env: ((.[0] // {}) | .env // {} | $OWNED_SET)}" "$SETTINGS" > "$file.tmp"
     mv "$file.tmp" "$file"
-    warn "~/.claude/settings.json held a $(key_noun "$file") no account kept: it is kept as $name. Rename it with:" \
-        "claude-switch rename $(printf %q "$name") NEW_NAME"
+    KEPT=$file
+    [ "${1:-}" = quiet ] \
+        || warn "~/.claude/settings.json held a $(key_noun "$file") no account kept: it is kept as $name. Rename it with:" \
+            "claude-switch rename $(printf %q "$name") NEW_NAME"
 }
 
 # The account the next session starts on: a gateway key before the claude.ai login, as claude chooses,
@@ -1029,13 +1047,14 @@ read_token() {
     [ -n "$TOKEN" ] || fail invalid "No key given, nothing changed."
 }
 
-# The key account with the same gateway entries as CANDIDATE, other than REPLACED: no switch could tell
-# them apart. CANDIDATE [REPLACED]
+# The key account of the group of CANDIDATE with the same gateway entries, other than REPLACED: no switch could tell
+# them apart. The other group keeps the same key as an account of its own. CANDIDATE [REPLACED]
 key_twin() {
     local other
     for other in "$STORE"/*.json; do
-        if [ "$other" != "${2:-}" ] && jq -e --slurpfile key "$1" \
-            ".kind == \"key\" and (.env | $KEY_SET) == (\$key[0].env | $KEY_SET)" "$other" >/dev/null 2>&1; then
+        if [ "$other" != "${2:-}" ] && jq -e --slurpfile key "$1" ".kind == \"key\"
+            and (.group // \"own\") == (\$key[0].group // \"own\") and (.env | $KEY_SET) == (\$key[0].env | $KEY_SET)" \
+            "$other" >/dev/null 2>&1; then
             printf '%s\n' "$other"
             return 0
         fi
@@ -1070,7 +1089,8 @@ key_new() {
         import)
             [ $# -eq 0 ] || key_usage
             key_in_settings "$KEY_CREDENTIAL" || fail not-found "The env of ~/.claude/settings.json holds no gateway key."
-            if held=$(live_key); then
+            # Kept in own, so refused only where own keeps it.
+            if held=$(live_key own); then
                 read_account "$held"
                 ERROR_ACCOUNT=$(jq -r '.id // ""' "$held")
                 fail exists "The gateway key in ~/.claude/settings.json is already kept as $LABEL."
@@ -3328,14 +3348,15 @@ cmd_add() {
             [[ $secret != "$TOKEN_PREFIX"* ]] || fail invalid "That is a long-lived token: --method long-lived-token"
             ;;
     esac
-    # The same credential twice could never be told apart: the one that keeps it is named, to be moved or used.
+    # The same credential twice in a group could never be told apart: the one that keeps it is named, to be used. The
+    # other group keeps the same key as an account of its own.
     for other in "$STORE"/*.json; do
         is_key "$other" || continue
-        if CLAUDE_SWITCH_TOKEN=$secret jq -e ".env // {} | $KEY_SET | $KEY_CREDENTIAL == env.CLAUDE_SWITCH_TOKEN" \
-            "$other" >/dev/null 2>&1; then
+        if CLAUDE_SWITCH_TOKEN=$secret jq -e --arg group "$group" "(.group // \"own\") == \$group
+            and (.env // {} | $KEY_SET | $KEY_CREDENTIAL == env.CLAUDE_SWITCH_TOKEN)" "$other" >/dev/null 2>&1; then
             read_account "$other"
             ERROR_ACCOUNT=$(jq -r '.id // ""' "$other")
-            fail exists "The same key is kept already as $LABEL, in the group $(group_of "$other"), nothing changed."
+            fail exists "The same key is kept already as $LABEL, in the group $group, nothing changed."
         fi
     done
     CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
@@ -3444,10 +3465,11 @@ group_use() {
 }
 
 # Moves the account NAME to GROUP, with its readings: only a gateway key goes to proxy, which keeps of it only the
-# entries proxy owns. Nothing in settings.json changes, even for the account the machine is on: group use does that.
-# NAME GROUP
+# entries proxy owns. A group keeps a key once: one that keeps the same key already refuses it. Nothing in
+# settings.json changes, even for the account the machine is on: group use does that. The group the machine is on
+# keeps that key again then, since the key in use is always one of its accounts. NAME GROUP
 group_move() {
-    local file current
+    local file current other active
     file=$(require_account "$1") || exit 1
     require_group "$2"
     current=$(group_of "$file")
@@ -3457,6 +3479,17 @@ group_move() {
     else
         [ "$2" = own ] || [ "$(kind_of_account "$file")" = gateway-key ] \
             || fail invalid "$LABEL is not a gateway key: only the group own keeps it."
+        for other in "$STORE"/*.json; do
+            is_key "$other" && [ "$other" != "$file" ] || continue
+            if jq -e --slurpfile key "$file" --arg group "$2" "(.group // \"own\") == \$group
+                and (.env // {} | $KEY_SET | $KEY_CREDENTIAL) == (\$key[0].env // {} | $KEY_SET | $KEY_CREDENTIAL)" \
+                "$other" >/dev/null 2>&1; then
+                read_account "$other"
+                ERROR_ACCOUNT=$(jq -r '.id // ""' "$other")
+                fail exists "The group $2 keeps the same key already, as $LABEL, nothing changed."
+            fi
+        done
+        active=$(active_file || true)
         jq --arg group "$2" --argjson owned "$(owned_env "$2")" "(if \$group == \"own\" then del(.group)
             else .group = \$group end) | if .env then .env |= $OWNED_SET else . end" "$file" > "$file.tmp"
         mv "$file.tmp" "$file"
@@ -3465,9 +3498,12 @@ group_move() {
         make_group_dir
         CHANGED=yes
         printf 'Moved %s to the group %s.\n' "$LABEL" "$2"
-        if [ "$file" = "$(active_file || true)" ] && [ "$2" != "$ACTIVE_GROUP" ]; then
-            warn "The machine is on $LABEL, of the group $2 now: claude-switch group use $2 makes that group the one" \
-                "it is on."
+        KEPT=""
+        [ "$file" != "$active" ] || keep_unkept_key quiet
+        if [ -n "$KEPT" ]; then
+            read_account "$KEPT"
+            warn "The machine is on that key in the group $ACTIVE_GROUP, which keeps it as $LABEL too: claude-switch" \
+                "group use $2 puts the machine on the group $2."
         fi
     fi
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
