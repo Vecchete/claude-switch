@@ -1,18 +1,33 @@
 #!/usr/bin/env bash
-# Usage: test-install.sh INSTALL. The installer on a scratch HOME, with a fake systemctl.
+# Usage: test-install.sh INSTALL. The installer on a scratch HOME, with a fake systemctl, a fake apt-get and a fake
+# sudo.
 set -u
 INSTALL=$(readlink -f "$1")
+TESTS=$(dirname "$(readlink -f "$0")")
 T=$(mktemp -d "${TMPDIR:-/tmp}/claude-switch-install.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 export HOME=$T/home
 export FAKE_SYSTEMCTL_LOG=$T/systemctl.log
-# The files of root go there, never to /etc and /usr.
+# What the fake apt-get installs goes there, and its commands are those of this PATH.
+export FAKE_APT_LOG=$T/apt.log FAKE_APT_BIN=$T/installed FAKE_APT_PATH=$PATH FAKE_SUDO_LOG=$T/sudo.log
+BASE_PATH=$PATH
+# The files of root go there, never to /etc and /usr, and the files of the packages are looked for there.
 export CLAUDE_SWITCH_SYSTEM=$T/system
 # They move the folder bash-completion loads from, out of the scratch HOME.
 unset BASH_COMPLETION_USER_DIR XDG_DATA_HOME
-mkdir -p "$HOME/.local/bin" "$HOME/.config/google-chrome-beta" "$T/bin"
-cp "$(dirname "$(readlink -f "$0")")/fake-systemctl.sh" "$T/bin/systemctl"
-chmod +x "$T/bin/systemctl"
+mkdir -p "$HOME/.local/bin" "$HOME/.config/google-chrome-beta" "$T/bin" "$T/tools" "$T/plain"
+for tool in systemctl apt-get sudo; do
+    cp "$TESTS/fake-$tool.sh" "$T/tools/$tool"
+done
+cp "$TESTS/fake-systemctl.sh" "$T/plain/systemctl"
+cp "$T/tools"/* "$T/bin/"
+# Every package claude-switch needs is there, a notify-send and the files of the packages too.
+printf '#!/bin/sh\n' > "$T/bin/notify-send"
+chmod +x "$T/bin"/* "$T/tools"/* "$T/plain"/*
+for file in /etc/ssl/certs/ca-certificates.crt /usr/share/bash-completion/bash_completion; do
+    mkdir -p "$T/system$(dirname "$file")"
+    : > "$T/system$file"
+done
 export PATH=$T/bin:$PATH
 printf 'the old script\n' > "$HOME/.local/bin/claude-switch.sh"
 
@@ -27,6 +42,7 @@ COMPLETION=$HOME/.local/share/bash-completion/completions/claude-switch
 
 "$INSTALL" > "$T/out" 2>&1; rc=$?
 check "install succeeds" '[ "$rc" -eq 0 ]'
+check "nothing missing: no apt-get, no sudo" '[ ! -e "$FAKE_APT_LOG" ] && [ ! -e "$FAKE_SUDO_LOG" ]'
 check "the command is claude-switch" '[ -x "$HOME/.local/bin/claude-switch" ]'
 check "the old name is gone" '[ ! -e "$HOME/.local/bin/claude-switch.sh" ]'
 check "the host is installed" '[ -x "$SHARE/chrome-host.py" ]'
@@ -79,6 +95,63 @@ check "no systemd for the user: said, and no timer asked for" \
     'grep -q "^No systemd runs for this user here" "$T/out" && ! grep -q -- "--now" "$T/systemctl.log" \
     && ! grep -q daemon-reload "$T/systemctl.log"'
 
+# The packages claude-switch needs, installed with apt-get where they're missing, through sudo for a user: Debian and
+# Ubuntu, Ubuntu on WSL among them. A PATH with the commands of this one but apt-get, sudo, notify-send, systemctl and
+# those named.
+without() {
+    local folder=$T/without-$1 dir command
+    mkdir -p "$folder"
+    for dir in ${BASE_PATH//:/ }; do
+        [ -d "$dir" ] && ln -s "$dir"/* "$folder"/ 2>/dev/null
+    done
+    for command in apt-get sudo notify-send systemctl "$@"; do
+        rm -f "$folder/$command"
+    done
+    printf '%s' "$folder"
+}
+afresh() {
+    rm -rf "$FAKE_APT_BIN" "$FAKE_APT_LOG" "$FAKE_APT_LOG.updated" "$FAKE_SUDO_LOG" "$T/fresh" "$T/bare"
+    mkdir -p "$T/fresh"
+}
+NOJQ=$(without jq)
+NOTHING=$(without nothing)
+afresh
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOJQ "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "dependencies: those missing installed with apt-get through sudo, then claude-switch" \
+    '[ "$rc" -eq 0 ] && [ -x "$T/fresh/.local/bin/claude-switch" ] \
+    && grep -qx "install -y -qq --no-install-recommends bash-completion ca-certificates jq libnotify-bin" "$FAKE_APT_LOG" \
+    && grep -q "^env DEBIAN_FRONTEND=noninteractive apt-get install " "$FAKE_SUDO_LOG" \
+    && grep -q "^Installing bash-completion ca-certificates jq libnotify-bin for claude-switch" "$T/out"'
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOJQ "$INSTALL" --check > "$T/out" 2>&1; rc=$?
+check "dependencies: check once they're in: clean" '[ "$rc" -eq 0 ]'
+afresh
+HOME=$T/fresh FAKE_APT_STALE=1 CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOJQ "$INSTALL" > "$T/out" 2>&1
+rc=$?
+check "dependencies: lists of packages never read, apt-get update, then the install again" \
+    '[ "$rc" -eq 0 ] && [ "$(cut -d " " -f 1 "$FAKE_APT_LOG" | paste -sd " " -)" = "install update install" ]'
+afresh
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$T/plain:$NOJQ "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "dependencies: no apt-get and jq missing: says how to install it, installs nothing" \
+    '[ "$rc" -eq 1 ] && grep -q "^claude-switch needs ca-certificates jq. On Debian and Ubuntu, run apt-get install" "$T/out" \
+    && [ ! -e "$T/fresh/.local/bin/claude-switch" ]'
+afresh
+HOME=$T/fresh FAKE_SUDO_REFUSE=1 CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$FAKE_APT_BIN:$T/tools:$NOJQ "$INSTALL" > "$T/out" \
+    2>&1; rc=$?
+check "dependencies: sudo refused, as on Debian for a user it doesn't know: said, nothing installed" \
+    '[ "$rc" -eq 1 ] && grep -q "^claude-switch needs" "$T/out" && [ ! -e "$T/fresh/.local/bin/claude-switch" ] \
+    && [ ! -e "$FAKE_APT_LOG" ]'
+afresh
+mkdir -p "$T/bare$(dirname /etc/ssl/certs/ca-certificates.crt)" && : > "$T/bare/etc/ssl/certs/ca-certificates.crt"
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$T/plain:$NOTHING "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "dependencies: without notify-send and bash-completion, no apt-get: installed all the same, said" \
+    '[ "$rc" -eq 0 ] && [ -x "$T/fresh/.local/bin/claude-switch" ] \
+    && grep -q "^Without libnotify-bin claude-switch has no desktop notifications: apt-get install libnotify-bin" "$T/out" \
+    && grep -q "^Without bash-completion claude-switch has no Tab completion" "$T/out"'
+HOME=$T/fresh CLAUDE_SWITCH_SYSTEM=$T/bare PATH=$T/plain:$NOJQ "$INSTALL" --check > "$T/out" 2>&1; rc=$?
+check "check: what's missing, and nothing installed" \
+    '[ "$rc" -eq 1 ] && grep -qx "missing: jq" "$T/out" && grep -qx "missing: libnotify-bin" "$T/out" \
+    && grep -qx "missing: bash-completion" "$T/out" && [ ! -e "$FAKE_APT_LOG" ]'
+
 XDG_DATA_HOME=$T/data "$INSTALL" > "$T/out" 2>&1
 check "the completion follows XDG_DATA_HOME" '[ -f "$T/data/bash-completion/completions/claude-switch" ]'
 BASH_COMPLETION_USER_DIR=$T/user XDG_DATA_HOME=$T/data "$INSTALL" > "$T/out" 2>&1
@@ -90,7 +163,8 @@ SERVICE=$T/system/usr/local/libexec/claude-switch/remote-keys.py
 SOCKET_UNIT=$T/system/etc/systemd/system/claude-switch-remote.socket
 SERVICE_UNIT=$T/system/etc/systemd/system/claude-switch-remote@.service
 CLAUDE_SWITCH_SYSTEM= "$INSTALL" --root > "$T/out" 2>&1; rc=$?
-check "the service of root needs root" '[ "$rc" -eq 1 ] && grep -q "needs root: sudo .* --root" "$T/out" && [ ! -e "$T/system" ]'
+check "the service of root needs root" '[ "$rc" -eq 1 ] && grep -q "needs root: sudo .* --root" "$T/out" \
+    && [ ! -e "$T/system/usr/local" ] && [ ! -e "$T/system/etc/systemd" ]'
 mkdir -p "$T/fakeroot"
 printf '#!/bin/sh\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n' > "$T/fakeroot/id"
 chmod +x "$T/fakeroot/id"
@@ -120,6 +194,26 @@ check "the service: removed" '[ "$rc" -eq 0 ] && [ ! -e "$SERVICE" ] && [ ! -e "
     && grep -qx "disable --now claude-switch-remote.socket" "$T/systemctl.log" && grep -qx daemon-reload "$T/systemctl.log"'
 CLAUDE_SWITCH_SYSTEM=$T/system "$INSTALL" --remove-root > "$T/out" 2>&1
 check "the service: removed twice" 'grep -q "not installed" "$T/out"'
+
+# The service reads what a session draws with strace, which it installs where it's missing, and runs only under
+# systemd, which WSL starts once told to.
+NOSTRACE=$(without strace)
+afresh
+CLAUDE_SWITCH_SYSTEM=$T/rooted PATH=$FAKE_APT_BIN:$T/tools:$NOSTRACE "$INSTALL" --root > "$T/out" 2>&1; rc=$?
+check "the service: strace installed with apt-get where it's missing" \
+    '[ "$rc" -eq 0 ] && grep -qx "install -y -qq --no-install-recommends strace" "$FAKE_APT_LOG" \
+    && [ -e "$T/rooted/usr/local/libexec/claude-switch/remote-keys.py" ]'
+afresh
+CLAUDE_SWITCH_SYSTEM=$T/rooted PATH=$T/plain:$NOSTRACE "$INSTALL" --check > "$T/out" 2>&1; rc=$?
+check "check: strace missing for the service" '[ "$rc" -eq 1 ] && grep -qx "missing: strace" "$T/out"'
+CLAUDE_SWITCH_SYSTEM=$T/stripped PATH=$T/plain:$NOSTRACE "$INSTALL" --root > "$T/out" 2>&1; rc=$?
+check "the service without strace, no apt-get: installed all the same, said" \
+    '[ "$rc" -eq 0 ] && grep -q "^Without strace the service leaves" "$T/out" \
+    && [ -e "$T/stripped/usr/local/libexec/claude-switch/remote-keys.py" ]'
+FAKE_SYSTEMCTL_FAIL=1 CLAUDE_SWITCH_SYSTEM=$T/nosystemd "$INSTALL" --root > "$T/out" 2>&1; rc=$?
+check "the service where no systemd runs: how WSL starts it, said, nothing installed" \
+    '[ "$rc" -eq 1 ] && grep -q "^No systemd runs on this machine" "$T/out" && grep -q "/etc/wsl.conf" "$T/out" \
+    && [ ! -e "$T/nosystemd" ]'
 
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

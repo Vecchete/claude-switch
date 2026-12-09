@@ -191,9 +191,11 @@ Any user may ask, and only for a session of their own. It presses `Ctrl+X` then 
 `Ctrl+R`, or answers Claude Code's question about the account with `Ctrl+N`, `Ctrl+P` and Enter as above,
 never anything else, and only in a Claude Code session of the user who asks, in the foreground of a terminal
 of that user that waits for keys, and only when no program of another user runs on that terminal. The
-question takes `strace`: without it, `sudo apt install strace` on Ubuntu, the question waits on you. A
-service installed before `/after-switch` presses `Ctrl+Q` only, and one installed before 08/12/2026 doesn't
-answer the question: update it with the same `sudo ./install.sh --root`.
+question takes `strace`, which `sudo ./install.sh --root` installs with apt-get when it's missing: without
+it, the question waits on you. The service runs under systemd, which WSL starts once `systemd=true` is under
+`[boot]` in `/etc/wsl.conf`, after `wsl --shutdown` in Windows. A service installed before `/after-switch`
+presses `Ctrl+Q` only, and one installed before 08/12/2026 doesn't answer the question: update it with the
+same `sudo ./install.sh --root`.
 [SECURITY.md](../SECURITY.md) lists every check. What it pressed, answered and refused goes to the journal:
 
 ```bash

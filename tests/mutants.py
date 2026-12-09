@@ -908,6 +908,26 @@ MUTANTS = [
     ("api-key-url-of-anthropic-unread", "usage", "usage", "(not base or anthropic_url(base))", "(not base)"),
     ("usage-helper-not-installed", "install", "install", 'place "$ROOT/share/usage.py" "$SHARE/usage.py" 755\n', ""),
     # A dev container runs no systemd for its user (2026-12-08): the install stopped at the reload of the units.
+    # What claude-switch needs, installed with apt-get where it's missing, on Debian and Ubuntu, WSL among them (Lucas,
+    # 2026-12-09).
+    ("dependencies-not-installed", "install", "install",
+     '    [ -z "$packages" ] || install_packages $packages || true\n', "    true\n"),
+    ("dependencies-lists-never-read", "install", "install",
+     '    ${as[@]+"${as[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null \\\n        && ', "    "),
+    ("dependencies-without-sudo", "install", "install", "        as=(sudo)\n", ""),
+    ("dependencies-needed-missing-goes-on", "install", "install",
+     "        printf '%s again.\\n' \"$0\" >&2\n        exit 1\n", "        printf '%s again.\\n' \"$0\" >&2\n"),
+    ("dependencies-wanted-unsaid", "install", "install",
+     "        printf 'Without %s claude-switch has no %s: apt-get install %s as root adds it.\\n' \"$package\" \"$what\" \\\n"
+     '            "$package"\n', "        :\n"),
+    ("dependencies-check-unsaid", "install", "install",
+     "        printf 'missing: %s\\n' \"$package\"\n        DIFFERS=1\n", "        :\n"),
+    ("dependencies-check-without-the-service", "install", "install",
+     '    [ ! -e "${ROOT_TARGETS[1]}" ] || wanted+=("${ROOT_NEEDED[@]}")\n', ""),
+    ("dependencies-check-goes-on", "install", "install", '    [ -z "$(missing "${NEEDED[@]}")" ] || exit 1\n', ""),
+    ("root-strace-not-installed", "install", "install", '    provide "${ROOT_NEEDED[@]}"\n', ""),
+    ("root-service-without-systemd", "install", "install",
+     "    if ! systemctl show-environment >/dev/null 2>&1; then\n", "    if false; then\n"),
     ("install-stops-without-systemd", "install", "install",
      "if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then\n", "if true; then\n"),
     # The service of root, installed by root alone.

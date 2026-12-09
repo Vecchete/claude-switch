@@ -32,7 +32,7 @@ tests/run.sh switch keys     # some of them
 | `test-desktop.py` | `desktop` | `desktop.py`, with a Desktop folder, a cookie database and stand-in Desktop processes |
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
-| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs for the user, the service of root under a scratch root |
+| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs, a stand-in `apt-get` and `sudo` for the packages it installs where they're missing, and the service of root under a scratch root |
 | `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, the keys themselves, and Claude Code's question about the account answered on what a stand-in of it draws, as 2.1.339 draws it |
 
 ## Running them in a container
@@ -58,7 +58,8 @@ docker run --rm --network none \
     bash -c 'mkdir -p ~/.local/bin && ln -s /usr/local/bin/claude ~/.local/bin/claude && /work/tests/run.sh'
 ```
 
-Ubuntu 22.04 works the same way, except for the suite of the extension, whose `node` is too old there.
+Ubuntu 22.04 and 26.04 and Debian 12 and 13 work the same way, with their image in `FROM`, except for the suite of
+the extension on 22.04, whose `node` is too old there.
 
 As another user than root, `test-remote-keys.py` runs every check of the service up to the press, which
 the kernel refuses. As root with `CAP_SYS_ADMIN` the keys reach the stand-in sessions, and the checks that
@@ -174,6 +175,11 @@ real services and apps:
   the next switch the seven sessions all got Remote Control back and none asked, among them one that started on
   the account the machine moved away from, busy with a turn whose requests kept going out. Claude Code checks
   the owner before each request, so without the approval that turn would have stopped.
+- `install.sh`, in fresh containers of Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13 whose lists of packages
+  were emptied, as a user with sudo: `apt-get update`, then `jq`, `python3`, `ca-certificates`, `libnotify-bin` and
+  `bash-completion` installed, claude-switch after them, and `--check` clean. `sudo ./install.sh --root` installed
+  `strace` as root, and where no systemd ran it said how WSL turns it on. Python's HTTPS requests then verified the
+  certificate of the Anthropic API on 22.04.
 - Claude Code 2.1.339, outside tmux: each move along the list of its question about the account writes two rows,
   the one it left and the one it marks with `❯`, each in full in the colours of the theme, after `\x1b[H` and moves
   of the cursor, and Enter on `Continue, and don't ask again for ...` opens the confirmation on `Go Back`. `strace`,

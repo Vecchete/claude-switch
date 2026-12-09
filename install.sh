@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Installs claude-switch from this checkout into the places it runs from. Run it again after any
-# change here: it copies what differs and leaves the rest alone.
+# Installs claude-switch from this checkout into the places it runs from, and the packages it needs that aren't
+# there, with apt-get on Debian and Ubuntu, Ubuntu on WSL among them. Run it again after any change here: it copies
+# what differs and leaves the rest alone.
 #
 #   ./install.sh                  install
-#   ./install.sh --check          say what differs from this checkout, change nothing, fail when something does
+#   ./install.sh --check          say what differs from this checkout and what's missing, change nothing, fail when
+#                                 something does
 #   sudo ./install.sh --root      install the claude-switch-remote service, which brings Remote Control back in
-#                                 the sessions outside tmux after a switch, and runs as root to do it
+#                                 the sessions outside tmux after a switch and answers Claude Code's question about
+#                                 the account there, and runs as root to do it
 #   sudo ./install.sh --remove-root
 #                                 take that service out again
 #
@@ -31,6 +34,13 @@ ROOT_SOURCES=("$ROOT/share/remote-keys.py" "$ROOT/systemd/system/claude-switch-r
 ROOT_TARGETS=("$SYSTEM/usr/local/libexec/claude-switch/remote-keys.py" "$SYSTEM_UNITS/claude-switch-remote.socket"
     "$SYSTEM_UNITS/claude-switch-remote@.service")
 ROOT_MODES=(755 644 644)
+# What claude-switch runs, each as COMMAND:PACKAGE or /FILE:PACKAGE, with the package of Debian and Ubuntu: first what it
+# can't do without, the certificates its requests to the Anthropic API check among them, then what it does more with,
+# the notifications and Tab completion, and what the service of root reads a session with. A FILE is looked for under
+# CLAUDE_SWITCH_SYSTEM too.
+NEEDED=(jq:jq flock:util-linux python3:python3 /etc/ssl/certs/ca-certificates.crt:ca-certificates)
+WANTED=(notify-send:libnotify-bin /usr/share/bash-completion/bash_completion:bash-completion)
+ROOT_NEEDED=(strace:strace)
 
 CHECK="" ROOT_STEP=""
 case ${1:-} in
@@ -56,6 +66,45 @@ DIFFERS=0
 CHANGED=()
 MANIFEST=$(mktemp)
 trap 'rm -f "$MANIFEST"' EXIT
+
+# The packages of ENTRY... whose command or file isn't here, on one line.
+missing() {
+    local entry what
+    for entry in "$@"; do
+        what=${entry%%:*}
+        case $what in
+            /*) [ -e "$SYSTEM$what" ] && continue ;;
+            *) command -v "$what" >/dev/null 2>&1 && continue ;;
+        esac
+        printf '%s\n' "${entry#*:}"
+    done | sort -u | paste -sd ' ' -
+}
+
+# Installs PACKAGE... with apt-get, as root, or through sudo, which asks for the password. False where there's no
+# apt-get, or no sudo. A system that never read the lists of its packages, a new container or WSL, finds none until
+# apt-get update did.
+install_packages() {
+    local as=()
+    command -v apt-get >/dev/null 2>&1 || return 1
+    if [ "$(id -u)" -ne 0 ]; then
+        command -v sudo >/dev/null 2>&1 || return 1
+        as=(sudo)
+    fi
+    printf 'Installing %s for claude-switch, with apt-get.\n' "$*"
+    ${as[@]+"${as[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" \
+        >/dev/null 2>&1 && return 0
+    ${as[@]+"${as[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null \
+        && ${as[@]+"${as[@]}"} env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" \
+            >/dev/null
+}
+
+# Installs the packages of ENTRY... that aren't here.
+provide() {
+    local packages
+    packages=$(missing "$@")
+    # shellcheck disable=SC2086
+    [ -z "$packages" ] || install_packages $packages || true
+}
 
 # The id Chrome gives the extension, from the key in its manifest.
 extension_id() {
@@ -95,6 +144,16 @@ changed() {
 # The service of root, and nothing else: it presses the keys that run /remote-control and /after-switch in a session
 # outside tmux, which only root can.
 if [ "$ROOT_STEP" = --root ]; then
+    if ! systemctl show-environment >/dev/null 2>&1; then
+        printf "No systemd runs on this machine, so the claude-switch-remote service can't. On WSL, set systemd=true\n" >&2
+        printf 'under [boot] in /etc/wsl.conf, run wsl --shutdown in Windows, then sudo %s --root again.\n' "$0" >&2
+        exit 1
+    fi
+    provide "${ROOT_NEEDED[@]}"
+    if [ -n "$(missing "${ROOT_NEEDED[@]}")" ]; then
+        printf "Without strace the service leaves Claude Code's question about the account to you outside tmux:\n"
+        printf 'apt-get install strace adds it.\n'
+    fi
     for index in "${!ROOT_SOURCES[@]}"; do
         place "${ROOT_SOURCES[index]}" "${ROOT_TARGETS[index]}" "${ROOT_MODES[index]}"
     done
@@ -122,6 +181,34 @@ if [ "$ROOT_STEP" = --remove-root ]; then
         printf 'The service is not installed.\n'
     fi
     exit 0
+fi
+
+if [ -z "$CHECK" ]; then
+    provide "${NEEDED[@]}" "${WANTED[@]}"
+    lacking=$(missing "${NEEDED[@]}")
+    if [ -n "$lacking" ]; then
+        printf 'claude-switch needs %s. On Debian and Ubuntu, run apt-get install %s as root, then\n' "$lacking" \
+            "$lacking" >&2
+        printf '%s again.\n' "$0" >&2
+        exit 1
+    fi
+    for package in $(missing "${WANTED[@]}"); do
+        case $package in
+            libnotify-bin) what="desktop notifications" ;;
+            *) what="Tab completion" ;;
+        esac
+        printf 'Without %s claude-switch has no %s: apt-get install %s as root adds it.\n' "$package" "$what" \
+            "$package"
+    done
+else
+    wanted=("${NEEDED[@]}" "${WANTED[@]}")
+    [ ! -e "${ROOT_TARGETS[1]}" ] || wanted+=("${ROOT_NEEDED[@]}")
+    for package in $(missing "${wanted[@]}"); do
+        printf 'missing: %s\n' "$package"
+        DIFFERS=1
+    done
+    # Without what it needs, the rest can't be compared.
+    [ -z "$(missing "${NEEDED[@]}")" ] || exit 1
 fi
 
 place "$ROOT/bin/claude-switch" "$BIN/claude-switch" 755
@@ -184,7 +271,8 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
 else
     printf "No systemd runs for this user here, so the timers of claude-switch don't: claude-switch refresh renews the\n"
     printf "accounts not in use, and claude-switch watch is the check of automatic switching. With automatic switching\n"
-    printf 'on, a session that meets a limit still moves the machine to another account.\n'
+    printf 'on, a session that meets a limit still moves the machine to another account. On WSL, systemd=true under\n'
+    printf '[boot] in /etc/wsl.conf turns systemd on, after wsl --shutdown in Windows.\n'
 fi
 
 # The timer runs the new name from here on, so the old one can go.

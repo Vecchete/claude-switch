@@ -66,20 +66,21 @@ sign-in, and everything else stays shared.
 
 ## Requirements
 
-- Linux. macOS is not supported, because Claude Code keeps its login in the Keychain there. A Windows
-  port is in [windows/](windows/README.md), and it's still experimental.
-- bash 4.3 or later with GNU coreutils, `jq` 1.6 or later, `flock` from util-linux, Python 3.8 or later,
-  and Claude Code with `claude` in the `PATH`.
+- Linux: Debian and Ubuntu, Ubuntu 22.04, 24.04 and 26.04 on WSL too. macOS is not supported, because Claude
+  Code keeps its login in the Keychain there. A Windows port is in [windows/](windows/README.md), and it's still
+  experimental.
+- bash 4.3 or later with GNU coreutils, `jq` 1.6 or later, `flock` from util-linux, Python 3.8 or later, the
+  certificates of `ca-certificates`, and Claude Code with `claude` in the `PATH`.
 - A systemd user session, for the background refresh. Without one, in a dev container for instance, the rest
-  works and `install.sh` says which timers don't run.
-- Optional: `notify-send` for desktop notifications, bash-completion for Tab completion, Google Chrome
-  or Chrome Beta for claude.ai, and Claude Desktop, the Linux beta from Anthropic.
+  works and `install.sh` says which timers don't run. WSL runs systemd once `systemd=true` is under `[boot]` in
+  `/etc/wsl.conf`, after `wsl --shutdown` in Windows.
+- Optional: `notify-send` for desktop notifications, bash-completion for Tab completion, `strace` for the
+  [claude-switch-remote service](#remote-control-outside-tmux), Google Chrome or Chrome Beta for claude.ai,
+  and Claude Desktop, the Linux beta from Anthropic.
 
-On Debian and Ubuntu:
-
-```bash
-sudo apt install jq python3 libnotify-bin bash-completion
-```
+`install.sh` installs the packages of these that are missing with apt-get, through sudo, which asks for your
+password: `jq`, `util-linux`, `python3` and `ca-certificates`, then `libnotify-bin` and `bash-completion`, and
+`strace` with the service. Elsewhere than on Debian and Ubuntu it says which to install.
 
 ## Install
 
@@ -89,8 +90,10 @@ cd claude-switch
 ./install.sh
 ```
 
-`install.sh` copies the files to where they run from and enables the refresh timer, and the watch timer
-while [automatic switching](#automatic-switching) is on. It needs no root and changes nothing else:
+`install.sh` installs the packages that are missing, see [Requirements](#requirements), copies the files to
+where they run from and enables the refresh timer, and the watch timer while
+[automatic switching](#automatic-switching) is on. It needs root for the packages alone, and changes nothing
+else:
 
 | File | Installed to |
 |---|---|
@@ -104,7 +107,7 @@ while [automatic switching](#automatic-switching) is on. It needs no root and ch
 in again after the first install if your shell can't find `claude-switch`.
 
 To update, pull and run `install.sh` again. It only copies what changed. `./install.sh --check` lists
-what differs from the checkout and changes nothing.
+what differs from the checkout and the packages that are missing, and changes nothing.
 
 ```bash
 git pull
