@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 if os.name != "nt":
     print("skipped: the Windows branches of desktop.py run on Windows only")
@@ -147,6 +148,14 @@ if "end" in plan:
             return True
         return False
     desktop.end_process = end_process
+    def close_gracefully(pid, seconds):
+        with open(end["log"], "a") as log:
+            log.write(json.dumps([pid, "graceful"]) + "\n")
+        if pid == end.get("stand_in") and end.get("graceful"):
+            os.kill(pid, signal.SIGTERM)
+            return desktop.gone_within(seconds)
+        return False
+    desktop.close_gracefully = close_gracefully
 if "fail_replace" in plan:
     real = os.replace
     def replace(source, target):
@@ -952,6 +961,39 @@ try:
     check("ready: a sign-in kept from a cookie database of another version, no", m.run("ready", ACCOUNT_A).returncode == 1)
     kept.write_bytes(original)
 
+    # The Code sessions of the account left active in the last day go over to the next account's list, as copies: the
+    # later copy of a session stays, and a switch back brings the work back.
+    now_ms = int(time.time() * 1000)
+    folder_a = m.desktop / "claude-code-sessions" / ACCOUNT_A / ORG_A
+    folder_b = m.desktop / "claude-code-sessions" / ACCOUNT_B / ORG_B
+    recent, old, archived, newer = (f"local_{uuid.uuid4()}" for _ in range(4))
+    records = {recent: {"sessionId": recent, "cliSessionId": "c1", "lastActivityAt": now_ms - 3600000, "title": "work"},
+               old: {"sessionId": old, "lastActivityAt": now_ms - 3 * 86400000},
+               archived: {"sessionId": archived, "lastActivityAt": now_ms - 60000, "isArchived": True},
+               newer: {"sessionId": newer, "lastActivityAt": now_ms - 7200000, "title": "A's"}}
+    for name, record in records.items():
+        (folder_a / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+    folder_b.mkdir(parents=True, exist_ok=True)
+    (folder_b / f"{newer}.json").write_text(json.dumps({"sessionId": newer, "lastActivityAt": now_ms - 600000,
+                                                        "title": "B's"}), encoding="utf-8")
+    result = m.run("switch", ACCOUNT_B)
+    check("to B: the sessions of the last day go over, said",
+          result.returncode == 0 and "Code sessions of the last day: 1 carried over." in result.stdout
+          and json.loads((folder_b / f"{recent}.json").read_text(encoding="utf-8")) == records[recent])
+    check("to B: an old session and an archived one stay A's alone",
+          not (folder_b / f"{old}.json").exists() and not (folder_b / f"{archived}.json").exists())
+    check("to B: B's copy active later stays", json.loads((folder_b / f"{newer}.json").read_text())["title"] == "B's")
+    check("to B: A keeps its own copies", all((folder_a / f"{name}.json").exists() for name in records))
+    work = dict(records[recent], lastActivityAt=now_ms - 1000, title="work, on B")
+    (folder_b / f"{recent}.json").write_text(json.dumps(work), encoding="utf-8")
+    result = m.run("switch", ACCOUNT_A)
+    check("back to A: the work done on B comes back, B's later copy too",
+          result.returncode == 0 and json.loads((folder_a / f"{recent}.json").read_text())["title"] == "work, on B"
+          and json.loads((folder_a / f"{newer}.json").read_text())["title"] == "B's")
+    for name in records:
+        for folder in (folder_a, folder_b):
+            (folder / f"{name}.json").unlink(missing_ok=True)
+
     # Desktop open: it holds its cookie database for itself alone.
     kept = (m.tree(m.desktop), m.tree(m.store))
     stand_in = m.hold("lock", m.desktop / "lockfile")
@@ -989,15 +1031,22 @@ try:
     # A Desktop that stays in the tray when its windows close ends with its tree, then the helper left behind.
     result = m.run("quit", "3", plan={"processes": processes, "inside": False, "end": dict(end, kills_on=[True])})
     check("quit, tray: ended", result.returncode == 0 and stand_in.wait(timeout=10) is not None)
-    check("quit, tray: windows asked first, then the tree, then the helper",
-          m.calls() == [[stand_in.pid, False], [stand_in.pid, True], [999999, True]])
+    check("quit, tray: asked as an installer asks first, then its windows, then the tree, then the helper",
+          m.calls() == [[stand_in.pid, "graceful"], [stand_in.pid, False], [stand_in.pid, True], [999999, True]])
     # A Desktop that quits when its windows close is not forced.
     stand_in = m.hold("lock", m.desktop / "lockfile")
     processes[0]["ProcessId"] = helper["ParentProcessId"] = stand_in.pid
     result = m.run("quit", "3", plan={"processes": processes, "inside": False,
                                       "end": dict(end, stand_in=stand_in.pid, kills_on=[False])})
     check("quit, closes on its own: not forced",
-          result.returncode == 0 and m.calls() == [[stand_in.pid, False], [999999, True]])
+          result.returncode == 0 and m.calls() == [[stand_in.pid, "graceful"], [stand_in.pid, False], [999999, True]])
+    # A Desktop that quits as from its menu when asked as an installer asks: nothing else asked, nothing forced.
+    stand_in = m.hold("lock", m.desktop / "lockfile")
+    processes[0]["ProcessId"] = helper["ParentProcessId"] = stand_in.pid
+    result = m.run("quit", "3", plan={"processes": processes, "inside": False,
+                                      "end": dict(end, stand_in=stand_in.pid, graceful=True, kills_on=[])})
+    check("quit, as an installer asks: quits by itself, only the helper left behind is ended",
+          result.returncode == 0 and m.calls() == [[stand_in.pid, "graceful"], [999999, True]])
     # Its files still held by a process that outlives it: the quit says so.
     stand_in = m.hold("lock", m.desktop / "lockfile")
     lock = m.hold("exclusive", m.leveldb() / "LOCK")

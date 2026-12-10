@@ -137,6 +137,12 @@ SWAPPED = ("WebStorage", *INDEXEDDB)
 KEPT = (("Local Storage/leveldb",), ("WebStorage",), INDEXEDDB)
 # Windows: how long a quit waits for the helpers that outlive Desktop to let go of its files.
 FILES_FREE_SECONDS = 15
+# Windows: how long Desktop has to quit as from its menu, once asked as an installer asks, before it's ended.
+GRACEFUL_SECONDS = 30
+# How recent a Code session of the account left must be to go over to the next account's list: Desktop continues a
+# turn its quit cut for a day after it. And how many go over at most, the latest first.
+SESSIONS_WINDOW_MS = 86400000
+SESSIONS_CARRIED = 50
 # A program of Claude Desktop: the app, or the Claude Code its Code tab runs.
 DESKTOP_PROGRAM = re.compile(r"\\WindowsApps\\Claude_|\\AnthropicClaude\\|\\Claude-Data\\[^\\]+\\claude-code\\|"
                              r"\\Packages\\Claude_[^\\]+\\LocalCache\\|\\Roaming\\Claude\\claude-code\\", re.IGNORECASE)
@@ -687,6 +693,57 @@ def carry_files(mapping):
     return changed, 0, failed
 
 
+def session_folder(account):
+    """The folder Desktop keeps the Code sessions of ACCOUNT in, under its organization. None when nothing says which."""
+    organization_id = organization(account)
+    return DESKTOP / "claude-code-sessions" / account / organization_id if organization_id else None
+
+
+def last_activity(record):
+    moments = [record.get(key) for key in ("lastActivityAt", "interruptedByQuitAt", "createdAt")]
+    return max((moment for moment in moments if isinstance(moment, (int, float)) and not isinstance(moment, bool)),
+               default=0)
+
+
+def carry_sessions(current, target):
+    """The Code sessions of the account left that were active in the last day go over to the list of TARGET, so the
+    work in them goes on there: the conversation is Claude Code's transcript, which no account owns, and Desktop
+    continues a turn its quit cut once it's in the list of the account it starts on. A copy: the account left keeps
+    its own, and of two copies of a session the one active last stays, so the next switch back brings the work back.
+    Archived ones stay. Returns how many went over, none put back, and the ones that could not be written."""
+    source, target_folder = session_folder(current), session_folder(target)
+    if source is None or target_folder is None or source == target_folder or not source.is_dir():
+        return 0, 0, []
+    now = time.time() * 1000
+    recent = []
+    for path in source.glob("local_*.json"):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict) and record.get("isArchived") is not True and \
+                now - last_activity(record) <= SESSIONS_WINDOW_MS:
+            recent.append((last_activity(record), path))
+    carried, failed = 0, []
+    for activity, path in sorted(recent, reverse=True)[:SESSIONS_CARRIED]:
+        there = target_folder / path.name
+        try:
+            kept = json.loads(there.read_text(encoding="utf-8")) if there.exists() else None
+        except (OSError, ValueError):
+            # A copy Desktop can't read is Desktop's: left alone.
+            continue
+        if isinstance(kept, dict) and last_activity(kept) >= activity:
+            continue
+        try:
+            target_folder.mkdir(parents=True, exist_ok=True)
+            write_file(there, path.read_text(encoding="utf-8"))
+        except OSError as error:
+            failed.append(f"Not carried over, left as it was: the Code session {path.stem} ({error}).")
+            continue
+        carried += 1
+    return carried, 0, failed
+
+
 def write_file(path, text):
     """TEXT in PATH, whole or not at all."""
     temporary = path.with_name(path.name + ".switch")
@@ -723,9 +780,10 @@ def restore_folders(target):
 
 def carry_over(current, target):
     """Windows: the configuration of the account left goes over to TARGET, and what TARGET lost while away comes back.
-    What an account can't hand over, its sign-in, its Code sessions, its Remote Control environments and its drafts,
-    stays its own and is never deleted: the copy saved when it was left brings back what went missing. A part that
-    fails is left as it was, the rest of the switch goes on, and the message says which part and why."""
+    The Code sessions of the account left active in the last day are copied to TARGET's list (carry_sessions). What an
+    account can't hand over, its sign-in, its Remote Control environments and its drafts, stays its own and is never
+    deleted: the copy saved when it was left brings back what went missing. A part that fails is left as it was, the
+    rest of the switch goes on, and the message says which part and why."""
     if not WINDOWS:
         return ""
     mapping = {}
@@ -748,9 +806,17 @@ def carry_over(current, target):
             failed.append(f"Not carried over, left as it was: {part} ({error}).")
             continue
         moved, restored, failed = moved + more, restored + back, failed + problems
+    sessions = 0
+    if current is not None and current != target:
+        try:
+            sessions, _, problems = carry_sessions(current, target)
+            failed += problems
+        except Exception as error:
+            failed.append(f"Not carried over, left as it was: Desktop's Code sessions ({error}).")
     counts = [f"{moved} carried over" if moved else "", f"{restored} put back" if restored else ""]
     return "\n".join(filter(None, [
-        f"Claude Desktop's settings: {', '.join(filter(None, counts))}." if moved or restored else "", *failed]))
+        f"Claude Desktop's settings: {', '.join(filter(None, counts))}." if moved or restored else "",
+        f"Claude Desktop's Code sessions of the last day: {sessions} carried over." if sessions else "", *failed]))
 
 
 def ready(account):
@@ -918,10 +984,12 @@ def quit_desktop(seconds):
 
 
 def quit_on_windows(pid, seconds):
-    """taskkill without /F asks the windows of Desktop to close, and a Desktop that keeps running in the tray stays
-    open (seen on the PC, 2026-10-16). So after 5 seconds its process ends with its tree, as the PC's earlier switcher
-    ended it. Then the helpers that outlive it go, and its cookie database and web storage must be free."""
-    if end_process(pid, force=False):
+    """First as Windows asks a program to close before an installer replaces it: Desktop quits as from its menu, which
+    marks the turns of its Code sessions it cuts, and it continues them at its next start (close_gracefully). Then
+    taskkill without /F asks the windows of Desktop to close, and a Desktop that keeps running in the tray stays open
+    (seen on the PC, 2026-10-16). So after 5 seconds its process ends with its tree, as the PC's earlier switcher ended
+    it. Then the helpers that outlive it go, and its cookie database and web storage must be free."""
+    if not close_gracefully(pid, max(seconds, GRACEFUL_SECONDS)) and end_process(pid, force=False):
         gone_within(min(seconds, 5))
     if lock_held():
         end_process(pid, force=True)
@@ -937,6 +1005,64 @@ def quit_on_windows(pid, seconds):
             return 1
         time.sleep(0.2)
     return 0
+
+
+def close_gracefully(pid, seconds):
+    """Windows: asks Desktop, the process PID, to close through the Restart Manager, which sends its windows
+    WM_QUERYENDSESSION and WM_ENDSESSION with ENDSESSION_CLOSEAPP, as for an installer. Desktop takes that for the end
+    of the Windows session and quits as from its menu (its session-end handler, read in Desktop 18.57950.1.0): it marks
+    each turn it cuts, which it continues at its next start, for a day. Ending its process skips that. True once Desktop
+    let go of its folder within SECONDS."""
+    import ctypes
+    import threading
+    from ctypes import wintypes
+
+    class UniqueProcess(ctypes.Structure):
+        _fields_ = (("dwProcessId", wintypes.DWORD), ("ProcessStartTime", wintypes.FILETIME))
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        manager = ctypes.WinDLL("rstrtmgr", use_last_error=True)
+    except OSError:
+        return False
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    manager.RmStartSession.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, wintypes.LPWSTR)
+    manager.RmRegisterResources.argtypes = (wintypes.DWORD, wintypes.UINT, ctypes.c_void_p, wintypes.UINT,
+                                            ctypes.POINTER(UniqueProcess), wintypes.UINT, ctypes.c_void_p)
+    manager.RmShutdown.argtypes = (wintypes.DWORD, wintypes.ULONG, ctypes.c_void_p)
+    manager.RmEndSession.argtypes = (wintypes.DWORD,)
+    # PROCESS_QUERY_LIMITED_INFORMATION: the Restart Manager tells a process by its pid and when it started.
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return False
+    started = [wintypes.FILETIME() for _ in range(4)]
+    try:
+        if not kernel.GetProcessTimes(handle, *(ctypes.byref(entry) for entry in started)):
+            return False
+    finally:
+        kernel.CloseHandle(handle)
+    session = wintypes.DWORD()
+    # CCH_RM_SESSION_KEY is 32 characters and its end.
+    key = ctypes.create_unicode_buffer(64)
+    if manager.RmStartSession(ctypes.byref(session), 0, key) != 0:
+        return False
+    process = UniqueProcess(pid, started[0])
+    if manager.RmRegisterResources(session, 0, None, 1, ctypes.byref(process), 0, None) != 0:
+        manager.RmEndSession(session)
+        return False
+    # RmShutdown waits for Desktop to answer and to end, which saving its sessions can make long: it runs aside, and
+    # the session ends once it returns. A Desktop that refuses or takes too long is ended as before.
+    def shut_down():
+        try:
+            manager.RmShutdown(session, 0, None)
+        finally:
+            manager.RmEndSession(session)
+
+    threading.Thread(target=shut_down, daemon=True).start()
+    return gone_within(seconds)
 
 
 def gone_within(seconds):
