@@ -806,6 +806,62 @@ check "token: refused until its week resets, as its headers say" \
     '[ "$(jq -r .phrase "$STORE/.usage/key_tok.refused.json")" = "reached its weekly limit" ]'
 close_session
 
+# A long-lived token kept as the backup of its account stands in for it: once the account signs in again, the machine
+# leaves the token for it, with rotation on or off, and the hold of a token chosen by hand goes to the account, as it
+# does once the account can take requests again. A token that backs up no account stays where it's put.
+export HOME=$T/home-backup
+SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude/sessions" "$STORE" "$SHARE"
+chmod 700 "$STORE"
+cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
+chmod +x "$SHARE/usage.py" "$SHARE/desktop.py"
+printf '{}\n' > "$SETTINGS"
+jq -n '{claudeAiOauth: {accessToken: "Q-token", refreshToken: "Q-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$HOME/.claude/.credentials.json"
+# The stand-in signs in the accountUuid acct, so the account is the same one, with the same id, when it signs in again.
+jq -n '{oauthAccount: {emailAddress: "q@example.com", accountUuid: "acct", organizationUuid: "org-q-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}, hasCompletedOnboarding: true}' \
+    > "$HOME/.claude.json"
+jq -n '{kind: "key", name: "qtok", env: {CLAUDE_CODE_OAUTH_TOKEN: "QT-secret"}}' > "$STORE/key_qtok.json"
+chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$STORE"/*.json
+Q=q@example.com_org-q-00
+for access in Q-token Q2-access Q3-access Q4-access; do
+    answer /api/oauth/usage "$access" 200 "$(week 20 $(($(now) + 3 * DAY)) 10)"
+done
+answer_headers /v1/messages QT-secret 200 "$(unified 0.2 $(($(now) + 3 * DAY)))"
+"$SCRIPT" backup qtok --of q@example.com > /dev/null 2>&1
+"$SCRIPT" auto on > /dev/null 2>&1
+"$SCRIPT" qtok > /dev/null 2>&1
+check "backup: the token chosen by hand, which holds it" 'marked qtok && [ "$(cat "$STORE/.hold")" = key_qtok.json ]'
+# q signed out, as a login that ended leaves it.
+sign_out_q() { jq '.dead = "10/12/2026"' "$STORE/$Q.json" > "$T/q" && cat "$T/q" > "$STORE/$Q.json"; }
+sign_out_q
+STUB_EMAIL=q@example.com STUB_TOKEN=Q2 STUB_ORG=org-q-0000 "$SCRIPT" login > "$T/out" 2>&1; rc=$?
+check "backup: its account signed in again, rotation on: the machine leaves the token for it" \
+    '[ "$rc" -eq 0 ] && marked q@example.com && [ "$(live_access)" = Q2-access ] \
+    && grep -qx "q@example.com was already here, its login is renewed, so the machine leaves qtok, its backup:" "$T/out"'
+check "backup: the hold of the token by hand goes to its account" '[ "$(cat "$STORE/.hold")" = "$Q.json" ]'
+"$SCRIPT" auto off > /dev/null 2>&1
+"$SCRIPT" qtok > /dev/null 2>&1
+sign_out_q
+STUB_EMAIL=q@example.com STUB_TOKEN=Q3 STUB_ORG=org-q-0000 "$SCRIPT" login > "$T/out" 2>&1; rc=$?
+check "backup: its account signed in again, rotation off: the machine leaves the token for it too" \
+    '[ "$rc" -eq 0 ] && marked q@example.com && [ "$(live_access)" = Q3-access ]'
+"$SCRIPT" backup qtok --none > /dev/null 2>&1
+"$SCRIPT" qtok > /dev/null 2>&1
+STUB_EMAIL=q@example.com STUB_TOKEN=Q4 STUB_ORG=org-q-0000 "$SCRIPT" login > "$T/out" 2>&1; rc=$?
+check "a token that backs up no account: the machine stays on it when an account signs in again" \
+    '[ "$rc" -eq 0 ] && marked qtok && grep -qx "q@example.com was already here, its login is renewed." "$T/out"'
+"$SCRIPT" backup qtok --of q@example.com > /dev/null 2>&1
+"$SCRIPT" auto on > /dev/null 2>&1
+"$SCRIPT" qtok > /dev/null 2>&1
+open_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "backup: a token held by hand gives way to its account once that one can take requests, the hold with it" \
+    'marked q@example.com && [ "$(cat "$STORE/.hold")" = "$Q.json" ] && grep -q "^Switched to q@example.com: " "$T/out"'
+close_session
+
 # A watch that waits for the store while another run takes the machine to proxy, where rotation is off, goes on in
 # proxy: it switches nothing, in either group.
 export HOME=$T/watch-proxy

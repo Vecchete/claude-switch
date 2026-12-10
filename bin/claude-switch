@@ -289,7 +289,8 @@ Usage:
   claude-switch backup NAME --of ACCOUNT Keep the long-lived token NAME as the backup of the claude.ai account
                                          ACCOUNT, the login of the same subscription: automatic switching
                                          ranks it right after ACCOUNT, goes to it when the sign-in of
-                                         ACCOUNT ends, and a limit either one meets holds for both. With
+                                         ACCOUNT ends, and a limit either one meets holds for both. Once
+                                         ACCOUNT signs in again, the machine leaves the token for it. With
                                          --none in place of --of ACCOUNT it backs up no account.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
@@ -754,6 +755,13 @@ is_key() {
 is_token() {
     jq -e '.kind == "key" and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != "" and (.env.ANTHROPIC_AUTH_TOKEN // "") == ""
         and (.env.ANTHROPIC_API_KEY // "") == ""' "$1" >/dev/null 2>&1
+}
+
+# True when the long-lived token TOKEN is kept as the backup of the claude.ai account ACCOUNT, see cmd_backup.
+# TOKEN ACCOUNT
+backs_up() {
+    is_token "$1" && ! is_key "$2" && jq -e --slurpfile account "$2" \
+        '(.backup_of // "") != "" and .backup_of == $account[0].id' "$1" >/dev/null 2>&1
 }
 
 # What the key account FILE is, as messages name it.
@@ -1723,7 +1731,7 @@ cmd_remote() {
 # Signs in beside the store and not in ~/.claude, so the live account changes only on a switch, the one --switch
 # asks for once the account is kept. No session ever runs from this folder, it's gone when this ends.
 cmd_login() {
-    local file known="" answer problem wanted="" wanted_email="" switch="" argument
+    local file known="" answer problem wanted="" wanted_email="" switch="" argument token label
     local options=()
     # --switch is for claude-switch: claude auth login never sees it.
     for argument in "$@"; do
@@ -1775,7 +1783,13 @@ cmd_login() {
             apply_account "$file"
             release_locks
         fi
-        if [ -n "$switch" ]; then
+        if token=$(backup_in_use "$file"); then
+            label=$LABEL
+            read_account "$token"
+            printf '%s was already here, its login is renewed, so the machine leaves %s, its backup:\n' \
+                "$label" "$LABEL"
+            back_from_backup "$file" "$token"
+        elif [ -n "$switch" ]; then
             after_adding "$file" yes "$LABEL was already here, its login is renewed."
         elif auto_on; then
             # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe
@@ -1828,6 +1842,26 @@ after_adding() {
         read_account "$1"
         printf '%s Switch to it with: claude-switch %q\n' "$3" "$LABEL"
     fi
+}
+
+# The long-lived token the machine is on, when it is kept as the backup of the claude.ai account FILE: it stood in
+# for FILE while FILE couldn't sign in. Fails otherwise. FILE
+backup_in_use() {
+    local token
+    token=$(active_file) || return 1
+    backs_up "$token" "$1" || return 1
+    printf '%s\n' "$token"
+}
+
+# Puts the machine back on the claude.ai account FILE, signed in again, from TOKEN, its backup in use, with rotation
+# on or off: Remote Control and the connectors of claude.ai take the login of claude.ai, never the token. A hold of
+# the token by hand holds FILE now. FILE TOKEN
+back_from_backup() {
+    local held
+    use_group "$(group_of "$1")"
+    held=$(held_file || true)
+    switch_to "$1"
+    [ "$held" != "$2" ] || printf '%s\n' "${1##*/}" > "$HOLD"
 }
 
 # Forgets the account FILE: a gateway key as key remove does, a claude.ai account with its login kept here and
@@ -2672,8 +2706,15 @@ route() {
         nothing_left
         return 1
     fi
-    # A hold ends with its account's room.
-    [ -z "$hold" ] || [ "$best" = "$hold" ] || rm -f "$HOLD"
+    # A hold ends with its account's room. One on a backup goes to the account it backs up once that one can take
+    # requests again, see usage.py best: the choice of that subscription by hand stays.
+    if [ -n "$hold" ] && [ "$best" != "$hold" ]; then
+        if backs_up "$hold" "$best"; then
+            printf '%s\n' "${best##*/}" > "$HOLD"
+        else
+            rm -f "$HOLD"
+        fi
+    fi
     [ "$best" != "$active" ] || return 0
     # Remote Control where nothing can bring it back goes for good with the account: the better account waits for
     # those sessions.
@@ -3898,7 +3939,7 @@ cmd_login_cancel() {
 # The worker of the sign-in FLOW, which login start runs in a session of its own: signin.py leads Claude Code's own
 # sign-in, and the account it signs in is kept as login keeps it, then switched to or ranked when asked. FLOW
 cmd_login_worker() {
-    local flow=$1 file email renew name switch wanted="" account known="" status=0 words
+    local flow=$1 file email renew name switch wanted="" account known="" status=0 words token
     file=$(flow_file "$flow")
     [ -f "$file" ] || exit 1
     flow_set "$flow" '.pid = $pid' --argjson pid "$$"
@@ -3943,9 +3984,17 @@ cmd_login_worker() {
         apply_account "$account"
         release_locks
     fi
-    # As login: the switch asked for, else the ranking of automatic switching. Desktop restarts without a question.
+    # As login: back from the backup in use, the switch asked for, else the ranking of automatic switching. Desktop
+    # restarts without a question.
     AUTO=yes
-    if [ "$switch" = true ]; then
+    if token=$(backup_in_use "$account"); then
+        read_account "$token"
+        if (back_from_backup "$account" "$token") >/dev/null 2>&1; then
+            words="$words The machine leaves $LABEL, its backup, for it."
+        else
+            words="$words The switch to it failed: claude-switch use $(jq -r .id "$account")"
+        fi
+    elif [ "$switch" = true ]; then
         (switch_to "$account") >/dev/null 2>&1 || words="$words The switch to it failed: claude-switch use $(jq -r .id "$account")"
     elif ( use_group own && auto_on && [ "$ACTIVE_GROUP" = own ] ); then
         (route) >/dev/null 2>&1 || true

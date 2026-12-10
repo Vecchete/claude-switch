@@ -1216,11 +1216,16 @@ def main():
         os.remove(refusal_of(max1))
         pathlib.Path(max1).write_text(json.dumps({**json.loads(pathlib.Path(max1).read_text()), "dead": True}))
         check("best: the account signed out, its backup before the next subscription", best() == tok3)
+        rc, out, _ = m.run("best", "--hold", tok3, *four)
+        check("best: a hold on the backup while its account can't sign in stays", out.strip() == tok3)
         m.run("refuse", tok3, "billing_error", "")
         check("best: the backup used up too, the next subscription", best() == ultra2)
         os.remove(refusal_of(tok3))
         pathlib.Path(max1).write_text(json.dumps({**json.loads(pathlib.Path(max1).read_text()), "dead": False}))
         check("best: the account signed in again, back to it, the top of the order", best() == max1)
+        rc, out, _ = m.run("best", "--hold", tok3, *four)
+        check("best: a hold on the backup goes to its account once it can take requests, before the order",
+              out.strip() == max1)
         for file in four:
             os.remove(file)
 

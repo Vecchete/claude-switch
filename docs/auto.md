@@ -76,8 +76,16 @@ ACCOUNT` keeps it as the backup of ACCOUNT, and `claude-switch backup TOKEN --no
 - It ranks right after ACCOUNT, in your order or by kind, wherever it would rank itself.
 - While ACCOUNT can't sign in, signed out or its sign-in refused, automatic switching takes the token in its
   place, before the next account. Once ACCOUNT signs in again, it goes back to ACCOUNT.
+- A sign-in again of ACCOUNT, `claude-switch login` or another program's `login start --renew`, takes the machine
+  off the token at once, with automatic switching on or off: Remote Control and the connectors of claude.ai run
+  on the claude.ai login, never on a token. A `/login` in Claude Code puts the login in place itself.
+- The token chosen by hand holds the machine while ACCOUNT can't sign in. Once ACCOUNT can take requests again,
+  the hold goes to ACCOUNT, and the machine with it: the subscription chosen stays.
 - They share one subscription, so a limit either one meets, or a reading that shows it used up, holds for both:
   automatic switching goes on to the next account, and comes back to ACCOUNT once the subscription has room again.
+
+A token backs up no account until you say so: one alone, on a server with no claude.ai account for instance,
+ranks by its kind as any account does.
 
 With a Max and an Ultra, each with its token as its backup, and the order Max, then Ultra: the machine is on Max,
 on its token while Max can't sign in, on Ultra or its token once Max is used up, and back on Max once it resets.

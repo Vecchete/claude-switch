@@ -197,7 +197,8 @@ With `--backup-of ID` a long-lived token is the backup of the claude.ai account 
 subscription: it ranks right after that account, rotation takes it in the account's place while the account can't
 sign in, and a limit either one meets, or a reading that shows it used up, holds for both. `backup ID --of ID` does
 the same for a token kept already, and `backup ID --none` ends it. Anything but a long-lived token backing up a
-claude.ai account is refused, `invalid`. `list` gives the account's id in `.backup_of`. See
+claude.ai account is refused, `invalid`. `list` gives the account's id in `.backup_of`. Once the account signs in
+again, through `login start --renew` too, the machine leaves the token for it, with rotation on or off. See
 [auto.md](auto.md#a-long-lived-token-as-a-backup).
 
 ## Rotation for sessions of other users

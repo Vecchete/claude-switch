@@ -958,6 +958,38 @@ status, listed = run(home, "list")
 check("a long-lived token kept before: no date", lambda: status == 0 and [
     valid_until(account) for account in listed["accounts"] if account["name"] == "before"] == [None])
 
+# The account signed in again: the machine leaves the token that backs it up for it, rotation on or off. The token
+# stood in for it, and the login of claude.ai is the one Remote Control and the connectors of claude.ai take. A token
+# that backs up no account stays where it's put.
+status, answer = run(home, "login", "start", "--method", "claude-ai", "--name", "maxed",
+                     env={"FAKE_LOGIN_EMAIL": "m@example.com"})
+flow = (answer or {}).get("flow", {}).get("id", "none")
+run(home, "login", "input", flow, stdin="good-code#s1\n")
+answer = wait_state(home, flow, ("done", "failed"))
+maxed = ((answer or {}).get("flow") or {}).get("account") or "none"
+run(home, "backup", token_id, "--of", maxed)
+status, answer = run(home, "use", token_id)
+check("on the token, which backs up maxed", lambda: status == 0 and answer["account"]["active"])
+
+
+def sign_in_again(account):
+    """The sign-in again of ACCOUNT, as another program leads it, and the list after."""
+    status, answer = run(home, "login", "start", "--renew", account)
+    flow = (answer or {}).get("flow", {}).get("id", "none")
+    run(home, "login", "input", flow, stdin="good-code#s1\n")
+    answer = wait_state(home, flow, ("done", "failed"))
+    return answer, run(home, "list")[1]
+
+
+answer, listed = sign_in_again(maxed)
+check("its account signed in again, rotation off: the machine leaves the token for it", lambda:
+      answer["flow"]["state"] == "done" and listed["active"] == maxed)
+run(home, "backup", token_id, "--none")
+run(home, "use", token_id)
+answer, listed = sign_in_again(maxed)
+check("a token that backs up no account: the machine stays on it", lambda:
+      answer["flow"]["state"] == "done" and listed["active"] == token_id)
+
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.
 home = fresh("own-values")

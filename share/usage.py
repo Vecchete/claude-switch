@@ -733,9 +733,14 @@ def command_best(arguments):
     window = arguments.five_hour
     accounts = {file: load(file) for file in arguments.files}
     shared = sharers(list(accounts), accounts)
-    if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now,
-                                                                 window, shared.get(arguments.hold, ())):
-        print(arguments.hold)
+    hold = arguments.hold
+    backed = backups_of(list(accounts), accounts)
+    # A backup held by hand in place of its account gives way to the account once that one can take requests: the hold
+    # goes to it, the login of claude.ai, which Remote Control and the connectors of claude.ai take.
+    if hold in backed and usable(backed[hold], accounts[backed[hold]], now, window, shared.get(backed[hold], ())):
+        hold = backed[hold]
+    if hold and accounts.get(hold) and usable(hold, accounts[hold], now, window, shared.get(hold, ())):
+        print(hold)
         return 0
     order = parse_order(arguments.order)
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
