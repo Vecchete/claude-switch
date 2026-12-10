@@ -22,8 +22,10 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
 
     # The profile folder as claude-switch finds it: USERPROFILE on Windows, HOME elsewhere.
     $store = Join-Path $(if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }) '.claude-accounts'
-    # Each name and email of the accounts: of all of them, of the claude.ai ones (logins), or the names of the gateway
-    # keys (keys). A property is looked for before it is read, so a profile with Set-StrictMode completes them too.
+    # Each name and email of the accounts: of all of them, of the claude.ai ones (logins), or the names of the keys
+    # (keys), of the long-lived tokens among them (tokens), or of the others (gateways). A long-lived token holds
+    # CLAUDE_CODE_OAUTH_TOKEN and neither token claude takes before it. A property is looked for before it is read, so a
+    # profile with Set-StrictMode completes them too.
     $accounts = {
         param([string]$Kind = 'all')
         Get-ChildItem -LiteralPath $store -Filter '*.json' -File -ErrorAction SilentlyContinue |
@@ -32,7 +34,15 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
                     $account = Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
                     $properties = $account.PSObject.Properties
                     $isKey = $properties['kind'] -and $account.kind -eq 'key'
-                    if (($Kind -eq 'keys' -and -not $isKey) -or ($Kind -eq 'logins' -and $isKey)) {
+                    $isToken = $false
+                    if ($isKey -and $properties['env'] -and $account.env -is [System.Management.Automation.PSCustomObject]) {
+                        $entries = $account.env.PSObject.Properties
+                        $isToken = ($entries['CLAUDE_CODE_OAUTH_TOKEN'] -and "$($account.env.CLAUDE_CODE_OAUTH_TOKEN)" -ne '' -and
+                            -not ($entries['ANTHROPIC_AUTH_TOKEN'] -and "$($account.env.ANTHROPIC_AUTH_TOKEN)" -ne '') -and
+                            -not ($entries['ANTHROPIC_API_KEY'] -and "$($account.env.ANTHROPIC_API_KEY)" -ne ''))
+                    }
+                    if (($Kind -eq 'keys' -and -not $isKey) -or ($Kind -eq 'logins' -and $isKey) -or
+                        ($Kind -eq 'tokens' -and -not $isToken) -or ($Kind -eq 'gateways' -and -not ($isKey -and -not $isToken))) {
                         return
                     }
                     $account.name
@@ -50,7 +60,7 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
         if ($typed.StartsWith('-')) {
             $candidates = '-h', '--help'
         } else {
-            $candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +
+            $candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'backup', 'refresh', 'auto', 'help') +
                 @(& $accounts)
         }
     } elseif ($before.Count -eq 2) {
@@ -59,6 +69,9 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
             $candidates = @(& $accounts 'logins')
         } elseif ($command -eq 'rename' -or $command -eq 'delete' -or $command -eq 'order') {
             $candidates = @(& $accounts)
+        } elseif ($command -eq 'backup') {
+            # The long-lived token that backs up a claude.ai account.
+            $candidates = @(& $accounts 'tokens')
         } elseif ($command -eq 'key') {
             $candidates = 'import', 'add', 'renew', 'remove'
         } elseif ($command -eq 'refresh') {
@@ -69,6 +82,13 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
     } elseif ($before[1].Extent.Text -eq 'order') {
         # order takes accounts, as many as it is given.
         $candidates = @(& $accounts)
+    } elseif ($before[1].Extent.Text -eq 'backup') {
+        # After the token, --of and the claude.ai account it backs up, or --none and nothing more.
+        if ($before.Count -eq 3) {
+            $candidates = '--of', '--none'
+        } elseif ($before.Count -eq 4 -and $before[3].Extent.Text -eq '--of') {
+            $candidates = @(& $accounts 'logins')
+        }
     } elseif ($before[1].Extent.Text -eq 'auto') {
         # The kinds of account after auto order, on or off after auto 5-hour.
         if ($before[2].Extent.Text -eq 'order') {
@@ -77,13 +97,13 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
             $candidates = 'on', 'off'
         }
     } elseif ($before[1].Extent.Text -eq 'key') {
-        # The key to renew or remove, and the key a new one is like.
+        # The key or long-lived token to renew or remove, and the gateway key a new one is like: --like takes no token.
         if ($before.Count -eq 3) {
             if ($before[2].Extent.Text -eq 'renew' -or $before[2].Extent.Text -eq 'remove') {
                 $candidates = @(& $accounts 'keys')
             }
         } elseif ($before[-1].Extent.Text -eq '--like') {
-            $candidates = @(& $accounts 'keys')
+            $candidates = @(& $accounts 'gateways')
         }
     }
 

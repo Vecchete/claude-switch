@@ -128,6 +128,19 @@ try {
         ($order -contains 'other@example.net'))
     $after = Complete 'claude-switch order work '
     Check 'order: every account after another' (($after -contains 'lucas@example.com') -and ($after -contains 'gw'))
+    # A long-lived token backs up the sign-in of its subscription, and is no gateway key another one is like.
+    $token = @{ kind = 'key'; name = 'tk'; env = @{ CLAUDE_CODE_OAUTH_TOKEN = 'secret' } } | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText((Join-Path $store 'key_tk.json'), $token, (New-Object System.Text.UTF8Encoding $false))
+    Check 'first word: backup' ((Complete 'claude-switch ') -contains 'backup')
+    Check 'backup: the long-lived tokens only' (((Complete 'claude-switch backup ') -join ',') -eq 'tk')
+    Check 'backup NAME: --of or --none' (((Complete 'claude-switch backup tk ') -join ',') -eq '--of,--none')
+    $of = Complete 'claude-switch backup tk --of '
+    Check 'backup NAME --of: the claude.ai accounts only' (($of -contains 'work') -and ($of -contains 'lucas@example.com') -and
+        -not ($of -contains 'gw') -and -not ($of -contains 'tk'))
+    Check 'backup NAME --none: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch backup tk --none ')))
+    Check 'key renew: a long-lived token too' (((Complete 'claude-switch key renew ') -join ',') -eq 'gw,tk')
+    Check 'key add --like: no long-lived token' (((Complete 'claude-switch key add new --like ') -join ',') -eq 'gw')
+    Remove-Item -LiteralPath (Join-Path $store 'key_tk.json')
     # A profile may turn on Set-StrictMode, where reading a property an object lacks throws.
     Set-StrictMode -Version Latest
     try {

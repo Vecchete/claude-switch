@@ -331,7 +331,9 @@ of its week, and counts as having room while it has some, as a claude.ai account
 - claude.ai in Chrome and Claude Desktop don't use gateway keys, so a switch to a key leaves them on
   their account.
 - Remote Control and claude.ai connectors don't run on a long-lived token.
-- The [Windows port](../windows/README.md) has no long-lived tokens yet.
+- The [Windows port](../windows/README.md) keeps long-lived tokens and their backups too, without the protocol
+  yet. There Claude Desktop's Code sessions keep Desktop's own sign-in, so a switch to a token reaches the
+  sessions of a terminal only.
 - The [Windows port](../windows/README.md) has gateway keys too. There `settings.json` takes the ACL of its
   folder rather than a mode, owner and group, and one marked read-only stops a switch to or from a key
   before anything changes, see [What differs from Linux](../windows/README.md#what-differs-from-linux).

@@ -6,9 +6,12 @@ and the keys that bring Remote Control back go to the console of a session, wher
 
 A claude.ai account is read from the endpoint Claude Code's /usage reads, with the account's own access token.
 Claude Code keeps its last reading of the account it is on in ~/.claude.json, which goes first while it is the
-newer one. A gateway key is read from the /key/info of its gateway, LiteLLM's, with the key itself. An Anthropic
-API key has nothing to read: Anthropic gives out no remaining credit, so left says it's not readable and it counts
-as available until a request says otherwise. Nothing here sends a login anywhere but to the one that issued it.
+newer one. A gateway key is read from the /key/info of its gateway, LiteLLM's, with the key itself. A long-lived
+token, from claude setup-token, can't read that endpoint: it's read from the anthropic-ratelimit-unified-* headers
+the Anthropic API answers the smallest request with, one that asks for no output, made with the token itself. An
+Anthropic API key has nothing to read: Anthropic gives out no remaining credit, so left says it's not readable, and
+it counts as available until a request says otherwise. Nothing here sends a login anywhere but to the one that
+issued it.
 
 The readings are kept in ~/.claude-accounts/.usage, one file per account, and a refusal a session met beside it.
 Only you can read them.
@@ -17,13 +20,16 @@ The week counts, and with --five-hour the 5-hour window of a plan too. The best 
 with room in an order of your own, the file --saved names, one account file name a line: the accounts it names
 come first, in its order, the others after them. Without one, or for the accounts it doesn't name, the order is by
 kind, by default: ultra, a subscription with no 5-hour window, then key, an API or gateway key, then max, a
-subscription with a 5-hour window (Max, Pro, Team). Within a kind, the account the machine is on stays while it
-has room, so one runs out before the next one starts. Among the others, what expires first goes first: the week
-that resets soonest, a gateway budget that resets before one that doesn't, credit nobody can read last.
+subscription with a 5-hour window (Max, Pro, Team). An account another program added last, as a fallback, comes after
+all of those, until an order of your own names it. A long-lived token is the subscription it was made on, ultra or
+max as its reading shows. Within a kind, the account the machine is on stays while it has room, so one runs out
+before the next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway
+budget that resets before one that doesn't, credit nobody can read last.
 
     usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not
-    usage.py read [--max-age S] [--timeout S] [--five-hour] FILE...
-                                          read again the accounts whose reading is older than S seconds (300)
+    usage.py read [--max-age S] [--timeout S] FILE...
+                                          read again the accounts whose reading is older than S seconds (300), a
+                                          full one too: a limit reset can give it room before its reset time
     usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
     usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
                                           the accounts in the order the best one is taken from, one a line
@@ -33,11 +39,15 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           authentication_failed. Prints why, as a phrase
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
     usage.py first [--five-hour] FILE...  the account that has room again first, and when
+    usage.py accounts [--five-hour] FILE...
+                                          what list --json says of each account, from the readings kept, as a JSON
+                                          array: its kind, what a person reads of it, whether it has room and why
+                                          not, its limits or its budget, when it was read, never a secret
     usage.py remote save                  remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
-                                          skill of Claude Code, when it isn't there
+                                          skill of Claude Code, when it isn't there or is an earlier version's
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
                                           Remote Control there and turned it off, and the session takes keys: at its
                                           prompt, idle or with a command of its own running in the background, or
@@ -50,11 +60,13 @@ that resets soonest, a gateway budget that resets before one that doesn't, credi
                                           Elsewhere rename a session that was given a name on claude.ai once Remote
                                           Control is back, with the login of the account the machine is on.
                                           Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
-                                          shows its last reply again. Prints back, lost or told, a tab and the name of
-                                          each session, exit 1 when another restore runs
-    usage.py remote held                  the sessions with Remote Control on that restore can't reach, outside tmux
+                                          shows its last reply again, or carries on with the work a usage limit
+                                          stopped. Prints back, lost or told, a tab and the name of each session,
+                                          exit 1 when another restore runs
+    usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or on Windows outside a terminal whose console it can
-                                          read, one name a line, exit 1 when there are none
+                                          read, or with --all every one: Remote Control can't run on a long-lived
+                                          token. One name a line, exit 1 when there are none
     usage.py remote console PID line|screen|text TEXT|enter|escape|ctrl LETTER
                                           Windows, for restore: where the cursor of the console of the process PID is
                                           on its line, a tab and the text of that line, or the lines the console
@@ -93,9 +105,22 @@ SESSIONS = HOME / ".claude" / "sessions"
 # gateway must not get a login.
 ANTHROPIC = (os.environ.get("CLAUDE_SWITCH_ANTHROPIC_URL") or "https://api.anthropic.com").rstrip("/")
 AGENT = "claude-switch"
-KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-           "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-           "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS")
+# The entries of a gateway key, as claude-switch keeps them: the credential, the URL, the headers, and every model name
+# Claude Code reads.
+MODEL_ENV = ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_MODEL") + tuple(
+    f"{name}{part}" for name in ("ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                                 "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+                                 "ANTHROPIC_CUSTOM_MODEL_OPTION")
+    for part in ("", "_NAME", "_DESCRIPTION", "_SUPPORTED_CAPABILITIES")) + ("CLAUDE_CODE_AUTO_MODE_MODEL",)
+KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+           "CLAUDE_CODE_OAUTH_TOKEN") + MODEL_ENV
+# What a long-lived token is read with: the headers of a request to the Anthropic API that asks for no output, which the
+# API takes from a token of Claude Code only with Claude Code's system prompt. The model is the smallest, the next one
+# when the API retired it.
+PROBE_MODELS = tuple(dict.fromkeys(filter(None, (os.environ.get("CLAUDE_SWITCH_PROBE_MODEL"), "claude-haiku-5-5",
+                                                 "claude-haiku-4-5"))))
+CLAUDE_CODE = "You are Claude Code, Anthropic's official CLI for Claude."
+UNIFIED = "anthropic-ratelimit-unified-"
 ULTRA_TIER = "default_claude_max_20x"
 # The kinds of account, in the order they rank by default.
 KINDS = ("ultra", "key", "max")
@@ -119,6 +144,17 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
 DIALOG = "Remote Control isn't connected."
+# Claude Code's question when a session goes on with another account than the one it started on, 2.1.337 and later:
+# its title, the lines that name both accounts, its rows, among them the one that goes on and keeps the answer, and
+# the title and rows of the confirmation that row opens. It turns Remote Control off, opens on Exit Claude Code, and
+# Esc exits.
+QUESTION = "This session belongs to another "
+STARTED, LOGGED = "Started as ", "Logged in as "
+QUESTION_ROWS = ("Exit Claude Code", "Change login")
+KEEP_ANSWER = "Continue, and don't ask again for "
+CONFIRMATION = "Continue this session as "
+GO_ON, GO_BACK = "Continue", "Go Back"
+EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w")
 # What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
 # opens too early for one. Anything else, a permission prompt or a question, waits on you.
 OPEN_DIALOG = "dialog open"
@@ -243,6 +279,13 @@ def epoch_ms(value):
 
 def is_key(account):
     return account.get("kind") == "key"
+
+
+def is_token(account):
+    """True for a long-lived token, from claude setup-token, which a key account keeps in CLAUDE_CODE_OAUTH_TOKEN: the
+    login of a claude.ai subscription, which Claude Code takes after a gateway token or an API key."""
+    env = key_env(account) if is_key(account) else {}
+    return "CLAUDE_CODE_OAUTH_TOKEN" in env and not (env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY"))
 
 
 def key_env(account):
@@ -395,6 +438,66 @@ def read_gateway(account, timeout):
     raise ValueError("no key info")
 
 
+def parse_unified(headers):
+    """The week, the 5-hour window and the weekly limits of models, shaped as parse_usage shapes them, from the
+    anthropic-ratelimit-unified-* headers the Anthropic API answers a subscription with: for each window, 7d, 5h or
+    7d_MODEL, its utilization, a fraction, its reset, in seconds, and its status, rejected once it's used up."""
+    windows = {}
+    for name, value in headers.items():
+        name = name.lower()
+        if name.startswith(UNIFIED):
+            window, _, field = name[len(UNIFIED):].rpartition("-")
+            windows.setdefault(window, {})[field] = str(value).strip()
+
+    def limit(fields):
+        used = number(fields.get("utilization"))
+        used = None if used is None else used * 100
+        if fields.get("status") == "rejected":
+            used = max(used or 0.0, 100.0)
+        resets = number(fields.get("reset"))
+        return {"used": used, "resets": int(resets * 1000) if resets else None}
+
+    weekly = limit(windows["7d"]) if "7d" in windows else None
+    if weekly is None or weekly["used"] is None:
+        raise ValueError("no week in it")
+    scoped = [{**limit(fields), "name": window[3:].replace("_", " ").capitalize()}
+              for window, fields in sorted(windows.items()) if window.startswith("7d_") and len(window) > 3]
+    return {"weekly": weekly, "window": limit(windows["5h"]) if "5h" in windows else None, "scoped": scoped}
+
+
+def post_headers(url, body, headers, timeout):
+    """The headers of the answer to a POST of BODY, as JSON."""
+    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"User-Agent": AGENT, "Accept": "application/json",
+                                              "Content-Type": "application/json", **headers})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read(1_000_000)
+        return response.headers
+
+
+def read_token(account, timeout):
+    """What the subscription of a long-lived token has left. Its token may not read the usage endpoint, so it asks the
+    Anthropic API for no output, which costs a few tokens of input, and reads the headers of the answer. A limit used
+    up answers 429, with the same headers. The request goes to the Anthropic API alone, the one that issued the
+    token, never to a gateway. A model the API retired gives way to the next one."""
+    headers = {"Authorization": f"Bearer {key_env(account)['CLAUDE_CODE_OAUTH_TOKEN']}",
+               "anthropic-version": "2023-06-01", "anthropic-beta": "oauth-2025-04-20"}
+    for model in PROBE_MODELS:
+        body = {"model": model, "max_tokens": 0, "system": [{"type": "text", "text": CLAUDE_CODE}],
+                "messages": [{"role": "user", "content": "hi"}]}
+        try:
+            return parse_unified(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                try:
+                    return parse_unified(error.headers)
+                except ValueError:
+                    raise error from None
+            if error.code != 404 or model == PROBE_MODELS[-1]:
+                raise
+    raise ValueError("no model to ask")
+
+
 def spent(limit, now):
     """When LIMIT, a week or a 5-hour window, has room again once it's used up, None while it has room or after its
     reset. One used up that says no reset waits a quarter of an hour."""
@@ -427,11 +530,14 @@ def reset_since(reading, now):
 
 
 def read_one(file, account, previous, timeout):
-    """Reads FILE from its endpoint or its gateway. A reading that fails keeps what was known, and says why."""
+    """Reads FILE from its endpoint, its gateway or the headers of the API. A reading that fails keeps what was known,
+    and says why."""
     now = now_ms()
     reading = dict(previous)
     try:
-        if is_key(account):
+        if is_token(account):
+            reading.update(read_token(account, timeout), at=now, source="headers", error=None, rejected=None)
+        elif is_key(account):
             reading.update(read_gateway(account, timeout), at=now, source="gateway", error=None)
         else:
             reading.update(read_claude(account, timeout), at=now, source="endpoint", error=None)
@@ -439,13 +545,10 @@ def read_one(file, account, previous, timeout):
         reading.update(error=str(error), errorAt=now)
     except Exception as error:
         reading.update(error=failure(error), errorAt=now)
+        if is_token(account) and isinstance(error, urllib.error.HTTPError) and error.code in (401, 403):
+            # The API refused the token itself: revoked, past its year, or its plan ended. key renew gives a new one.
+            reading["rejected"] = now
     write_private(reading_path(file), reading)
-    # The Reset of claude.ai gives the room back before the limit's time: a reading taken after the refusal a limit
-    # caused that shows no limit reached ends it.
-    refusal = load(refusal_path(file))
-    if (refusal and refusal.get("limit") and (refusal.get("at") or 0) < (reading.get("at") or 0)
-            and binding_limit(reading, now) is None):
-        refusal_path(file).unlink(missing_ok=True)
 
 
 def latest(file, account):
@@ -463,29 +566,56 @@ def command_read(arguments):
     jobs = []
     for file in arguments.files:
         account = load(file)
-        if account is None or (is_key(account) and gateway_of(account) is None):
+        if account is None or (is_key(account) and not is_token(account) and gateway_of(account) is None):
             continue
         previous = latest(file, account)
         newest = max(previous.get("at") or 0, previous.get("errorAt") or 0)
         if now - newest < arguments.max_age * 1000 and not reset_since(previous, now):
             continue
-        # A full account is read again too: its limit can be reset before its time, as the Reset of claude.ai does.
         jobs.append((file, account, previous))
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(lambda job: read_one(*job, arguments.timeout), jobs))
     return 0
 
 
-def refused_until(file, now):
-    refusal = load(refusal_path(file))
-    if refusal and isinstance(refusal.get("until"), (int, float)) and refusal["until"] > now:
-        return refusal
+def limit_of(reading, name):
+    """The limit of READING that NAME names: weekly, window, or model:NAME for the weekly limit of a model."""
+    if name in ("weekly", "window"):
+        return reading.get(name)
+    if isinstance(name, str) and name.startswith("model:"):
+        return next((entry for entry in reading.get("scoped") or [] if entry.get("name") == name[6:]), None)
     return None
 
 
-def signed_out(account, now):
-    if is_key(account):
+def room_again(refusal, reading):
+    """True when every limit that stopped the account, as REFUSAL names them, has room in READING, taken after the
+    refusal: a limit reset gave them back before their reset time."""
+    names = refusal.get("limits")
+    if not isinstance(names, list) or not names or not reading:
         return False
+    if (reading.get("at") or 0) <= (refusal.get("at") or 0):
+        return False
+    for name in names:
+        entry = limit_of(reading, name)
+        if not entry or entry.get("used") is None or entry["used"] >= 100:
+            return False
+    return True
+
+
+def refused_until(file, now):
+    """The refusal a session met on FILE while it holds: until the time it names, or until a reading shows the limits
+    that stopped the account with room again."""
+    refusal = load(refusal_path(file))
+    if refusal and isinstance(refusal.get("until"), (int, float)) and refusal["until"] > now:
+        return None if room_again(refusal, load(reading_path(file))) else refusal
+    return None
+
+
+def signed_out(account, now, reading=None):
+    """True for an account whose login is no more: a claude.ai account signed out or past the end of its sign-in, a
+    long-lived token the API refused at its last READING."""
+    if is_key(account):
+        return is_token(account) and bool((reading or {}).get("rejected"))
     login = (account.get("login") or {}).get("claudeAiOauth") or {}
     ends = login.get("refreshTokenExpiresAt") or 0
     return bool(account.get("dead")) or not login.get("refreshToken") or (0 < ends < now)
@@ -502,7 +632,7 @@ def no_window(account, reading):
 
 
 def kind_of(account, reading):
-    if is_key(account):
+    if is_key(account) and not is_token(account):
         return "key"
     return "ultra" if no_window(account, reading) else "max"
 
@@ -520,7 +650,7 @@ def rank(file, account, reading, now, order=KINDS, active=None):
     """(the place of its kind in the order, then whether the machine is on it, then what expires first) for an
     account with room, smaller first."""
     place = (order.index(kind_of(account, reading)), 0 if active is not None and file == active else 1)
-    if is_key(account):
+    if is_key(account) and not is_token(account):
         budget = (reading or {}).get("budget")
         if budget and budget.get("max") is not None:
             expires = (0, budget["resets"]) if budget.get("resets") else (1, 0)
@@ -536,10 +666,46 @@ def rank(file, account, reading, now, order=KINDS, active=None):
     return place + expires + (pathlib.Path(file).name,)
 
 
-def usable(file, account, now, window=False):
-    if signed_out(account, now) or refused_until(file, now):
+def stopped_until(file, now, window=False):
+    """When the subscription FILE is a login of has room again by what FILE met or read, None while it has room: a
+    limit a session met there, or a reading that shows it used up. A sign-in refused there stops that login alone."""
+    untils = [full_until(load(reading_path(file)), now, window)]
+    refusal = refused_until(file, now)
+    if refusal and refusal.get("reason") != "authentication_failed":
+        untils.append(refusal["until"])
+    return max((until for until in untils if until), default=None)
+
+
+def usable(file, account, now, window=False, shared=()):
+    """True when FILE can take requests now. SHARED are the other logins of its subscription: what stops the
+    subscription there stops FILE too, a sign-in that ended there doesn't."""
+    reading = load(reading_path(file))
+    if signed_out(account, now, reading) or refused_until(file, now):
         return False
-    return full_until(load(reading_path(file)), now, window) is None
+    if full_until(reading, now, window) is not None:
+        return False
+    return not any(stopped_until(other, now, window) for other in shared)
+
+
+def backups_of(files, accounts):
+    """The long-lived tokens among FILES kept as the backup of a claude.ai account among them, each with the file of
+    that account: the same subscription, as backup_of says, the account's id."""
+    by_id = {}
+    for file in files:
+        account = accounts.get(file) or {}
+        if account and not is_key(account) and isinstance(account.get("id"), str) and account["id"]:
+            by_id[account["id"]] = file
+    return {file: by_id[(accounts.get(file) or {}).get("backup_of")] for file in files
+            if is_token(accounts.get(file) or {}) and (accounts.get(file) or {}).get("backup_of") in by_id}
+
+
+def sharers(files, accounts):
+    """For each of FILES, the other logins of its subscription among them: a backup and the account it backs up."""
+    found = {}
+    for token, account in backups_of(files, accounts).items():
+        found.setdefault(token, []).append(account)
+        found.setdefault(account, []).append(token)
+    return found
 
 
 def saved_order(path):
@@ -554,7 +720,7 @@ def saved_order(path):
 
 def prioritized(files, accounts, now, order, active, saved):
     """FILES in the order the best account is taken from: the ones SAVED names first, in its order, whatever their
-    kind and whichever the machine is on, then the others as rank puts them."""
+    kind and whichever the machine is on, then the others as rank puts them, those added last after them all."""
     place = {}
     for index, name in enumerate(saved):
         place.setdefault(name, index)
@@ -563,9 +729,18 @@ def prioritized(files, accounts, now, order, active, saved):
         name = pathlib.Path(file).name
         if name in place:
             return (0, place[name])
-        return (1,) + rank(file, accounts.get(file) or {}, load(reading_path(file)), now, order, active)
+        account = accounts.get(file) or {}
+        return (2 if account.get("last") is True else 1,) + rank(file, account, load(reading_path(file)), now, order,
+                                                                  active)
 
-    return sorted(files, key=key)
+    # A backup comes right after the account it backs up, wherever it would rank itself: the same subscription.
+    ranked = sorted(files, key=key)
+    backed = backups_of(files, accounts)
+    after = {}
+    for file in ranked:
+        if file in backed:
+            after.setdefault(backed[file], []).append(file)
+    return [each for file in ranked if file not in backed for each in [file] + after.get(file, [])]
 
 
 def command_order(arguments):
@@ -581,14 +756,15 @@ def command_best(arguments):
     now = now_ms()
     window = arguments.five_hour
     accounts = {file: load(file) for file in arguments.files}
+    shared = sharers(list(accounts), accounts)
     if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now,
-                                                                 window):
+                                                                 window, shared.get(arguments.hold, ())):
         print(arguments.hold)
         return 0
     order = parse_order(arguments.order)
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
                                            saved_order(arguments.saved))
-              if accounts[file] and usable(file, accounts[file], now, window)]
+              if accounts[file] and usable(file, accounts[file], now, window, shared.get(file, ()))]
     if not ranked:
         return 1
     print(ranked[0])
@@ -599,10 +775,10 @@ def left_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return f"refused until {when(refusal['until'])}"
-    if signed_out(account, now):
-        return "signed out"
     reading = load(reading_path(file)) or {}
-    if is_key(account):
+    if signed_out(account, now, reading):
+        return "token refused" if is_token(account) else "signed out"
+    if is_key(account) and not is_token(account):
         budget = reading.get("budget")
         if not budget:
             return "not readable" if anthropic_api_key(account) else "-"
@@ -641,9 +817,9 @@ def why_text(file, account, now, window=False):
     refusal = refused_until(file, now)
     if refusal:
         return phrase(refusal.get("phrase") or "refused a session", refusal["until"])
-    if signed_out(account, now):
-        return "is signed out"
     reading = load(reading_path(file))
+    if signed_out(account, now, reading):
+        return "had its token refused" if is_token(account) else "is signed out"
     until = full_until(reading, now, window)
     if until is None:
         return None
@@ -662,18 +838,26 @@ def command_why(arguments):
     return 0
 
 
-def binding_limit(reading, now):
-    """The limit that stops the account now, as (phrase, until), the one that ends last when several do."""
+def used_up(reading, now):
+    """The limits READING shows used up now, as (until, phrase, name), name as limit_of takes it."""
     found = []
-    for name, entry in (("weekly", reading.get("weekly")), ("5-hour", reading.get("window"))):
+    for key, name in (("weekly", "weekly"), ("window", "5-hour")):
+        entry = reading.get(key)
         if entry and entry.get("used") is not None and entry["used"] >= 100 and (entry.get("resets") or 0) > now:
-            found.append((entry["resets"], f"reached its {name} limit"))
+            found.append((entry["resets"], f"reached its {name} limit", key))
     for entry in reading.get("scoped") or []:
         if entry.get("used") is not None and entry["used"] >= 100 and (entry.get("resets") or 0) > now:
-            found.append((entry["resets"], f"reached its {entry.get('name') or 'model'} limit"))
+            found.append((entry["resets"], f"reached its {entry.get('name') or 'model'} limit",
+                          f"model:{entry.get('name')}"))
+    return found
+
+
+def binding_limit(reading, now):
+    """The limit that stops the account now, as (phrase, until), the one that ends last when several do."""
+    found = used_up(reading, now)
     if not found:
         return None
-    until, text = max(found)
+    until, text, _ = max(found)
     return text, until
 
 
@@ -685,15 +869,17 @@ def command_refuse(arguments):
         return 2
     now = now_ms()
     text, until = "hit a usage limit", now + HOLDS["limit"]
-    # A limit the reading shows: a reading that shows it no more ends the refusal.
-    shown = False
-    if reason == "rate_limit" and is_key(account):
+    # The limits that stopped the account, which a limit reset can give back before they reset.
+    limits = []
+    if reason == "rate_limit" and is_key(account) and not is_token(account):
         text, until = "hit a rate limit", now + HOLDS["rate"]
     elif reason == "rate_limit":
         read_one(file, account, latest(file, account), arguments.timeout)
-        binding = binding_limit(load(reading_path(file)) or {}, now)
+        reading = load(reading_path(file)) or {}
+        binding = binding_limit(reading, now)
         if binding:
-            (text, until), shown = binding, True
+            text, until = binding
+            limits = [name for _, _, name in used_up(reading, now)]
     elif reason == "billing_error":
         text, until = "ran out of credit", now + HOLDS["credit"]
     elif reason == "budget":
@@ -708,7 +894,10 @@ def command_refuse(arguments):
     else:
         print(f"{reason} is not a reason this knows.", file=sys.stderr)
         return 2
-    write_private(refusal_path(file), {"until": until, "reason": reason, "phrase": text, "at": now, "limit": shown})
+    refusal = {"until": until, "reason": reason, "phrase": text, "at": now}
+    if limits:
+        refusal["limits"] = limits
+    write_private(refusal_path(file), refusal)
     print(phrase(text, until))
     return 0
 
@@ -718,10 +907,11 @@ def command_first(arguments):
     soonest = None
     for file in arguments.files:
         account = load(file)
-        if not account or signed_out(account, now):
+        reading = load(reading_path(file))
+        if not account or signed_out(account, now, reading):
             continue
         refusal = refused_until(file, now)
-        full = full_until(load(reading_path(file)), now, arguments.five_hour)
+        full = full_until(reading, now, arguments.five_hour)
         until = max(refusal["until"] if refusal else 0, full or 0)
         if until and (soonest is None or until < soonest[0]):
             soonest = (until, label(account))
@@ -768,6 +958,131 @@ def started_at(pid):
             kernel.CloseHandle(handle)
     except Exception:
         return None
+
+
+def seconds(moment):
+    """A moment in milliseconds as protocol answers give it: seconds since the epoch, None when there's none."""
+    return int(moment // 1000) if isinstance(moment, (int, float)) and moment > 0 else None
+
+
+def masked(secret):
+    """A secret as a person may see it: the prefix of its kind, ... and its last 4 characters, which tell two keys
+    apart. Its start and its end only when there's enough in between to hide."""
+    match = re.match(r"sk-(?:ant-[a-z]+[0-9]*-)?", secret)
+    start = match.group(0) if match else ""
+    return f"{start}…{secret[-4:]}" if len(secret) >= len(start) + 12 else f"{start}…"
+
+
+def plan_of(account):
+    """The plan of a claude.ai account as claude.ai names it, as claude-switch list shows it: Max 20x is Ultra."""
+    profile = account.get("oauthAccount") or {}
+    login = (account.get("login") or {}).get("claudeAiOauth") or {}
+    kind = profile.get("organizationType")
+    plan = kind[len("claude_"):] if isinstance(kind, str) and kind.startswith("claude_") else ""
+    plan = plan or login.get("subscriptionType") or ""
+    tier = profile.get("organizationRateLimitTier") or login.get("rateLimitTier")
+    return "ultra" if plan == "max" and tier == ULTRA_TIER else plan
+
+
+def protocol_kind(account):
+    """The kind of ACCOUNT in the answers of claude-switch's protocol."""
+    if not is_key(account):
+        return "claude-ai"
+    if is_token(account):
+        return "long-lived-token"
+    return "api-key" if anthropic_api_key(account) else "gateway-key"
+
+
+def limits_of(reading, now):
+    """The limits of a reading in the order to show them: the 5 hours, the week, the week of each model. One whose
+    reset passed since the reading is known no more."""
+    found = []
+    named = [("five_hour", "5-hour limit", reading.get("window")), ("weekly", "Weekly limit", reading.get("weekly"))]
+    named += [(f"weekly:{entry.get('name')}", f"Weekly limit, {entry.get('name')}", entry)
+              for entry in reading.get("scoped") or []]
+    for ident, text, entry in named:
+        if not entry or entry.get("used") is None:
+            continue
+        over = entry.get("resets") is not None and entry["resets"] <= now
+        found.append({"id": ident, "label": text, "used": None if over else float(entry["used"]),
+                      "resets_at": None if over else seconds(entry.get("resets"))})
+    return found
+
+
+def account_answer(file, account, now, window=False, shared=()):
+    """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
+    which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable."""
+    reading = latest(file, account)
+    kind = protocol_kind(account)
+    env = key_env(account)
+    secret = env.get("ANTHROPIC_AUTH_TOKEN") or env.get("ANTHROPIC_API_KEY") or env.get("CLAUDE_CODE_OAUTH_TOKEN") or ""
+    facts = []
+    if kind == "claude-ai":
+        login = (account.get("login") or {}).get("claudeAiOauth") or {}
+        title = plan_of(account).capitalize() or "claude.ai account"
+        detail = (account.get("oauthAccount") or {}).get("emailAddress") or ""
+        logo = "claude"
+        if seconds(login.get("refreshTokenExpiresAt")):
+            facts.append({"label": "Sign-in ends", "at": seconds(login["refreshTokenExpiresAt"])})
+    elif kind == "long-lived-token":
+        title, detail, logo = "Long-lived token", masked(secret), "claude"
+    elif kind == "api-key":
+        title, detail, logo = "Anthropic API key", masked(secret), "anthropic"
+    else:
+        host = urllib.parse.urlsplit(env.get("ANTHROPIC_BASE_URL") or "").hostname or ""
+        title, logo = "Gateway key", "gateway"
+        detail = " · ".join(part for part in (masked(secret) if secret else "headers", host) if part)
+        if host:
+            facts.append({"label": "Gateway", "value": host})
+    refusal = refused_until(file, now)
+    until = None
+    if signed_out(account, now, reading):
+        state, words = ("token-refused", "Token refused") if is_token(account) else ("signed-out", "Signed out")
+    elif refusal:
+        state, until = "refused", refusal["until"]
+        words = f"Refused until {when(until)}"
+    elif full_until(reading, now, window):
+        state, until = "no-room", full_until(reading, now, window)
+        words = why_text(file, account, now, window) or "No room"
+        words = words[0].upper() + words[1:]
+    elif kind == "api-key":
+        state, words = "unreadable", "Credit not readable"
+    elif not reading.get("at"):
+        state, words = "unknown", "Not read yet"
+    else:
+        state, text = "ok", left_text(file, account, now, window)
+        head, between, tail = text.partition(" until ")
+        words = None if text == "-" else "No limit" if text == "no limit" else f"{head} left{between}{tail}"
+    stopped = [until for until in (stopped_until(other, now, window) for other in shared) if until]
+    if state in ("ok", "unknown") and stopped:
+        state, until, words = "no-room", max(stopped), "No room on its subscription"
+    budget = reading.get("budget") if kind == "gateway-key" else None
+    return {
+        "file": file, "id": account.get("id") or "", "name": label(account), "group": account.get("group") or "own",
+        "kind": kind, "title": title, "detail": detail, "logo": logo,
+        "room": state in ("ok", "unreadable", "unknown"), "state": state, "until": seconds(until), "words": words,
+        "last": account.get("last") is True,
+        "backup_of": account["backup_of"] if is_token(account) and isinstance(account.get("backup_of"), str) else None,
+        "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
+        "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
+                                           "max": None if budget.get("max") is None else float(budget["max"]),
+                                           "currency": "USD", "resets_at": seconds(budget.get("resets"))},
+        "reading": {"at": seconds(reading.get("at")), "source": reading.get("source"),
+                    "error": reading.get("error")},
+        "facts": facts,
+    }
+
+
+def command_accounts(arguments):
+    now = now_ms()
+    answers = []
+    accounts = {file: load(file) for file in arguments.files}
+    shared = sharers(arguments.files, accounts)
+    for file in arguments.files:
+        if accounts[file] is not None:
+            answers.append(account_answer(file, accounts[file], now, arguments.five_hour, shared.get(file, ())))
+    print(json.dumps(answers))
+    return 0
 
 
 def live_session(path):
@@ -890,6 +1205,114 @@ def remote_dialog(pane, pid):
     return screen is not None and any(line.strip().endswith(DIALOG) for line in screen.splitlines())
 
 
+def question_of(pane, pid):
+    """Claude Code's question about the account as PANE shows it while it runs the Claude Code of PID, out of copy mode,
+    read below its title alone: whether it's the confirmation, its rows, the one chosen, None when none is, and the
+    texts that name its accounts. None when neither the question nor its confirmation shows. On Windows the pane is
+    the console of PID, which shows that program alone."""
+    if WINDOWS:
+        screen = console(pid, "screen")
+    else:
+        screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    if screen is None:
+        return None
+    lines = [line.replace(chr(0xA0), " ").strip() for line in screen.splitlines()]
+    titles = [index for index, line in enumerate(lines) if line.startswith((QUESTION, CONFIRMATION))]
+    if not titles:
+        return None
+    title = lines[titles[-1]]
+    confirming = title.startswith(CONFIRMATION)
+    rows, chosen, accounts = [], None, [title[len(CONFIRMATION):]] if confirming else []
+    for line in lines[titles[-1] + 1:]:
+        marked = line.startswith(f"{PROMPTS[0]} ")
+        text = line[2:] if marked else line
+        if not confirming and text.startswith((STARTED, LOGGED)):
+            accounts.append(text.partition(" as ")[2].strip())
+            continue
+        if confirming:
+            row = text in (GO_ON, GO_BACK)
+        else:
+            row = text in QUESTION_ROWS or text.startswith(KEEP_ANSWER) \
+                or (text.startswith("Copy to ") and text.endswith(" and continue"))
+        if row:
+            rows.append(text)
+            chosen = text if marked else chosen
+    return {"confirming": confirming, "rows": rows, "chosen": chosen, "accounts": accounts}
+
+
+def kept_emails():
+    """The emails of the claude.ai accounts kept here."""
+    emails = set()
+    for path in STORE.glob("*.json"):
+        email = ((load(path) or {}).get("oauthAccount") or {}).get("emailAddress")
+        if isinstance(email, str) and EMAIL.fullmatch(email):
+            emails.add(email)
+    return emails
+
+
+def answer_from_root(entry, session):
+    """Has the claude-switch-remote service answer Claude Code's question about the account in the session of ENTRY,
+    outside tmux, once each time the session starts waiting on a dialog of its own, as it does on the question. The
+    service reads what the session draws, and answers as answer_question does in a pane, for a move between two of the
+    accounts kept here. In another dialog it takes back the one key it pressed. Returns its answer: answered, refused
+    accounts for a question about another move, which waits on you, None when it wasn't asked or didn't answer. Windows
+    has no such service: a session outside a terminal, of Claude Desktop, isn't answered."""
+    if WINDOWS:
+        return None
+    since = session.get("statusUpdatedAt")
+    if "looked" in entry and entry["looked"] == since:
+        return None
+    entry["looked"] = since
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            # It waits for what the session draws after each key.
+            connection.settimeout(60)
+            connection.connect(REMOTE_SOCKET)
+            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} a "
+                               f"{','.join(sorted(kept_emails()))}\n".encode())
+            answer = connection.makefile("rb").readline()
+    except (OSError, TypeError, ValueError):
+        return None
+    return answer.decode("ascii", "replace").strip() or None
+
+
+def answer_question(entry, session, now):
+    """Answers Claude Code's question about the account in the tmux pane of ENTRY as the user would, when it names only
+    accounts kept here: Continue, and don't ask again, then Continue. One key a step, chosen on what the pane shows:
+    Ctrl+N towards that row, as its list wraps around, Enter on it, Ctrl+P from Go Back to Continue, Enter on that.
+    Never Escape, which exits Claude Code. Outside tmux the root service answers it the same way. The question took
+    Remote Control from a session that had it, which comes back once it's answered, and a question it doesn't answer
+    waits on you. Returns True while the question shows in the pane, or once the service found it."""
+    pane = entry.get("pane")
+    if session.get("status") != "waiting" or session.get("waitingFor") != OPEN_DIALOG:
+        return False
+    if pane:
+        shown = question_of(pane, entry.get("pid"))
+        if shown is None:
+            return False
+    elif answer_from_root(entry, session) not in ("answered", "refused accounts"):
+        return False
+    if not entry.get("question"):
+        entry["question"] = now
+        if entry.get("remote", True):
+            entry.update(back=None, off=True, dropped=now, typed=None, tries=0)
+    entry["asked"] = now
+    if not pane:
+        return True
+    kept = kept_emails()
+    named = [set(EMAIL.findall(text)) for text in shown["accounts"]]
+    if len(named) != (1 if shown["confirming"] else 2) or not all(emails and emails <= kept for emails in named):
+        return True
+    if shown["confirming"]:
+        key = {GO_ON: "Enter", GO_BACK: "C-p"}.get(shown["chosen"])
+    else:
+        keep = next((row for row in shown["rows"] if row.startswith(KEEP_ANSWER)), None)
+        key = None if keep is None or shown["chosen"] is None else "Enter" if shown["chosen"] == keep else "C-n"
+    if key:
+        send_keys(pane, entry.get("pid"), key)
+    return True
+
+
 def pane_of(session):
     """The tmux pane a session runs in, %N, from the session:@window.%pane Claude Code records, None outside tmux. On
     Windows a session of a terminal has its console for a pane, one of Claude Desktop or of a program none."""
@@ -946,9 +1369,9 @@ def with_remote_control():
 
 
 def send_keys(pane, pid, text):
-    """TEXT typed in PANE, Enter for "Enter", Esc for "Escape", or Ctrl and a letter for "C-x", "C-q" and "C-r": through
-    tmux, as keys in the console of PID on Windows."""
-    key = text in ("Enter", "Escape", "C-x", "C-q", "C-r")
+    """TEXT typed in PANE, Enter for "Enter", Esc for "Escape", or Ctrl and a letter for "C-x", "C-q", "C-r", "C-n" and
+    "C-p": through tmux, as keys in the console of PID on Windows."""
+    key = text in ("Enter", "Escape", "C-x", "C-q", "C-r", "C-n", "C-p")
     if WINDOWS:
         named = {"Enter": ["enter"], "Escape": ["escape"]}
         request = named.get(text) or (["ctrl", text[2]] if key else ["text", text])
@@ -1218,9 +1641,10 @@ def command_remote_save(arguments):
 
 def command_remote_held(arguments):
     """The sessions a switch would take Remote Control from for good: outside tmux, unless the root service can press
-    the key there, and on Windows outside a terminal whose console it can read."""
+    the key there, and on Windows outside a terminal whose console it can read, or with --all every one, as a switch
+    to a long-lived token does, where Remote Control can't run."""
     held = [name_of(session) for session in with_remote_control()
-            if not in_its_pane(session) and not through_root(session, ("bound", "free"))]
+            if arguments.all or (not in_its_pane(session) and not through_root(session, ("bound", "free")))]
     for name in held:
         print(name)
     return 0 if held else 1
@@ -1232,6 +1656,8 @@ def remote_step(entry, now):
     session = live_session(SESSIONS / f"{entry.get('pid')}.json")
     if session is None or session.get("procStart") != entry.get("start"):
         return "gone"
+    if answer_question(entry, session, now):
+        return None
     if entry.get("remote", True) and entry.get("back") is None:
         outcome = remote_control_step(entry, session, now)
         if outcome != "back":
@@ -1479,9 +1905,10 @@ def main(argv):
     read = commands.add_parser("read")
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
+    # claude-switch.py passes the 5-hour flag to every reading command, which read takes and reads the same with.
     read.add_argument("--five-hour", action="store_true")
     read.add_argument("files", nargs="*")
-    for name in ("left", "first"):
+    for name in ("left", "first", "accounts"):
         command = commands.add_parser(name)
         command.add_argument("--five-hour", action="store_true")
         command.add_argument("files", nargs="*")
@@ -1504,6 +1931,7 @@ def main(argv):
     why.add_argument("file")
     remote = commands.add_parser("remote")
     remote.add_argument("step", choices=("save", "restore", "held", "console"))
+    remote.add_argument("--all", action="store_true")
     remote.add_argument("rest", nargs="*")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
@@ -1514,7 +1942,7 @@ def main(argv):
     return {"sessions": command_sessions, "busy": command_busy, "read": command_read, "left": command_left,
             "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why,
-            "first": command_first}[arguments.command](arguments)
+            "first": command_first, "accounts": command_accounts}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

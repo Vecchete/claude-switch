@@ -3,6 +3,7 @@
 helpers, with a fake claude, a fake notifier and fake helpers, on a scratch profile. They run on Windows, where they
 are the first thing to try, and on Linux. Usage: test-switch.py [SCRIPT], windows/claude-switch.py by default."""
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -90,7 +91,8 @@ try:
         return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
 
     def account(email):
-        return next(path for path in store.glob("*.json") if read(path)["oauthAccount"]["emailAddress"] == email)
+        return next(path for path in store.glob("*.json")
+                    if (read(path).get("oauthAccount") or {}).get("emailAddress") == email)
 
     def leftovers():
         return [path.name for path in store.iterdir() if path.name.startswith((".signin.", ".refresh."))]
@@ -340,6 +342,81 @@ try:
     check("delete the login in place: refused", result.returncode == 1 and (store / "c@example.com_org-c-00.json").exists()
           and "c@example.com is the account Claude Code is on: switch to another one before you delete it."
           in result.stderr)
+
+    # Each account keeps an id: a claude.ai account's comes from its account and organization, as bin/claude-switch
+    # makes it, so it's the same when the account comes back, and stays across a rename. A store of an earlier version
+    # gets them at its first run.
+    check("ids: a claude.ai account's comes from its account and organization",
+          read(account("a@example.com")).get("id") == hashlib.sha256(b"acct-a/org-a-0000\n").hexdigest()[:12])
+    check("ids: a rename keeps it", read(account("b@example.com"))["name"] == "second"
+          and read(account("b@example.com")).get("id") == hashlib.sha256(b"acct-b/org-b-0000\n").hexdigest()[:12])
+    older = store / "z@example.com_org-z-00.json"
+    write(older, {"name": "backup", "login": {"claudeAiOauth": {"accessToken": "Z-access", "refreshToken": "Z-refresh",
+                                                                 "expiresAt": FAR, "refreshTokenExpiresAt": FAR}},
+                  "oauthAccount": {"emailAddress": "z@example.com", "accountUuid": "acct-z", "organizationUuid": "org-z-0000"}})
+    result = run("list")
+    check("ids: an account of an earlier store gets its id at the first run",
+          read(older).get("id") == hashlib.sha256(b"acct-z/org-z-0000\n").hexdigest()[:12])
+    check("an account named like a command that came since: renamed, and said", read(older)["name"] == "backup 2"
+          and "backup is a command of claude-switch now, so that account is called backup 2." in result.stderr)
+    older.unlink()
+
+    # Claude Code signed in with a long-lived token in .credentials.json: no refresh token, no account of claude.ai in
+    # .claude.json. claude-switch keeps it as a long-lived token, the account in use, and a switch never loses it.
+    token = "sk-ant-oat01-signed-in-0123456789"
+    write(credentials, {"claudeAiOauth": {"accessToken": token, "refreshToken": None, "expiresAt": FAR,
+                                          "scopes": ["user:inference"], "subscriptionType": None}})
+    write(config, {"hasCompletedOnboarding": True})
+    result = run("list")
+    kept = store / "key_long-lived_token.json"
+    check("signed in with a long-lived token: kept as one, the account in use", kept.is_file()
+          and read(kept)["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": token} and "* long-lived token " in result.stdout)
+    check("signed in with a long-lived token: said once, with how to rename it",
+          "claude-switch: ~/.claude/.credentials.json held a long-lived token no account kept: it is kept as long-lived "
+          "token. Rename it with: claude-switch rename 'long-lived token' NEW_NAME" in result.stderr.splitlines()
+          and "held a long-lived token" not in run("list").stderr)
+    check("signed in with a long-lived token: no token printed", token not in result.stdout + result.stderr)
+    before = credentials.read_bytes()
+    result = run("refresh")
+    check("a refresh leaves it: the login as it was, nothing said of it", credentials.read_bytes() == before
+          and not any(line.startswith("long-lived token") for line in result.stdout.splitlines()))
+    stored = read(account("a@example.com"))["login"]["claudeAiOauth"]["accessToken"]
+    web, desktop = log("web"), log("desktop")
+    result = run("a@example.com")
+    check("a switch to a claude.ai account: done, the token still kept, once", result.returncode == 0
+          and read(credentials)["claudeAiOauth"]["accessToken"] == stored
+          and [path.name for path in store.glob("key_*.json") if read(path)["env"].get("CLAUDE_CODE_OAUTH_TOKEN") == token]
+          == [kept.name])
+    web, desktop = log("web"), log("desktop")
+    result = run("long-lived token")
+    login = read(credentials)["claudeAiOauth"]
+    check("back on the token: the login of .credentials.json again, no account of claude.ai named",
+          login["accessToken"] == token and login["refreshToken"] is None and login["scopes"] == ["user:inference"]
+          and "oauthAccount" not in read(config)
+          and "Switched to long-lived token, a long-lived token. Remote Control doesn't run on one, and claude.ai in "
+          "Chrome and" in result.stdout.splitlines())
+    check("back on the token: claude.ai in Chrome and Desktop stay on their account",
+          log("web") == web and log("desktop") == desktop)
+    # The same kind of token, with the account of claude.ai another login left in .claude.json: still a token, never that
+    # account's login.
+    run("a@example.com")
+    saved_login = read(account("a@example.com"))["login"]
+    other = "sk-ant-oat01-over-an-account-0123"
+    write(credentials, dict(read(credentials), claudeAiOauth={"accessToken": other, "refreshToken": None,
+                                                              "expiresAt": FAR, "scopes": ["user:inference"]}))
+    result = run("list")
+    check("a token where .claude.json names an account: kept as a token, the account's file never takes it",
+          read(account("a@example.com"))["login"] == saved_login and "* long-lived token 2 " in result.stdout
+          and read(store / "key_long-lived_token_2.json")["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": other})
+    # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
+    write(credentials, {"claudeAiOauth": {"accessToken": "Z-access", "refreshToken": "Z-refresh", "expiresAt": FAR,
+                                          "refreshTokenExpiresAt": FAR}})
+    write(config, {"hasCompletedOnboarding": True})
+    result = run("a@example.com")
+    check("a switch over a login no account keeps: refused, the login stays", result.returncode == 1
+          and "claude-switch: ~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, "
+          "nothing changed." in result.stderr.splitlines()
+          and read(credentials)["claudeAiOauth"]["accessToken"] == "Z-access")
 finally:
     shutil.rmtree(root, ignore_errors=True)
 

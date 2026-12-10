@@ -117,14 +117,35 @@ CACHES = ("managedSettingsNoticeSeenOrg", "additionalModelOptionsCache", "additi
           "autoCompactWindowsCache", "cachedUsageUtilization", "metricsStatusCache", "metricsStatusCacheByPrincipal",
           "githubWebConnectionStatusCache", "unusedLimitResetStatusCache", "startupPrefetchedAt")
 
-COMMANDS = ("list", "login", "key", "rename", "delete", "order", "refresh", "help", "auto", "watch", "hook", "remote")
+COMMANDS = ("list", "login", "key", "rename", "delete", "order", "backup", "refresh", "help", "auto", "watch", "hook",
+            "remote")
 
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there goes before the
 # claude.ai login, and the model names and the URL belong to the gateway. A switch replaces all of them, the other
-# entries of env stay.
-KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL",
-           "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
-           "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_CUSTOM_HEADERS")
+# entries of env stay. A long-lived token, from claude setup-token, is kept as a key account too, its token in
+# CLAUDE_CODE_OAUTH_TOKEN, which claude takes before the claude.ai login when another program writes it there: a switch
+# puts it in .credentials.json instead, see token_login_of. The model names are every one Claude Code reads
+# (code.claude.com/docs/en/env-vars, 2026-12-09): the model, the small fast one, the default of new sessions, what each
+# alias resolves to with the name, the description and the capabilities the /model picker shows for it, a custom entry
+# of the picker with the same three, and the model of auto mode.
+KEY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+           "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_MODEL",
+           "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME", "ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+           "ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+           "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME", "ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+           "ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+           "ANTHROPIC_DEFAULT_OPUS_MODEL_NAME", "ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+           "ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_DEFAULT_FABLE_MODEL",
+           "ANTHROPIC_DEFAULT_FABLE_MODEL_NAME", "ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+           "ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES", "ANTHROPIC_CUSTOM_MODEL_OPTION",
+           "ANTHROPIC_CUSTOM_MODEL_OPTION_NAME", "ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+           "ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES", "CLAUDE_CODE_AUTO_MODE_MODEL")
+# What a long-lived token starts with, which claude setup-token prints.
+TOKEN_PREFIX = "sk-ant-oat"
+# A year, the most a long-lived token lasts: how far ahead the login a switch makes of one ends.
+TOKEN_YEAR_MS = 31536000000
+# The values you had of the gateway entries, kept while the machine is on a key: see set_key_env.
+OWN_ENV = STORE / ".own-env"
 
 # A stored access token with less than this left is refreshed. The task runs every 4 hours.
 REFRESH_AHEAD_MS = 270 * 60 * 1000
@@ -200,19 +221,27 @@ Usage:
                                          login.
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
-  claude-switch key add NAME [--switch] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
+  claude-switch key add NAME [--switch] [--token] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
                                          Keep a gateway key as the account NAME, and switch to it with
                                          --switch. The token is asked on the terminal, where it shows
                                          as you type or paste it, or read from the standard input.
                                          --like takes the URL and model names of KEY, --api-key sends
                                          the token as an Anthropic API key, x-api-key, rather than a
-                                         bearer token.
-  claude-switch key renew NAME           Give the gateway key NAME a new token, asked the same way.
-  claude-switch key remove NAME          Forget the gateway key NAME, and take it out of
-                                         ~/.claude/settings.json when it is active.
+                                         bearer token. A long-lived token, which claude setup-token
+                                         prints, sk-ant-oat..., is kept as the login of its
+                                         subscription, and so is any token with --token.
+  claude-switch key renew NAME           Give the gateway key or the long-lived token NAME a new token,
+                                         asked the same way.
+  claude-switch key remove NAME          Forget the gateway key or the long-lived token NAME, and take it
+                                         out of ~/.claude/settings.json when it is active.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
                                          the first account with room in it.
+  claude-switch backup NAME --of ACCOUNT Keep the long-lived token NAME as the backup of the claude.ai account
+                                         ACCOUNT, the login of the same subscription: automatic switching
+                                         ranks it right after ACCOUNT, goes to it when the sign-in of
+                                         ACCOUNT ends, and a limit either one meets holds for both. With
+                                         --none in place of --of ACCOUNT it backs up no account.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
                                          claude.ai account with its login saved here and its saved
@@ -272,6 +301,12 @@ way in every running session, bound to /after-switch, a skill it writes in ~/.cl
 session sends its last reply again, which the Claude app may not show, or carries on where it stopped.
 claude-switch names the sessions it can't bring back. While one it can't reach has Remote Control on,
 automatic switching doesn't go to a better claude.ai account, only away from one that runs out.
+
+A long-lived token goes in ~/.claude/.credentials.json, as the login of a subscription, so every session
+that reads that file follows a switch to it. It ranks as the plan it was made on, and what it has left
+is read from the headers of a request to the Anthropic API that asks for no output. Remote Control
+doesn't run on it: automatic switching doesn't go to it while a session has Remote Control on and the
+account in use has room.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page
 of the Claude Console shows it.
@@ -416,11 +451,61 @@ def account_file(config_path):
     return STORE / (re.sub(r"[^\w@.-]", "_", f"{email}_{organization}") + ".json")
 
 
+def renewable(credentials):
+    """A login claude renews, with its refresh token: the login of a claude.ai account. One signed in without it is a
+    long-lived token, which claude setup-token makes, see keep_live_token."""
+    token = dig(credentials, "claudeAiOauth", "refreshToken")
+    return isinstance(token, str) and len(token) > 0
+
+
 def live_file():
-    """The file of the live account, None when nobody is signed in."""
-    if not signed_in(load_or_none(CREDENTIALS)):
+    """The file of the live account, None when nobody is signed in, and when a long-lived token is: it's no claude.ai
+    account's login, and would sign out the account whose file took it."""
+    credentials = load_or_none(CREDENTIALS)
+    if not signed_in(credentials) or not renewable(credentials):
         return None
     return account_file(CONFIG)
+
+
+def free_key_name(base):
+    """BASE, or BASE with a number when an account has that name or its file already: the name of a key claude-switch
+    keeps by itself."""
+    name, number = base, 1
+    while name_problem(name) is not None or key_file(name).exists():
+        number += 1
+        name = f"{base} {number}"
+    return name
+
+
+def token_login():
+    """True when Claude Code is signed in with a long-lived token in .credentials.json: a login without a refresh
+    token."""
+    credentials = load_or_none(CREDENTIALS)
+    return signed_in(credentials) and not renewable(credentials)
+
+
+def live_token():
+    """The long-lived token account whose token Claude Code is signed in with in .credentials.json. None when it isn't
+    signed in with a token, or no account keeps it. Tokens are compared here, never printed."""
+    if not token_login():
+        return None
+    live = dig(load_or_none(CREDENTIALS), "claudeAiOauth", "accessToken")
+    return next((file for file in accounts()
+                 if is_token(file) and dig(load_or_none(file), "env", "CLAUDE_CODE_OAUTH_TOKEN") == live), None)
+
+
+def keep_live_token():
+    """A long-lived token Claude Code is signed in with in .credentials.json would be lost by the next switch to a
+    claude.ai account, which writes its own login there. So it's kept first, as key add --token keeps one, named after
+    its kind, with a number when that name is taken. A switch to it later puts it back there."""
+    if not token_login() or live_token() is not None:
+        return
+    name = free_key_name("long-lived token")
+    make_store()
+    save(key_file(name), {"kind": "key", "name": name, "id": new_id(),
+                          "env": {"CLAUDE_CODE_OAUTH_TOKEN": dig(load(CREDENTIALS), "claudeAiOauth", "accessToken")}})
+    warn(f"~/.claude/.credentials.json held a long-lived token no account kept: it is kept as {name}. Rename it with: "
+         f"claude-switch rename {quote(name)} NEW_NAME")
 
 
 def pick_login(credentials):
@@ -432,8 +517,49 @@ def store_account(credentials_path, config_path, file):
     make_store()
     name = dig(load_or_none(file), "name") if file.is_file() else ""
     credentials = load(credentials_path)
-    save(file, {"name": name if isinstance(name, str) else "", "login": pick_login(credentials),
-                "oauthAccount": dig(load(config_path), "oauthAccount")})
+    config = load(config_path)
+    save(file, {"name": name if isinstance(name, str) else "", "id": login_id(config),
+                "login": pick_login(credentials), "oauthAccount": dig(config, "oauthAccount")})
+
+
+def login_id(data):
+    """The id of the claude.ai account in DATA, a .claude.json or an account file: the same for the same account in the
+    same organization, so it stays across renames, sign-ins and refreshes, and comes back with the account. As
+    bin/claude-switch makes it: the first 12 hex digits of the SHA-256 of ACCOUNT/ORGANIZATION and a newline."""
+    def part(value):
+        # jq's string interpolation: null as nothing, a string as it is, anything else as JSON.
+        return "" if value is None or value is False else value if isinstance(value, str) else json.dumps(value)
+
+    oauth = dig(data, "oauthAccount")
+    text = f"{part(dig(oauth, 'accountUuid'))}/{part(dig(oauth, 'organizationUuid'))}\n"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
+def new_id():
+    """The id of a new key: 12 random hex digits."""
+    return os.urandom(6).hex()
+
+
+def ensure_store():
+    """Brings a store of an earlier version to this one, under the lock: an account without an id gets one, which stays
+    across renames, and an account named like a command of this script, which claude-switch NAME would take for that
+    command, gets another name."""
+    for file in accounts():
+        data = load_or_none(file)
+        if not isinstance(data, dict):
+            continue
+        if not isinstance(data.get("id"), str) or not data["id"]:
+            data["id"] = new_id() if data.get("kind") == "key" else login_id(data)
+            save(file, data)
+        name = data.get("name")
+        if not isinstance(name, str) or name not in COMMANDS:
+            continue
+        number = 2
+        while name_problem(f"{name} {number}", file) is not None:
+            number += 1
+        set_name(file, f"{name} {number}")
+        warn(f"{name} is a command of claude-switch now, so that account is called {name} {number}. Rename it with: "
+             f"claude-switch rename {quote(f'{name} {number}')} NEW_NAME")
 
 
 def fingerprint(path, under_login):
@@ -500,11 +626,14 @@ def plan_of(data, login):
 
 def read_account(file):
     """name, email, plan, ends (the date the sign-in ends or "signed out") and label of an account file. A gateway key
-    shows its URL as the email and key as the plan."""
+    shows its URL as the email and key as the plan, a long-lived token long-lived token and token."""
     data = load(file)
     login = dig(data, "login", "claudeAiOauth")
     name = dig(data, "name")
     name = name if isinstance(name, str) else ""
+    if token_data(data):
+        return types.SimpleNamespace(data=data, name=name, email="long-lived token", plan="token", ends="-",
+                                     label=name or "long-lived token")
     if dig(data, "kind") == "key":
         url = alt(dig(data, "env", "ANTHROPIC_BASE_URL"), "gateway key")
         url = url if isinstance(url, str) else json.dumps(url)
@@ -571,8 +700,29 @@ def set_name(file, name):
 
 
 def is_key(file):
-    """True when FILE is a gateway key account."""
+    """True when FILE is a gateway key account, a long-lived token included."""
     return dig(load_or_none(file), "kind") == "key"
+
+
+def token_data(data):
+    """True when DATA is a long-lived token: a key account with a token in CLAUDE_CODE_OAUTH_TOKEN, and none claude takes
+    before it."""
+    if dig(data, "kind") != "key":
+        return False
+    env = dig(data, "env")
+    env = env if isinstance(env, dict) else {}
+    return (alt(env.get("CLAUDE_CODE_OAUTH_TOKEN"), "") != "" and alt(env.get("ANTHROPIC_AUTH_TOKEN"), "") == ""
+            and alt(env.get("ANTHROPIC_API_KEY"), "") == "")
+
+
+def is_token(file):
+    """True when FILE is a long-lived token, see token_data."""
+    return token_data(load_or_none(file))
+
+
+def key_noun(file):
+    """What the key account FILE is, as messages name it."""
+    return "long-lived token" if is_token(file) else "gateway key"
 
 
 def filled(value):
@@ -593,15 +743,17 @@ def key_set(env):
 
 
 def key_token(entries):
-    """After key_set: the token, which claude takes before the claude.ai login."""
-    return alt(entries.get("ANTHROPIC_AUTH_TOKEN"), alt(entries.get("ANTHROPIC_API_KEY"), ""))
+    """After key_set: the token, which claude takes before the claude.ai login, a long-lived token's included."""
+    return alt(entries.get("ANTHROPIC_AUTH_TOKEN"),
+               alt(entries.get("ANTHROPIC_API_KEY"), alt(entries.get("CLAUDE_CODE_OAUTH_TOKEN"), "")))
 
 
 def key_credential(entries):
     """After key_set: what a gateway knows its key by, the token or else the headers of a gateway that takes the key
     there."""
     return alt(entries.get("ANTHROPIC_AUTH_TOKEN"),
-               alt(entries.get("ANTHROPIC_API_KEY"), alt(entries.get("ANTHROPIC_CUSTOM_HEADERS"), "")))
+               alt(entries.get("ANTHROPIC_API_KEY"),
+                   alt(entries.get("CLAUDE_CODE_OAUTH_TOKEN"), alt(entries.get("ANTHROPIC_CUSTOM_HEADERS"), ""))))
 
 
 def settings_data():
@@ -687,30 +839,32 @@ def keep_unkept_key():
         host = re.sub(pattern, "", host)
     if host.startswith("-") or not all(ord(char) > 32 and not 127 <= ord(char) <= 159 for char in host):
         host = ""
-    base = host or ("gateway key" if filled(live.get("ANTHROPIC_AUTH_TOKEN")) else "API key")
-    name, number = base, 1
-    while name_problem(name) is not None or key_file(name).exists():
-        number += 1
-        name = f"{base} {number}"
-    save(key_file(name), {"kind": "key", "name": name, "env": live})
-    warn(f"~/.claude/settings.json held a gateway key no account kept: it is kept as {name}. Rename it with: "
+    base = host or ("gateway key" if filled(live.get("ANTHROPIC_AUTH_TOKEN"))
+                    else "API key" if filled(live.get("ANTHROPIC_API_KEY")) else "long-lived token")
+    name = free_key_name(base)
+    file = key_file(name)
+    make_store()
+    save(file, {"kind": "key", "name": name, "id": new_id(), "env": live})
+    warn(f"~/.claude/settings.json held a {key_noun(file)} no account kept: it is kept as {name}. Rename it with: "
          f"claude-switch rename {quote(name)} NEW_NAME")
 
 
 def active_file():
     """The account the next session starts on: a gateway key before the claude.ai login, as claude chooses, and None when
-    that key is kept by no account."""
+    that key is kept by no account. The login is a claude.ai account's or a long-lived token's."""
     status, file = live_key()
     if status == 0:
         return file
-    return live_file() if status == 1 else None
+    return (live_file() or live_token()) if status == 1 else None
 
 
 def require_kept_key():
     """A switch replaces the gateway entries of settings.json, so a token no account keeps is kept first, also when it
-    came while the prompt waited, see keep_unkept_key. When several accounts keep the token there and none has all of
-    its entries, entries changed there by hand belong to none, so the switch stops rather than lose them."""
+    came while the prompt waited, see keep_unkept_key, and so is a long-lived token Claude Code is signed in with, see
+    keep_live_token. When several accounts keep the token there and none has all of its entries, entries changed there
+    by hand belong to none, so the switch stops rather than lose them."""
     keep_unkept_key()
+    keep_live_token()
     if live_key()[0] == 2:
         die("~/.claude/settings.json holds a gateway key several accounts keep, which a switch can't tell apart, "
             "nothing changed. Delete the one you don't use: claude-switch delete NAME")
@@ -860,14 +1014,21 @@ def set_key_env(file=None):
     """Puts the entries of the key account FILE in the env of settings.json in place of the gateway entries there, or
     only empties those without FILE: an entry taken out stays as "", which claude takes as unset, so running sessions
     leave it too. The rest of the file stays, and a missing or empty one is taken as {}. The token never goes on a
-    command line. A session keeps the ANTHROPIC_MODEL it started on, which is said."""
+    command line. A session keeps the ANTHROPIC_MODEL it started on, which is said. The values you had of those entries
+    before the machine went to a key, a model name set by hand for instance, are kept in OWN_ENV then, and put back once
+    no key is in use again: one you didn't have stays "". They come back once: a key that comes some other way later
+    never brings back values older than yours."""
     settings = settings_to_change()
     current = alt(dig(settings, "env"), {}) if isinstance(settings, dict) else None
     if not isinstance(current, dict):
         die("~/.claude/settings.json can't be read as JSON, nothing changed.")
     model = key_set(current).get("ANTHROPIC_MODEL")
-    account = alt(dig(load(file), "env"), {}) if file is not None else {}
-    account = account if isinstance(account, dict) else {}
+    if file is not None:
+        account = alt(dig(load(file), "env"), {})
+        account = account if isinstance(account, dict) else {}
+    else:
+        # Without a key, the values you had come back, when the machine left them for a key.
+        account = key_set(dig(load_or_none(OWN_ENV), "env"))
     # The model names of the gateway left that the account switched to doesn't share, as a conversation sends them:
     # without the [1m] that only asks for the longer context.
     new = key_set(account)
@@ -882,7 +1043,15 @@ def set_key_env(file=None):
     if file is not None:
         # Approved before it is in settings.json, so no running session meets the key unapproved.
         approve_api_key(file)
+        # From no key to a key: the values you have of the entries that go are kept until no key is in use again. A
+        # token there is a key in use, even one whose new token is in its file already, as key renew writes it.
+        if not filled(key_token(key_set(current))):
+            make_store()
+            save(OWN_ENV, {"env": key_set(current)})
     write_settings(settings)
+    if file is None:
+        # Back once: a key that comes some other way later never brings back values older than yours then.
+        OWN_ENV.unlink(missing_ok=True)
     if model and model != key_set(account).get("ANTHROPIC_MODEL"):
         warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")
     # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
@@ -906,6 +1075,15 @@ def switch_to_key(file, account):
     print(f"Switched to {account.label}, a gateway key. claude.ai in Chrome and Claude Desktop stay on their account.")
 
 
+def say_switched(file, account):
+    """What a switch to the login FILE says once it's done."""
+    if is_token(file):
+        print(f"Switched to {account.label}, a long-lived token. Remote Control doesn't run on one, and claude.ai in "
+              "Chrome and\nClaude Desktop stay on their account.")
+    else:
+        print(f"Switched to {account.label}.")
+
+
 def write_text(path, text):
     """TEXT in PATH, written aside first and renamed after, so a run that reads it never finds it half written."""
     temporary = pathlib.Path(f"{path}.{os.getpid()}.tmp")
@@ -921,19 +1099,19 @@ def note_switch():
 
 
 def key_usage():
-    die("Usage: claude-switch key import NAME, key add NAME [--switch] [--like KEY] [--api-key] [--base-url URL] "
-        "[--env VAR=VALUE]..., key renew NAME or key remove NAME")
+    die("Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key] "
+        "[--base-url URL] [--env VAR=VALUE]..., key renew NAME or key remove NAME")
 
 
-def read_token(label):
+def read_token(label, what="Gateway key"):
     """A token asked on the terminal, where it shows as it's typed or pasted, so a paste can be checked, or read from the
-    standard input. The store is unlocked while someone types it. Windows PowerShell can put a BOM before what it pipes,
-    which is no part of a token."""
+    standard input. WHAT is what it asks for. The store is unlocked while someone types it. Windows PowerShell can put a
+    BOM before what it pipes, which is no part of a token."""
     unlock_store()
     token = ""
     try:
         if sys.stdin is not None and sys.stdin.isatty():
-            token = input(f"Gateway key for {label}: ")
+            token = input(f"{what} for {label}: ")
         elif sys.stdin is not None:
             token = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace")
     except EOFError:
@@ -988,10 +1166,10 @@ def key_new(action, name, options):
         status, held = live_key()
         if status == 0:
             die(f"The gateway key in ~/.claude/settings.json is already kept as {read_account(held).label}.")
-        data = {"kind": "key", "name": name, "env": key_set(settings_env())}
+        data = {"kind": "key", "name": name, "id": new_id(), "env": key_set(settings_env())}
     elif action == "add":
         like = like_name = None
-        base, api, extra = "", False, []
+        base, api, oauth, extra = "", False, False, []
         while options:
             if options[0] == "--api-key":
                 api = True
@@ -1001,6 +1179,10 @@ def key_new(action, name, options):
                 switch = True
                 options = options[1:]
                 continue
+            if options[0] == "--token":
+                oauth = True
+                options = options[1:]
+                continue
             if len(options) < 2:
                 key_usage()
             option, value = options[:2]
@@ -1008,6 +1190,8 @@ def key_new(action, name, options):
                 like, like_name = require_account(value), value
                 if not is_key(like):
                     die(f"{value} is a claude.ai account, --like takes a gateway key.")
+                if is_token(like):
+                    die(f"{value} is a long-lived token, --like takes a gateway key.")
             elif option == "--base-url":
                 base = value
             elif option == "--env":
@@ -1022,7 +1206,7 @@ def key_new(action, name, options):
             else:
                 key_usage()
             options = options[2:]
-        token = read_token(name)
+        token = read_token(name, "Long-lived token" if oauth else "Gateway key")
         # The store was unlocked while the token was typed.
         problem = name_problem(name)
         if problem is not None:
@@ -1031,27 +1215,38 @@ def key_new(action, name, options):
             die(f"Another account is kept as {file.name}, choose another name.")
         if like is not None and not like.is_file():
             die(f"{like_name} is gone, nothing changed.")
-        like_env = key_set(dig(load(like), "env")) if like is not None else {}
-        # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a bearer token.
-        var = ("ANTHROPIC_API_KEY" if api or (like_env.get("ANTHROPIC_API_KEY") is not None
-                                              and like_env.get("ANTHROPIC_AUTH_TOKEN") is None)
-               else "ANTHROPIC_AUTH_TOKEN")
-        env = {key: value for key, value in like_env.items() if key not in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")}
-        if base:
-            env["ANTHROPIC_BASE_URL"] = base
-        env[var] = token
-        env.update(extra)
-        data = {"kind": "key", "name": name, "env": env}
+        if oauth or token.startswith(TOKEN_PREFIX):
+            # A long-lived token is the login of a claude.ai subscription, which claude sends to the Anthropic API alone,
+            # with no model name of a gateway.
+            if like is not None or base or api or extra:
+                die("A long-lived token goes to the Anthropic API as it is: --like, --base-url, --api-key and --env "
+                    "don't go with it. Nothing changed.")
+            data = {"kind": "key", "name": name, "id": new_id(), "env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}
+        else:
+            like_env = key_set(dig(load(like), "env")) if like is not None else {}
+            # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a bearer
+            # token.
+            var = ("ANTHROPIC_API_KEY" if api or (like_env.get("ANTHROPIC_API_KEY") is not None
+                                                  and like_env.get("ANTHROPIC_AUTH_TOKEN") is None)
+                   else "ANTHROPIC_AUTH_TOKEN")
+            env = {key: value for key, value in like_env.items()
+                   if key not in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")}
+            if base:
+                env["ANTHROPIC_BASE_URL"] = base
+            env[var] = token
+            env.update(extra)
+            data = {"kind": "key", "name": name, "id": new_id(), "env": env}
     else:
         key_usage()
     store_key(file, data)
     dialog_off()
-    after_adding(file, switch, f"Kept the gateway key {name}.")
+    after_adding(file, switch, f"Kept the {key_noun(file)} {name}.")
 
 
 def key_renew(who):
     """A new token for the gateway key WHO, in the variable its token is in. Its URL and model names stay, and
-    settings.json takes the new token too when it is the active key."""
+    settings.json takes the new token too when it is the active key. A long-lived token gets a new one the same way, and
+    .credentials.json takes it when Claude Code is signed in with that token."""
     file = require_account(who)
     if not is_key(file):
         die(f"{who} is a claude.ai account, renew it with: claude-switch login {quote(who)}")
@@ -1059,35 +1254,53 @@ def key_renew(who):
     if not filled(key_token(key_set(dig(account.data, "env")))):
         die(f"{account.label} has no token, its key is in its headers. Keep new headers with: "
             "claude-switch key import NAME")
-    token = read_token(account.label)
+    oauth = is_token(file)
+    token = read_token(account.label, "Long-lived token" if oauth else "Gateway key")
     # The store was unlocked while the token was typed.
     if not file.is_file():
         die(f"{account.label} is gone, nothing changed.")
+    if not oauth and token.startswith(TOKEN_PREFIX):
+        die(f"That is a long-lived token, and {account.label} is a gateway key, nothing changed. Keep the token as an "
+            "account of its own: claude-switch key add NAME")
     active = live_key()[1] == file
+    login = live_token() == file
     data = load(file)
     env = data.get("env") if isinstance(data.get("env"), dict) else {}
-    env["ANTHROPIC_AUTH_TOKEN" if key_set(env).get("ANTHROPIC_AUTH_TOKEN") is not None else "ANTHROPIC_API_KEY"] = token
+    entries = key_set(env)
+    env["ANTHROPIC_AUTH_TOKEN" if entries.get("ANTHROPIC_AUTH_TOKEN") is not None
+        else "ANTHROPIC_API_KEY" if entries.get("ANTHROPIC_API_KEY") is not None else "CLAUDE_CODE_OAUTH_TOKEN"] = token
     data["env"] = env
     store_key(file, data)
     forget_refusal(file)
+    # A token the API refused at its last reading is known by that reading: the new one starts without it.
+    if oauth:
+        forget_reading(file)
+    if login:
+        lock_live()
+        apply_account(file)
+        release_locks()
     if active:
         set_key_env(file)
+    if active or login:
         print(f"Renewed {account.label}. Running sessions take the new token at their next request.")
     else:
-        print(f"Renewed the gateway key {account.label}.")
+        print(f"Renewed the {key_noun(file)} {account.label}.")
 
 
 def key_remove(who):
     """Forgets the gateway key WHO. The active key is emptied in settings.json first, as on a switch to the claude.ai
-    login."""
+    login. A long-lived token Claude Code is signed in with stays: the next run would keep it again."""
     file = require_account(who)
     if not is_key(file):
         die(f"{who} is a claude.ai account. To forget it: claude-switch delete {quote(who)}")
     account = read_account(file)
+    if file == live_token():
+        die(f"{account.label} is the account Claude Code is on: switch to another one before you remove it.")
+    noun = key_noun(file)
     if forget_key(file):
-        print(f"Removed the gateway key {account.label}, and emptied its entries in ~/.claude/settings.json.")
+        print(f"Removed the {noun} {account.label}, and emptied its entries in ~/.claude/settings.json.")
     else:
-        print(f"Removed the gateway key {account.label}.")
+        print(f"Removed the {noun} {account.label}.")
 
 
 def forget_key(file):
@@ -1107,6 +1320,9 @@ def delete_account(file):
     account = read_account(file)
     held = held_file() == file
     if is_key(file):
+        # A long-lived token Claude Code is signed in with: the next run would keep it again.
+        if file == live_token():
+            die(f"{account.label} is the account Claude Code is on: switch to another one before you delete it.")
         emptied = forget_key(file)
     else:
         if file == live_file():
@@ -1132,6 +1348,44 @@ def delete_account(file):
           else f"Deleted {account.label}.")
 
 
+def cmd_backup(arguments):
+    """Keeps the long-lived token NAME as the backup of the claude.ai account ACCOUNT, the login of the same
+    subscription: automatic switching ranks it right after ACCOUNT and goes to it when the sign-in of ACCOUNT ends, and
+    a limit one of them meets holds for both, see usage.py. The token's file names ACCOUNT by its id, which stays across
+    renames. --none ends it. The file is written only when that changes something, and a call that changes nothing says
+    so. NAME (--of ACCOUNT | --none)"""
+    if not ((len(arguments) == 3 and arguments[1] == "--of") or (len(arguments) == 2 and arguments[1] == "--none")):
+        die("Usage: claude-switch backup NAME --of ACCOUNT, or claude-switch backup NAME --none")
+    file = require_account(arguments[0].strip())
+    token = read_account(file)
+    if not is_token(file):
+        die(f"{token.label} is no long-lived token: only one backs up a claude.ai account, nothing changed.")
+    before = token.data.get("backup_of") if isinstance(token.data.get("backup_of"), str) else ""
+    account = ident = None
+    if arguments[1] == "--of":
+        account = require_account(arguments[2].strip())
+        if is_key(account):
+            die(f"{arguments[2]} is no claude.ai account: a long-lived token backs up the sign-in of its subscription.")
+        ident = dig(load(account), "id")
+        ident = ident if isinstance(ident, str) else ""
+    changed = (ident or "") != before
+    if changed:
+        data = load(file)
+        if ident:
+            data["backup_of"] = ident
+        else:
+            data.pop("backup_of", None)
+        save(file, data)
+    if account is None:
+        print(f"{token.label} backs up no account now." if changed
+              else f"{token.label} backs up no account already, nothing changed.")
+    elif changed:
+        print(f"{token.label} backs up {read_account(account).label} now: it comes right after it, and takes its place "
+              "when its sign-in ends.")
+    else:
+        print(f"{token.label} backs up {read_account(account).label} already, nothing changed.")
+
+
 def cmd_key(arguments):
     """Keeps, renews or forgets a gateway key account."""
     if len(arguments) < 2:
@@ -1153,6 +1407,11 @@ def cmd_key(arguments):
 def forget_refusal(file):
     """A new token or a new sign-in ends the wait a refused account was in."""
     (STORE / ".usage" / f"{pathlib.Path(file).stem}.refused.json").unlink(missing_ok=True)
+
+
+def forget_reading(file):
+    """What the account FILE was read to have left: the next reading starts anew."""
+    (STORE / ".usage" / f"{pathlib.Path(file).stem}.json").unlink(missing_ok=True)
 
 
 def try_lock(handle):
@@ -1244,24 +1503,38 @@ def account_moves():
     return {f"{source}>{target}": True for source in sorted(logins) for target in sorted(logins) if source != target}
 
 
+def token_login_of(account):
+    """The login the long-lived token of the account data ACCOUNT goes in .credentials.json as: the token as the access
+    token, no refresh token, so claude never tries to renew it, a year ahead, the most such a token lasts, and
+    inference, the one scope it has. claude takes it as the login of a subscription, and every session that reads
+    .credentials.json follows a switch to it, one in a sandbox that copied settings.json once too."""
+    return {"claudeAiOauth": {"accessToken": dig(account, "env", "CLAUDE_CODE_OAUTH_TOKEN"), "refreshToken": None,
+                              "expiresAt": int(time.time()) * 1000 + TOKEN_YEAR_MS, "scopes": ["user:inference"]}}
+
+
 def apply_account(file):
     """Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside first and
     renamed after, since running sessions read them at any moment: a failure on the way leaves the previous account
-    whole, never half a switch."""
+    whole, never half a switch. A long-lived token goes there as token_login_of makes it, and ~/.claude.json names no
+    account of claude.ai then, as when claude is signed in with one."""
     for path in (CREDENTIALS, CONFIG):
         if not path.exists():
             write_private(path, "{}\n")
     account = load(file)
+    token = token_data(account)
     credentials = {key: value for key, value in load(CREDENTIALS).items() if key not in LOGIN_KEYS}
-    credentials.update(dig(account, "login") or {})
+    credentials.update(token_login_of(account) if token else dig(account, "login") or {})
     config = load(CONFIG)
     for key in CACHES:
         config.pop(key, None)
-    config["oauthAccount"] = dig(account, "oauthAccount")
-    moves = account_moves()
-    if moves:
-        approved = config.get("approvedAccountMoves")
-        config["approvedAccountMoves"] = {**(approved if isinstance(approved, dict) else {}), **moves}
+    if token:
+        config.pop("oauthAccount", None)
+    else:
+        config["oauthAccount"] = dig(account, "oauthAccount")
+        moves = account_moves()
+        if moves:
+            approved = config.get("approvedAccountMoves")
+            config["approvedAccountMoves"] = {**(approved if isinstance(approved, dict) else {}), **moves}
     WRITING[:] = [pathlib.Path(f"{CREDENTIALS}.switch"), pathlib.Path(f"{CONFIG}.switch")]
     write_private(f"{CREDENTIALS}.switch", dumps(credentials))
     write_private(f"{CONFIG}.switch", dumps(config))
@@ -1468,7 +1741,8 @@ def warn_environment(file):
     settings.json sets, "" too, goes before the shell. CLAUDE_CONFIG_DIR takes another folder altogether."""
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         warn("CLAUDE_CONFIG_DIR is set in this shell, a claude started from here doesn't follow the switch.")
-    account = alt(dig(load_or_none(file), "env"), {})
+    # A long-lived token is the login: each of them goes before it.
+    account = {} if is_token(file) else alt(dig(load_or_none(file), "env"), {})
     settings = settings_env()
     for var in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_AUTH_TOKEN",
                 "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
@@ -1490,15 +1764,22 @@ def as_text(value):
 def remind_overrides(file):
     """What settings.json sets that claude takes before the account FILE, ranked as claude ranks them: a cloud provider
     before everything, then a gateway token, then apiKeyHelper, CLAUDE_CODE_OAUTH_TOKEN and a profile named in
-    ANTHROPIC_PROFILE, then the claude.ai login. A gateway key that sends only headers ranks with the login."""
+    ANTHROPIC_PROFILE, then the claude.ai login. A gateway key that sends only headers ranks with the login, and so does
+    a long-lived token, which a switch makes the login, but with CLAUDE_CODE_OAUTH_TOKEN where settings.json holds it
+    there, as another program writes it."""
     account = read_account(file)
     rank = 7
-    if is_key(file):
-        rank = 2 if key_token(key_set(dig(account.data, "env"))) != "" else 7
     settings = settings_data()
     variables = alt(dig(settings, "env"), {})
     if settings is None or not isinstance(variables, dict):
         return
+    if is_key(file):
+        key = key_set(dig(account.data, "env"))
+        if alt(key.get("ANTHROPIC_AUTH_TOKEN"), alt(key.get("ANTHROPIC_API_KEY"), "")) != "":
+            rank = 2
+        elif key.get("CLAUDE_CODE_OAUTH_TOKEN") is not None \
+                and key.get("CLAUDE_CODE_OAUTH_TOKEN") == variables.get("CLAUDE_CODE_OAUTH_TOKEN"):
+            rank = 5
     found = [(1, var) for var in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
              if as_text(alt(variables.get(var), "")).lower() not in ("", "0", "false", "no", "off")]
     if alt(settings.get("apiKeyHelper"), "") != "":
@@ -1511,8 +1792,11 @@ def remind_overrides(file):
 
 
 def switch_to(file):
+    """Puts the machine on FILE: a gateway key in settings.json, see switch_to_key, a claude.ai account or a long-lived
+    token in .credentials.json, as the login, the active key out of settings.json then."""
     account = read_account(file)
-    if is_key(file):
+    token = is_token(file)
+    if is_key(file) and not token:
         switch_to_key(file, account)
         return
     require_kept_key()
@@ -1520,18 +1804,20 @@ def switch_to(file):
     key = live_key()[1]
     if key is not None:
         require_writable_settings()
-    if file == live_file():
+    if file == (live_file() or live_token()):
         if key is not None:
             set_key_env()
             note_switch()
             dialog_off()
             warn_environment(file)
             remind_overrides(file)
-            print(f"Switched to {account.label}.")
+            say_switched(file, account)
         else:
             print(f"Already on {account.label}.")
-        web_switch(file)
-        desktop_switch(file, account.label)
+        # claude.ai in Chrome and Claude Desktop follow a claude.ai account. A long-lived token has none.
+        if not token:
+            web_switch(file)
+            desktop_switch(file, account.label)
         return
     if is_dead(account.data):
         die(f"{account.label} was signed out, nothing changed. Sign in again: {login_hint(account.label)}")
@@ -1539,12 +1825,18 @@ def switch_to(file):
     if 0 < ends < now_ms():
         die(f"The login of {account.label} ended on {account.ends}, nothing changed. "
             f"Sign in again: {login_hint(account.label)}")
+    # The login of .credentials.json goes, and one no account keeps would be lost: one without its account in
+    # ~/.claude.json, which claude-switch can't name.
+    if signed_in(load_or_none(CREDENTIALS)) and live_file() is None and live_token() is None:
+        die("~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, nothing changed.")
     lock_live()
     save_live()
-    remote_save()
+    # Remote Control can't run on a long-lived token, nothing brings it back there.
+    if not token:
+        remote_save()
     apply_account(file)
     release_locks()
-    if live_file() != file:
+    if (live_file() or live_token()) != file:
         die("A running session wrote over the switch. Run it again.")
     if key is not None:
         set_key_env()
@@ -1553,7 +1845,10 @@ def switch_to(file):
     warn_environment(file)
     remind_overrides(file)
     check_login_keys()
-    print(f"Switched to {account.label}.")
+    say_switched(file, account)
+    # claude.ai in Chrome, Claude Desktop and Remote Control follow a claude.ai account. A long-lived token has none.
+    if token:
+        return
     web_switch(file)
     desktop_switch(file, account.label)
     remote_control_switch(account.label)
@@ -1636,7 +1931,7 @@ def cmd_login(arguments):
     if arguments and not arguments[0].startswith("-"):
         wanted = require_account(arguments[0])
         if is_key(wanted):
-            die(f"{arguments[0]} is a gateway key, it has no sign-in. Give it a new token with: "
+            die(f"{arguments[0]} is a {key_noun(wanted)}, it has no sign-in. Give it a new token with: "
                 f"claude-switch key renew {quote(arguments[0])}")
         wanted_email = read_account(wanted).email
         # The sign-in page uses the claude.ai session of the browser, so that session goes first. It comes back
@@ -2469,9 +2764,13 @@ def desktop_busy(best, active):
 def remote_holds(best, active):
     """The sessions a move from ACTIVE to BEST would take Remote Control from for good, the ones nothing can reach:
     outside tmux without the claude-switch-remote service, and on Windows those of Claude Desktop or of a terminal
-    whose console can't be read. Only when BEST is another claude.ai account and ACTIVE still has room, so the move
-    isn't needed, and only while the 5-hour limit doesn't count. None when there are none."""
-    if active is None or helper_command(USAGE_HELPER) is None or is_key(best) or best == live_file():
+    whose console can't be read. Every one when BEST is a long-lived token, where Remote Control can't run at all. Only
+    when BEST is another claude.ai account or a long-lived token and ACTIVE still has room, so the move isn't needed,
+    and only while the 5-hour limit doesn't count. None when there are none."""
+    if active is None or helper_command(USAGE_HELPER) is None:
+        return None
+    every = is_token(best)
+    if not every and (is_key(best) or best == live_file()):
         return None
     # With the 5-hour limit counted, the machine goes back to an account once its 5 hours are back, even when Remote
     # Control goes with it from those sessions.
@@ -2479,7 +2778,7 @@ def remote_holds(best, active):
         return None
     if usage_helper("why", *window_flag(), active)[0] == 0:
         return None
-    status, output = usage_helper("remote", "held")
+    status, output = usage_helper("remote", "held", *(["--all"] if every else []))
     names = [name for name in output.splitlines() if name]
     return ", ".join(names) if status == 0 and names else None
 
@@ -2861,11 +3160,21 @@ def prompt_add():
     """Asks whether the new account is a subscription or a key, and whether the machine goes to it once it's in, then
     signs it in or keeps the key. Each runs as a claude-switch of its own, so a refusal ends that run and not the
     prompt."""
-    print("\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n")
+    print("\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n"
+          "   t) A long-lived token of a subscription, from claude setup-token\n")
     try:
         kind = input("Which kind of account? ")
         if kind in ("s", "S"):
             command = ["login"]
+        elif kind in ("t", "T"):
+            name = input("Name of the token: ").strip()
+            if not name:
+                return
+            problem = name_problem(name)
+            if problem is not None:
+                print(problem)
+                return
+            command = ["key", "add", name, "--token"]
         elif kind in ("k", "K"):
             name = input("Name of the key: ").strip()
             if not name:
@@ -2881,7 +3190,7 @@ def prompt_add():
             command = ["key", "add", name] + (["--base-url", url] if url else ["--api-key"])
         else:
             if kind:
-                print("Type s or k.")
+                print("Type s, k or t.")
             return
         if input("Switch to it once it's added? [y/N] ").strip() in ("y", "Y", "yes", "Yes", "YES"):
             command.append("--switch")
@@ -3103,7 +3412,7 @@ def menu_rows(menu):
     cells = []
     for file in menu.files:
         account = read_account(file)
-        if account.plan == "key":
+        if account.plan in ("key", "token"):
             until = ""
         elif account.ends == "signed out" or signin_over(file):
             until = "signed out"
@@ -3157,6 +3466,7 @@ def menu_refresh(menu):
     save_live()
     save_live_key()
     keep_unkept_key()
+    keep_live_token()
     unlock_store()
     menu.live = active_file()
     read_left()
@@ -3436,9 +3746,11 @@ def main(arguments):
     repair_live()
     save_live()
     save_live_key()
+    ensure_store()
     # key import keeps the key settings.json holds under the name it's given.
     if arguments[:2] != ["key", "import"]:
         keep_unkept_key()
+    keep_live_token()
     if first == "":
         if terminal():
             unlock_store()
@@ -3463,6 +3775,8 @@ def main(arguments):
         if len(arguments) != 2:
             die("Usage: claude-switch delete NAME")
         delete_account(require_account(arguments[1]))
+    elif first == "backup":
+        cmd_backup(arguments[1:])
     elif first == "order":
         cmd_order(arguments[1:])
     elif first == "auto":

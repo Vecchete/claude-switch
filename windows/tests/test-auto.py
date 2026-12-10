@@ -113,6 +113,23 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     do_PATCH = do_PUT = write_session
+    # What the Anthropic API answers a long-lived token, by path and token: its status and the
+    # anthropic-ratelimit-unified-* headers of its subscription.
+    heads = {}
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        token = self.headers.get("Authorization", "")[len("Bearer "):]
+        Server.requests.append((self.path, token))
+        status, fields = Server.heads.get((self.path, token), (401, {}))
+        payload = json.dumps({} if status == 200 else {"error": {"type": "rate_limit_error"}}).encode()
+        self.send_response(status)
+        for name, value in fields.items():
+            self.send_header(name, value)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def do_GET(self):
         token = self.headers.get("Authorization", "")[len("Bearer "):]
@@ -135,6 +152,13 @@ def week(percent, resets, window=None):
     if window is not None:
         limits.append({"kind": "session", "percent": window, "resets_at": iso(resets)})
     return {"seven_day": {"utilization": percent, "resets_at": iso(resets)}, "limits": limits}
+
+
+def unified(used, resets, status="allowed"):
+    """The anthropic-ratelimit-unified-* headers of a subscription with no 5-hour window: its week at USED, a fraction,
+    until RESETS, and its status, rejected once it's used up."""
+    return {"anthropic-ratelimit-unified-7d-utilization": str(used),
+            "anthropic-ratelimit-unified-7d-reset": str(resets // 1000), "anthropic-ratelimit-unified-7d-status": status}
 
 
 def budget(spend, resets):
@@ -254,6 +278,16 @@ try:
 
     def refused(stem):
         return usage_file(stem, refused=True).exists()
+
+    def refusal_holds(stem):
+        """True while the refusal STEM met keeps it from being chosen, as usage.py's refused_until says: a reading that
+        shows the limits that stopped it with room again ends it, and its file stays."""
+        probe = ("import importlib.util, sys; spec = importlib.util.spec_from_file_location('usage', sys.argv[1]); "
+                 "usage = importlib.util.module_from_spec(spec); spec.loader.exec_module(usage); "
+                 "print(usage.refused_until(sys.argv[2], usage.now_ms()) is not None)")
+        result = subprocess.run([sys.executable, "-I", "-c", probe, str(share / "usage.py"),
+                                 str(store / f"{stem}.json")], env=env, capture_output=True, text=True, timeout=60)
+        return result.stdout.strip() == "True"
 
     def open_session(started=None):
         write(sessions / f"{os.getpid()}.json", {"pid": os.getpid(), "procStart": started or started_at_here(),
@@ -517,25 +551,25 @@ try:
     check("hook: a log past 1 MB keeps its last lines", sum(
         line.startswith("0") for line in (store / ".auto.log").read_text(encoding="utf-8").splitlines()) == 2000)
     check("hook: a wake counted", len((store / ".woken" / "s1").read_text(encoding="utf-8").split()) == 1)
-    # The Reset of claude.ai gives the week back before its time: a reading taken after the refusal that shows no limit
-    # reached ends it, and only the refusal of a limit a reading showed.
+    # The Reset of claude.ai gives the week back before its time: a reading taken after the refusal that shows the limits
+    # that stopped the account with room again ends it, and only the refusal of limits a reading showed. Its file stays.
     hooked = usage_file(U, refused=True).read_bytes()
     change_reading(U, at=now() - 400000)
     run("list")
-    check("hook: a reading that still shows the limit keeps the refusal", refused(U))
+    check("hook: a reading that still shows the limit keeps the refusal", refusal_holds(U))
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(0, now() + 7 * DAY))
     write(usage_file(U, refused=True), dict(json.loads(hooked), at=now() + 60000))
     change_reading(U, at=now() - 400000)
     run("list")
-    check("hook: a reading taken before the refusal keeps it", refused(U))
-    write(usage_file(U, refused=True), dict(json.loads(hooked), limit=False))
+    check("hook: a reading taken before the refusal keeps it", refusal_holds(U))
+    write(usage_file(U, refused=True), {key: value for key, value in json.loads(hooked).items() if key != "limits"})
     change_reading(U, at=now() - 400000)
     run("list")
-    check("hook: a refusal no reading showed stays its time", refused(U))
+    check("hook: a refusal no reading showed stays its time", refusal_holds(U))
     usage_file(U, refused=True).write_bytes(hooked)
     change_reading(U, at=now() - 400000)
     run("list")
-    check("hook: a Reset ends the refusal its limit caused", not refused(U))
+    check("hook: a Reset ends the refusal its limit caused", refused(U) and not refusal_holds(U))
     usage_file(U, refused=True).write_bytes(hooked)
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(100, now() + 2 * DAY))
     change_reading(U, weekly={"used": 100.0, "resets": now() + 2 * DAY})
@@ -1589,6 +1623,97 @@ try:
     check("the login in use gone from the file: not marked signed out",
           "dead" not in read(store / f"{A}.json") and "refused" not in out(result))
     put_back(saved)
+
+    # A long-lived token: what it has left comes from the headers the Anthropic API answers a request for no output with,
+    # a switch to it makes it the login, and going to a better one waits while any session has Remote Control on, which
+    # can't run on it, a session claude-switch could bring Remote Control back in after a switch between claude.ai
+    # accounts too.
+    saved = snapshot()
+    for path in (store / ".usage").glob("*.refused.json"):
+        path.unlink()
+    for name in (".hold", ".auto-5-hour", ".auto-order", ".remote.json"):
+        (store / name).unlink(missing_ok=True)
+    write(store / ".auto", "")
+    run("a@example.com")
+    (store / ".hold").unlink(missing_ok=True)
+
+    def roomy(stem, percent):
+        """The claude.ai account STEM has used PERCENT of its week, whatever token its login holds now."""
+        tokens = {read(store / f"{stem}.json")["login"]["claudeAiOauth"]["accessToken"]}
+        if stem == A:
+            tokens.add(live_access())
+        for each in tokens:
+            Server.answers[("/api/oauth/usage", each)] = (200, week(percent, now() + 3 * DAY))
+        if usage_file(stem).exists():
+            stale(stem)
+
+    roomy(A, 60)
+    roomy(U, 30)
+    TOKEN = "sk-ant-oat01-T1-secret"
+    write(store / "key_tok.json", {"kind": "key", "name": "tok", "env": {"CLAUDE_CODE_OAUTH_TOKEN": TOKEN}})
+    Server.heads[("/v1/messages", TOKEN)] = (200, unified(0.2, now() + 2 * DAY))
+    write(store / ".order", f"key_tok.json\n{A}.json\n{U}.json\n")
+    result = run("list")
+    check("token: listed with what its subscription has left, read from the headers of the Anthropic API",
+          any(re.match(r"^  tok +long-lived token +token +- +80% until ", line) for line in rows(result)))
+    reachable = start_session("reachable") if WINDOWS else plain_session("reachable")
+    open_session()
+    result = run("auto")
+    check("token: the best account, but it waits while a session has Remote Control on, even one it could bring back",
+          "The best account with room now is tok." in result.stdout.splitlines()
+          and "It waits to go there while Remote Control is on in reachable, where a switch would take it for good."
+          in result.stdout.splitlines())
+    run("watch")
+    check("token: the watch stays meanwhile", marked("a@example.com") and live_access() != TOKEN)
+    end_plain_session(reachable)
+    desktop = log("desktop")
+    result = run("watch")
+    login = read(credentials)["claudeAiOauth"]
+    check("token: once no session has Remote Control on, the machine goes to it, as the login",
+          marked("tok") and login.get("accessToken") == TOKEN and login.get("refreshToken") is None
+          and TOKEN not in settings.read_text(encoding="utf-8")
+          and re.search(r"^Switched to tok: ", result.stdout, re.MULTILINE) is not None)
+    check("token: nothing to bring Remote Control back there, where it can't run, and Desktop left as it is",
+          not (store / ".remote.json").exists() and log("desktop") == desktop)
+    check("token: no token printed", TOKEN not in out(result) + log("notify"))
+    Server.heads[("/v1/messages", TOKEN)] = (429, unified(1.0, now() + 2 * DAY, "rejected"))
+    old_switch()
+    result = hook({"session_id": "t1", "error": "rate_limit", "last_assistant_message": "You have hit your limit"})
+    check("token: a limit a session meets on it moves the machine on, the login of the next account in its place",
+          result.returncode == 2 and marked("a@example.com") and refused("key_tok")
+          and read(credentials)["claudeAiOauth"].get("refreshToken"))
+
+    # As the backup of a claude.ai account, the login of the same subscription: it comes right after that account, takes
+    # its place while that account can't sign in, and a limit either one meets holds for both.
+    usage_file("key_tok", refused=True).unlink(missing_ok=True)
+    Server.heads[("/v1/messages", TOKEN)] = (200, unified(0.2, now() + 2 * DAY))
+    stale("key_tok")
+    (store / ".order").unlink()
+    result = run("backup", "tok", "--of", "a@example.com")
+    check("backup: kept, and said", "tok backs up a@example.com now: it comes right after it, and takes its place when "
+          "its sign-in ends." in result.stdout.splitlines())
+    names = [line[2:].split()[0] for line in rows(run("list"))[1:] if len(line) > 2 and line[1] == " "]
+    check("backup: listed right after the account it backs up",
+          "tok" in names and "a@example.com" in names and names.index("tok") == names.index("a@example.com") + 1)
+    # The account signed out is not the one in use: every run saves that one's login again.
+    run("ultra")
+    (store / ".hold").unlink(missing_ok=True)
+    write(store / ".order", f"{A}.json\n{U}.json\n")
+    data = read(store / f"{A}.json")
+    data["dead"] = "10/12/2026"
+    write(store / f"{A}.json", data)
+    result = run("watch")
+    check("backup: while the account it backs up can't sign in, the machine goes to it, before the next account",
+          marked("tok") and live_access() == TOKEN)
+    data.pop("dead")
+    write(store / f"{A}.json", data)
+    Server.heads[("/v1/messages", TOKEN)] = (429, unified(1.0, now() + 2 * DAY, "rejected"))
+    old_switch()
+    result = hook({"session_id": "t2", "error": "rate_limit", "last_assistant_message": "You have hit your limit"})
+    check("backup: a limit the token meets holds for the account it backs up, signed in again: the next account",
+          result.returncode == 2 and marked("ultra"))
+    put_back(saved)
+    Server.heads.clear()
 
     # auto off: the hook and the watch go, the rest stays, with a hook whose program is the claude-switch.
     data = read(settings)
