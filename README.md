@@ -184,8 +184,9 @@ $ claude-switch list
 ```
 
 `UNTIL` is the day the sign-in of the account ends, or the day a long-lived token stops being valid, a year
-after claude-switch kept it. `LEFT` is what the account has left: of its week, until the week resets, or of the
-budget of a gateway key. See [docs/auto.md](docs/auto.md#what-list-shows).
+after claude-switch kept it. For a token an older claude-switch kept, the year counts from the last change of its
+file. `LEFT` is what the account has left: of its week, until the week resets, or of the budget of a gateway key.
+See [docs/auto.md](docs/auto.md#what-list-shows).
 
 ## Usage
 

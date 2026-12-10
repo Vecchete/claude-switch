@@ -503,14 +503,23 @@ new_id() {
     od -An -N6 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-# Brings a store of an earlier version to this one, under the lock: an account without an id gets one, and an account
-# named like a command of this script, which claude-switch NAME would take for that command, gets another name.
+# Brings a store of an earlier version to this one, under the lock: an account without an id gets one, a long-lived
+# token without the day it stops being valid gets one, and an account named like a command of this script, which
+# claude-switch NAME would take for that command, gets another name.
 ensure_store() {
-    local file id name number new
+    local file id name undated number new
     for file in "$STORE"/*.json; do
         # A field may be empty, so no tab, which read takes as one with the next.
-        IFS=$'\x1f' read -r id name < <(jq -r '[.id // "", .name // ""] | join("\u001f")' "$file" 2>/dev/null) \
-            || continue
+        IFS=$'\x1f' read -r id name undated < <(jq -r '[.id // "", .name // "", (if .kind == "key"
+            and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != "" and (.env.ANTHROPIC_AUTH_TOKEN // "") == ""
+            and (.env.ANTHROPIC_API_KEY // "") == "" and (has("valid_until") | not) then "yes" else "" end)]
+            | join("\u001f")' "$file" 2>/dev/null) || continue
+        # An older claude-switch kept the token without that day. Its file was written when it was kept and only
+        # changed after, so a year from its last change is the latest the day can be. Before the id, which changes it.
+        if [ -n "$undated" ]; then
+            jq --argjson changed "$(stat -c %Y "$file")" '.valid_until = $changed * 1000 + 31536000000' "$file" \
+                > "$file.tmp" && mv "$file.tmp" "$file"
+        fi
         if [ -z "$id" ]; then
             if is_key "$file"; then
                 id=$(new_id)
@@ -3267,8 +3276,8 @@ menu_rows() {
             cells+=("$EMAIL")
         fi
         cells+=("$PLAN")
-        # A long-lived token is valid until a day, which a token kept by an older claude-switch doesn't have.
-        if [ "$PLAN" = key ] || { [ "$PLAN" = token ] && [ "$ENDS" = - ]; }; then
+        # A key has no such day. A long-lived token has the one it stops being valid, see ensure_store.
+        if [ "$PLAN" = key ]; then
             cells+=("")
         elif [ "$ENDS" = "signed out" ]; then
             cells+=("$ENDS")

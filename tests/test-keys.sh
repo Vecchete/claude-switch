@@ -617,19 +617,37 @@ check "token: known by its prefix, kept in CLAUDE_CODE_OAUTH_TOKEN alone" \
 check "token: says what it kept" 'grep -q "^Kept the long-lived token tok. Switch to it with: claude-switch tok$" "$T/out"'
 check "token: the file is private" '[ "$(stat -c %a "$TOK")" = 600 ]'
 check "token: add prints no token" no_secret
-"$SCRIPT" list > "$T/out" 2>&1
-check "token: listed as a long-lived token" 'grep -qE "^  tok +long-lived token +token " "$T/out"'
 # claude setup-token makes a token valid a year, a date nothing reads from the token: the year counts from the moment
 # it's kept here, the moment it was made or after it. FILE
 a_year_ahead() {
     jq -e --argjson low "$(( ($(date +%s) - 600) * 1000 + 31536000000 ))" \
         --argjson high "$(( ($(date +%s) + 5) * 1000 + 31536000000 ))" '.valid_until > $low and .valid_until < $high' "$1"
 }
+# Dated as it's kept, not by the next run, which dates only a token an older claude-switch kept.
 check "token: valid a year from the moment it's kept" 'a_year_ahead "$TOK"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "token: listed as a long-lived token" 'grep -qE "^  tok +long-lived token +token " "$T/out"'
 check "token: list says until when" \
     'until=$(date -d "@$(( $(jq -e .valid_until "$TOK") / 1000 ))" +%d/%m/%Y) && [ -n "$until" ] \
     && grep -qE "^  tok +long-lived token +token +$until " "$T/out"'
 check "a gateway key has no such date" '! jq -e "has(\"valid_until\")" "$HOME/.claude-accounts/key_gw1.json"'
+# A token an older claude-switch kept has no such date. Its file was written when it was kept and only changed after,
+# so it gets a year from the last change of its file, the latest that day can be, once.
+OLD_TOK=$HOME/.claude-accounts/key_oldtok.json
+jq -n '{kind: "key", name: "oldtok", env: {CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-old-secret"}}' > "$OLD_TOK"
+chmod 600 "$OLD_TOK"
+OLD_CHANGED=$(( $(date +%s) - 3 * 86400 ))
+touch -d "@$OLD_CHANGED" "$OLD_TOK"
+"$SCRIPT" list > "$T/out" 2>&1
+check "a token an older claude-switch kept: valid a year from the last change of its file" \
+    '[ "$(jq -e .valid_until "$OLD_TOK")" = $(( OLD_CHANGED * 1000 + 31536000000 )) ]'
+check "a token an older claude-switch kept: list says until when" \
+    'until=$(date -d "@$(( OLD_CHANGED + 31536000 ))" +%d/%m/%Y) && grep -qE "^  oldtok +long-lived token +token +$until " "$T/out"'
+check "a token an older claude-switch kept: dating it prints no token" no_secret
+"$SCRIPT" list > /dev/null 2>&1
+check "a token an older claude-switch kept: dated once, a run after keeps the day" \
+    '[ "$(jq -e .valid_until "$OLD_TOK")" = $(( OLD_CHANGED * 1000 + 31536000000 )) ]'
+rm -f "$OLD_TOK" "$HOME/.claude-accounts/.usage/key_oldtok.json"
 # Beside the login, .credentials.json holds the logins of MCP servers, which are no account's.
 jq '.mcpOAuth = {srv: {accessToken: "M-access"}} | .organizationUuid = "org-of-a-0000"' "$HOME/.claude/.credentials.json" \
     > "$T/credentials" && cat "$T/credentials" > "$HOME/.claude/.credentials.json"
@@ -716,11 +734,12 @@ check "token delete while it's the login: refused too" \
 # A token another tool writes in settings.json, or one written there by hand: kept as an account first.
 set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T7-secret"'
 "$SCRIPT" list > "$T/out" 2>&1
+# Before marked, a run of its own, which would date a token kept without its day.
+check "an unkept token: valid a year from the moment it's kept" 'a_year_ahead "$HOME/.claude-accounts/key_long-lived_token.json"'
 check "an unkept token: kept as long-lived token" \
     '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_long-lived_token.json")" = sk-ant-oat01-T7-secret ] \
     && grep -q "held a long-lived token no account kept: it is kept as long-lived token" "$T/out" && marked "long-lived token"'
 check "an unkept token in settings.json: its own entry there is no override" '! grep -q "which claude uses before" "$T/out"'
-check "an unkept token: valid a year from the moment it's kept" 'a_year_ahead "$HOME/.claude-accounts/key_long-lived_token.json"'
 set_env '.apiKeyHelper = "echo helper"'
 "$SCRIPT" list > "$T/out" 2>&1
 check "an unkept token in settings.json: apiKeyHelper goes before it there, said" \

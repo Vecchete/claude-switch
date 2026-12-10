@@ -913,6 +913,8 @@ status, answer = run(home, "add", "--method", "long-lived-token", "--name", "max
                      ids.get("a@example.com") or "none", stdin=BACKUP + "\n")
 check("add --backup-of: kept as the backup of that account", lambda: status == 0
       and answer["account"]["backup_of"] == ids["a@example.com"] and valid(answer, "account-answer"))
+check("add of a long-lived token: its answer says until when it's valid, a year from that moment",
+      lambda: status == 0 and a_year_ahead(valid_until(answer["account"])))
 token_id = ((answer or {}).get("account") or {}).get("id") or "none"
 status, answer = run(home, "backup", token_id, "--of", ids.get("b@example.com") or "none")
 check("backup --of: backs up that account now", lambda: status == 0 and answer["account"]["backup_of"] == ids["b@example.com"]
@@ -939,7 +941,8 @@ check("add --backup-of with a gateway key: refused", lambda: status == 1 and cod
       and not list((home / ".claude-accounts").glob("key_gk.json")))
 
 # Until when a long-lived token is valid, a fact of list: a year from the moment it's kept, the year claude setup-token
-# gives one, since nothing reads the date from the token. A token kept before says nothing.
+# gives one, since nothing reads the date from the token. A token an older claude-switch kept gets a year from the last
+# change of its file, the latest that day can be.
 status, listed = run(home, "list")
 kept_token = next((account for account in (listed or {}).get("accounts", []) if account["id"] == token_id), None)
 check("a long-lived token: valid a year from the moment it was kept, a fact of list", lambda: status == 0
@@ -956,9 +959,13 @@ SECRETS.add(OLD)
 OLD_FILE = home / ".claude-accounts" / "key_before.json"
 OLD_FILE.write_text(json.dumps({"kind": "key", "name": "before", "env": {"CLAUDE_CODE_OAUTH_TOKEN": OLD}}))
 OLD_FILE.chmod(0o600)
+OLD_CHANGED = int(time.time()) - 3 * 86400
+os.utime(OLD_FILE, (OLD_CHANGED, OLD_CHANGED))
 status, listed = run(home, "list")
-check("a long-lived token kept before: no date", lambda: status == 0 and [
-    valid_until(account) for account in listed["accounts"] if account["name"] == "before"] == [None])
+check("a long-lived token an older claude-switch kept: valid a year from the last change of its file",
+      lambda: status == 0 and valid(listed, "list") and [
+          valid_until(account) for account in listed["accounts"] if account["name"] == "before"]
+      == [OLD_CHANGED + 365 * 86400])
 
 # The account signed in again: the machine leaves the token that backs it up for it, rotation on or off. The token
 # stood in for it, and the login of claude.ai is the one Remote Control and the connectors of claude.ai take. A token

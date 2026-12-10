@@ -319,11 +319,8 @@ MUTANTS = [
      '            [ -n "$name" ] || return 0\n            problem=""\n'),
     ("token-prompt-add-as-gateway-key", "switch", "prompt", '            command=(key add "$name" --token)\n',
      '            command=(key add "$name")\n'),
-    ("token-row-with-sign-in", "switch", "prompt",
-     'if [ "$PLAN" = key ] || { [ "$PLAN" = token ] && [ "$ENDS" = - ]; }; then', 'if [ "$PLAN" = key ]; then'),
-    ("token-row-without-its-date", "switch", "prompt",
-     'if [ "$PLAN" = key ] || { [ "$PLAN" = token ] && [ "$ENDS" = - ]; }; then',
-     'if [ "$PLAN" = key ] || [ "$PLAN" = token ]; then'),
+    ("token-row-without-its-date", "switch", "prompt", '        if [ "$PLAN" = key ]; then\n            cells+=("")\n',
+     '        if [ "$PLAN" = key ] || [ "$PLAN" = token ]; then\n            cells+=("")\n'),
     ("key-prompt-add-url-unchecked", "switch", "prompt",
      "            elif [[ ${url,,} == http://* || ${url,,} == https://* ]]; then\n", "            elif true; then\n"),
     ("key-prompt-add-bearer-for-anthropic", "switch", "prompt",
@@ -1437,6 +1434,35 @@ MUTANTS = [
     ("token-valid-until-unsaid", "usage", "protocol",
      '        if seconds(account.get("valid_until")):\n            facts.append({"label": "Valid until", "at": seconds(account["valid_until"])})\n',
      ""),
+    # A token an older claude-switch kept showed no day at all (Lucas, 2026-12-10: "What about the request to show the
+    # due date of a long lived token?"): it gets a year from the last change of its file, once.
+    ("token-kept-before-undated", "switch", "keys",
+     '        if [ -n "$undated" ]; then\n'
+     '            jq --argjson changed "$(stat -c %Y "$file")" \'.valid_until = $changed * 1000 + 31536000000\' "$file" \\\n'
+     '                > "$file.tmp" && mv "$file.tmp" "$file"\n        fi\n', ""),
+    ("token-kept-before-dated-now", "switch", "keys", '--argjson changed "$(stat -c %Y "$file")"',
+     '--argjson changed "$(date +%s)"'),
+    ("token-kept-before-dated-a-month", "switch", "keys", "'.valid_until = $changed * 1000 + 31536000000'",
+     "'.valid_until = $changed * 1000 + 2592000000'"),
+    ("token-kept-before-dated-again", "switch", "keys",
+     ' and (has("valid_until") | not) then "yes" else "" end)]', ' then "yes" else "" end)]'),
+    ("key-kept-before-dated", "switch", "keys",
+     '(if .kind == "key"\n            and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != "" and (.env.ANTHROPIC_AUTH_TOKEN // "") == ""\n'
+     '            and (.env.ANTHROPIC_API_KEY // "") == "" and (has("valid_until") | not) then',
+     '(if .kind == "key" and (has("valid_until") | not) then'),
+    ("token-kept-before-dated-after-its-id", "switch", "prompt",
+     '        if [ -n "$undated" ]; then\n'
+     '            jq --argjson changed "$(stat -c %Y "$file")" \'.valid_until = $changed * 1000 + 31536000000\' "$file" \\\n'
+     '                > "$file.tmp" && mv "$file.tmp" "$file"\n        fi\n'
+     '        if [ -z "$id" ]; then\n            if is_key "$file"; then\n                id=$(new_id)\n'
+     '            else\n                id=$(login_id "$file")\n            fi\n'
+     '            jq --arg id "$id" \'.id = $id\' "$file" > "$file.tmp" && mv "$file.tmp" "$file"\n        fi\n',
+     '        if [ -z "$id" ]; then\n            if is_key "$file"; then\n                id=$(new_id)\n'
+     '            else\n                id=$(login_id "$file")\n            fi\n'
+     '            jq --arg id "$id" \'.id = $id\' "$file" > "$file.tmp" && mv "$file.tmp" "$file"\n        fi\n'
+     '        if [ -n "$undated" ]; then\n'
+     '            jq --argjson changed "$(stat -c %Y "$file")" \'.valid_until = $changed * 1000 + 31536000000\' "$file" \\\n'
+     '                > "$file.tmp" && mv "$file.tmp" "$file"\n        fi\n'),
     # A long-lived token kept as a backup, in the list and its prompt too, and at once by key add (Lucas, 2026-12-10:
     # "anything that you add in terms of features should be possible to handle with the UI in the cli").
     ("backup-added-by-key-add-unkept", "switch", "keys", 'id: $id} + (if $backed == "" then {} else {backup_of: $backed} end)',

@@ -272,9 +272,12 @@ check "a, t: its row says token, and until when it's valid, a year from the mome
     && plain | grep -E "^ [ >] +[0-9]+\) tk1 " | tail -n 1 | grep " token " | grep -q "until $until"'
 jq -n '{kind: "key", name: "old", env: {CLAUDE_CODE_OAUTH_TOKEN: "old-secret"}}' > "$STORE/key_old.json"
 chmod 600 "$STORE/key_old.json"
+OLD_CHANGED=$(( $(date +%s) - 3 * 86400 ))
+touch -d "@$OLD_CHANGED" "$STORE/key_old.json"
 drive "$KEYS" q
-check "a token kept by an older claude-switch: its row says no date" \
-    'rows last 20 | grep " old " | tail -n 1 | grep " token" | grep -vq "until"'
+check "a token kept by an older claude-switch: its row says until when, a year from the last change of its file" \
+    'until=$(date -d "@$(( OLD_CHANGED + 31536000 ))" +%d/%m/%Y) && [ -n "$until" ] \
+    && rows last 20 | grep " old " | tail -n 1 | grep " token" | grep -q "until $until"'
 rm -f "$STORE/key_old.json"
 # t asks which claude.ai account the token is the backup of, the one of its subscription, Enter for none. b on the row
 # of a token changes it.
