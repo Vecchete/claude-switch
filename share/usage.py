@@ -963,6 +963,8 @@ def account_answer(file, account, now, window=False, shared=()):
             facts.append({"label": "Sign-in ends", "at": seconds(login["refreshTokenExpiresAt"])})
     elif kind == "long-lived-token":
         title, detail, logo = "Long-lived token", masked(secret), "claude"
+        if seconds(account.get("valid_until")):
+            facts.append({"label": "Valid until", "at": seconds(account["valid_until"])})
     elif kind == "api-key":
         title, detail, logo = "Anthropic API key", masked(secret), "anthropic"
     else:

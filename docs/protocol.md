@@ -169,7 +169,7 @@ so.
 | `.limits[]` | each limit with the share used and its reset, in the order to show them. `used` is null once its reset passed |
 | `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset |
 | `.reading` | when the limits were read, from where, and the last error |
-| `.facts[]` | details, each with `value`, text, or `at`, a moment |
+| `.facts[]` | details, each with `value`, text, or `at`, a moment: `Sign-in ends` of a claude.ai account, `Valid until` of a long-lived token, a year after claude-switch kept it, `Gateway` of a gateway key |
 
 `--refresh` reads the accounts again first, the ones whose last reading is older than 5 minutes. Without it `list`
 answers from the readings kept, and reads nothing.

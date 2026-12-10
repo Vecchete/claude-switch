@@ -76,6 +76,11 @@ RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
 # file at its start keeps the file it bound: the switch renames a new one into place, as claude's own renewal does.
 TOKEN_LOGIN='{claudeAiOauth: {accessToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN, refreshToken: null,
     expiresAt: ((now | floor) * 1000 + 31536000000), scopes: ["user:inference"]}}'
+# claude setup-token makes a long-lived token valid a year, a date nothing reads from the token: the year counts from
+# the moment claude-switch keeps the token, the moment it was made or after it, in milliseconds as the end of a
+# sign-in. A key keeps no date.
+TOKEN_DATED='if (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != "" and (.env.ANTHROPIC_AUTH_TOKEN // "") == ""
+    and (.env.ANTHROPIC_API_KEY // "") == "" then .valid_until = ((now | floor) * 1000 + 31536000000) else . end'
 
 # What belongs to the account in .credentials.json: what claude's own logout deletes with the login
 # (2.1.314). mcpOAuth and the rest never move.
@@ -463,8 +468,8 @@ keep_live_token() {
     file=$STORE/key_${name//[^[:alnum:]@._-]/_}.json
     mkdir -p "$STORE"
     jq --arg name "$name" --arg id "$(new_id)" \
-        '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: .claudeAiOauth.accessToken}}' \
-        "$CREDENTIALS" > "$file.tmp"
+        '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: .claudeAiOauth.accessToken}}
+        | '"$TOKEN_DATED" "$CREDENTIALS" > "$file.tmp"
     mv "$file.tmp" "$file"
     warn "~/.claude/.credentials.json held a long-lived token no account kept: it is kept as $name. Rename it with:" \
         "claude-switch rename $(printf %q "$name") NEW_NAME"
@@ -564,7 +569,8 @@ repair_live() {
 read_account() {
     IFS=$'\x1f' read -r NAME EMAIL PLAN ENDS < <(jq -r 'if .kind == "key" and (.env.CLAUDE_CODE_OAUTH_TOKEN // "") != ""
         and (.env.ANTHROPIC_AUTH_TOKEN // "") == "" and (.env.ANTHROPIC_API_KEY // "") == "" then
-        [.name, "long-lived token", "token", "-"] | join("\u001f") elif .kind == "key" then
+        [.name, "long-lived token", "token", ((.valid_until // 0) / 1000 | floor
+            | if . > 0 then strflocaltime("%d/%m/%Y") else "-" end)] | join("\u001f") elif .kind == "key" then
         [.name, (.env.ANTHROPIC_BASE_URL // "gateway key"), "key", "-"] | join("\u001f") else
         [.name, .oauthAccount.emailAddress,
         (((.oauthAccount.organizationType | strings | select(startswith("claude_")) | ltrimstr("claude_")
@@ -857,7 +863,8 @@ keep_unkept_key() {
     jq -s --arg name "$name" --arg id "$(new_id)" --arg group "$group" \
         --argjson owned "$(owned_env "$group")" "{kind: \"key\", name: \$name, id: \$id}
         + (if \$group == \"own\" then {} else {group: \$group} end)
-        + {env: ((.[0] // {}) | .env // {} | $OWNED_SET)}" "$SETTINGS" > "$file.tmp"
+        + {env: ((.[0] // {}) | .env // {} | $OWNED_SET)}
+        | $TOKEN_DATED" "$SETTINGS" > "$file.tmp"
     mv "$file.tmp" "$file"
     KEPT=$file
     [ "${1:-}" = quiet ] \
@@ -1186,8 +1193,8 @@ key_new() {
                 fail exists "The gateway key in ~/.claude/settings.json is already kept as $LABEL."
             fi
             jq -s --arg name "$name" --arg id "$(new_id)" \
-                "{kind: \"key\", name: \$name, id: \$id, env: ((.[0] // {}) | .env // {} | $KEY_SET)}" \
-                "$SETTINGS" > "$file.tmp"
+                "{kind: \"key\", name: \$name, id: \$id, env: ((.[0] // {}) | .env // {} | $KEY_SET)}
+                | $TOKEN_DATED" "$SETTINGS" > "$file.tmp"
             ;;
         add)
             while [ $# -gt 0 ]; do
@@ -1243,8 +1250,8 @@ key_new() {
                     || fail invalid "A long-lived token goes to the Anthropic API as it is: --like, --base-url," \
                         "--api-key and --env don't go with it. Nothing changed."
                 CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" \
-                    '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}' \
-                    > "$file.tmp"
+                    '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}
+                    | '"$TOKEN_DATED" > "$file.tmp"
             else
                 # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a
                 # bearer token.
@@ -1289,10 +1296,10 @@ key_renew() {
     fi
     [ "$(live_key || true)" != "$file" ] || active=yes
     [ "$(live_token || true)" != "$file" ] || login=yes
-    CLAUDE_SWITCH_TOKEN=$TOKEN jq ".env |= if ($KEY_SET | .ANTHROPIC_AUTH_TOKEN) != null
+    CLAUDE_SWITCH_TOKEN=$TOKEN jq "(.env |= if ($KEY_SET | .ANTHROPIC_AUTH_TOKEN) != null
         then .ANTHROPIC_AUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN elif ($KEY_SET | .ANTHROPIC_API_KEY) != null
-        then .ANTHROPIC_API_KEY = env.CLAUDE_SWITCH_TOKEN else .CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN end" \
-        "$file" > "$file.tmp"
+        then .ANTHROPIC_API_KEY = env.CLAUDE_SWITCH_TOKEN else .CLAUDE_CODE_OAUTH_TOKEN = env.CLAUDE_SWITCH_TOKEN end)
+        | $TOKEN_DATED" "$file" > "$file.tmp"
     store_key "$file"
     forget_refusal "$file"
     # A token the API refused at its last reading is known by that reading: the new one starts without it.
@@ -3016,7 +3023,8 @@ menu_rows() {
             cells+=("$EMAIL")
         fi
         cells+=("$PLAN")
-        if [ "$PLAN" = key ] || [ "$PLAN" = token ]; then
+        # A long-lived token is valid until a day, which a token kept by an older claude-switch doesn't have.
+        if [ "$PLAN" = key ] || { [ "$PLAN" = token ] && [ "$ENDS" = - ]; }; then
             cells+=("")
         elif [ "$ENDS" = "signed out" ]; then
             cells+=("$ENDS")
@@ -3547,7 +3555,7 @@ cmd_add() {
             elif $method == "api-key" then {ANTHROPIC_API_KEY: env.CLAUDE_SWITCH_TOKEN}
             else {(if $auth == "x-api-key" then "ANTHROPIC_API_KEY" else "ANTHROPIC_AUTH_TOKEN" end): env.CLAUDE_SWITCH_TOKEN,
                 ANTHROPIC_BASE_URL: $base} + (if $headers == "" then {} else {ANTHROPIC_CUSTOM_HEADERS: $headers} end)
-                + $extra end)}' > "$file.tmp"
+                + $extra end)} | '"$TOKEN_DATED" > "$file.tmp"
     mv "$file.tmp" "$file"
     CHANGED=yes
     use_group "$group"

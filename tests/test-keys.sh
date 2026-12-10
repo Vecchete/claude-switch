@@ -407,6 +407,7 @@ check "headers no account keeps: no refusal" '[ "$(live_access)" = B-access ]'
 check "headers no account keeps: left alone" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
 "$SCRIPT" key import hdr > "$T/out" 2>&1
 check "headers: kept" '[ "$(jq -r .env.ANTHROPIC_CUSTOM_HEADERS "$HOME/.claude-accounts/key_hdr.json")" = "x-portkey-api-key: H-secret" ]'
+check "headers: no date, which only a long-lived token keeps" '! jq -e "has(\"valid_until\")" "$HOME/.claude-accounts/key_hdr.json"'
 check "headers: marked" 'marked hdr'
 "$SCRIPT" a@example.com >/dev/null 2>&1
 check "headers: emptied on a switch to a login" 'emptied ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS'
@@ -618,6 +619,17 @@ check "token: the file is private" '[ "$(stat -c %a "$TOK")" = 600 ]'
 check "token: add prints no token" no_secret
 "$SCRIPT" list > "$T/out" 2>&1
 check "token: listed as a long-lived token" 'grep -qE "^  tok +long-lived token +token " "$T/out"'
+# claude setup-token makes a token valid a year, a date nothing reads from the token: the year counts from the moment
+# it's kept here, the moment it was made or after it. FILE
+a_year_ahead() {
+    jq -e --argjson low "$(( ($(date +%s) - 600) * 1000 + 31536000000 ))" \
+        --argjson high "$(( ($(date +%s) + 5) * 1000 + 31536000000 ))" '.valid_until > $low and .valid_until < $high' "$1"
+}
+check "token: valid a year from the moment it's kept" 'a_year_ahead "$TOK"'
+check "token: list says until when" \
+    'until=$(date -d "@$(( $(jq -e .valid_until "$TOK") / 1000 ))" +%d/%m/%Y) && [ -n "$until" ] \
+    && grep -qE "^  tok +long-lived token +token +$until " "$T/out"'
+check "a gateway key has no such date" '! jq -e "has(\"valid_until\")" "$HOME/.claude-accounts/key_gw1.json"'
 # Beside the login, .credentials.json holds the logins of MCP servers, which are no account's.
 jq '.mcpOAuth = {srv: {accessToken: "M-access"}} | .organizationUuid = "org-of-a-0000"' "$HOME/.claude/.credentials.json" \
     > "$T/credentials" && cat "$T/credentials" > "$HOME/.claude/.credentials.json"
@@ -659,12 +671,14 @@ check "token: --like a token is refused" '[ ! -e "$HOME/.claude-accounts/key_lik
 check "a gateway key to the token that is the login behind it: the key emptied, the login as it was" \
     'grep -q "^Switched to tok, a long-lived token" "$T/out" && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \
     && token_login_is sk-ant-oat01-T1-secret && marked tok'
+jq '.valid_until = 1000' "$TOK" > "$T/tok" && cat "$T/tok" > "$TOK"
 printf 'sk-ant-oat01-T4-secret\n' | "$SCRIPT" key renew tok > "$T/out" 2>&1
 check "token renew: the new token in the same entry, and in the login" \
     '[ "$(jq -c ".env" "$TOK")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"sk-ant-oat01-T4-secret\"}" ] \
     && token_login_is sk-ant-oat01-T4-secret && ! grep -q sk-ant-oat "$SETTINGS" && marked tok \
     && grep -q "^Renewed tok. Running sessions take the new token at their next request.$" "$T/out"'
 check "token renew: prints no token" no_secret
+check "token renew: valid a year from the new token" 'a_year_ahead "$TOK"'
 mkdir -p "$HOME/.claude-accounts/.usage"
 printf '{"rejected": 1}\n' > "$HOME/.claude-accounts/.usage/key_tok3.json"
 printf 'sk-ant-oat01-T5-secret\n' | "$SCRIPT" key renew tok3 > "$T/out" 2>&1
@@ -692,6 +706,7 @@ check "an unkept token: kept as long-lived token" \
     '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_long-lived_token.json")" = sk-ant-oat01-T7-secret ] \
     && grep -q "held a long-lived token no account kept: it is kept as long-lived token" "$T/out" && marked "long-lived token"'
 check "an unkept token in settings.json: its own entry there is no override" '! grep -q "which claude uses before" "$T/out"'
+check "an unkept token: valid a year from the moment it's kept" 'a_year_ahead "$HOME/.claude-accounts/key_long-lived_token.json"'
 set_env '.apiKeyHelper = "echo helper"'
 "$SCRIPT" list > "$T/out" 2>&1
 check "an unkept token in settings.json: apiKeyHelper goes before it there, said" \
@@ -702,6 +717,12 @@ check "an unkept token: prints no token" no_secret
 check "token remove: the active one emptied in settings, the login behind it in use again" \
     'grep -q "^Removed the long-lived token long-lived token, and emptied its entries" "$T/out" && emptied CLAUDE_CODE_OAUTH_TOKEN \
     && marked tok'
+# key import keeps a token settings.json holds the same way.
+set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T8-secret"'
+"$SCRIPT" key import imported-tok > "$T/out" 2>&1
+check "key import of a token: valid a year from the moment it's kept" \
+    'a_year_ahead "$HOME/.claude-accounts/key_imported-tok.json"'
+"$SCRIPT" key remove imported-tok > /dev/null 2>&1
 # A token an older claude-switch put in settings.json goes to .credentials.json at the next switch to it.
 "$SCRIPT" b@example.com >/dev/null 2>&1
 set_env '.env.CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-T4-secret"'

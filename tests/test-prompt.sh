@@ -267,9 +267,15 @@ check "a: the question offers a long-lived token" 'plain | grep -q "t) A long-li
 check "a, t: kept as a long-lived token, whatever it starts with" \
     '[ "$(jq -c .env "$STORE/key_tk1.json")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"tk1-secret\"}" ] \
     && plain | grep -q "Kept the long-lived token tk1" && [ "$(listings)" = 2 ]'
-check "a, t: its row says token, and no sign-in end" \
-    'plain | grep -E "^ [ >] +[0-9]+\) tk1 " | tail -n 1 | grep -q " token " \
-    && ! plain | grep -E "^ [ >] +[0-9]+\) tk1 " | grep -q "until"'
+check "a, t: its row says token, and until when it's valid, a year from the moment it was kept" \
+    'until=$(date -d "@$(( $(jq -e .valid_until "$STORE/key_tk1.json") / 1000 ))" +%d/%m/%Y) && [ -n "$until" ] \
+    && plain | grep -E "^ [ >] +[0-9]+\) tk1 " | tail -n 1 | grep " token " | grep -q "until $until"'
+jq -n '{kind: "key", name: "old", env: {CLAUDE_CODE_OAUTH_TOKEN: "old-secret"}}' > "$STORE/key_old.json"
+chmod 600 "$STORE/key_old.json"
+drive "$KEYS" q
+check "a token kept by an older claude-switch: its row says no date" \
+    'rows last 20 | grep " old " | tail -n 1 | grep " token" | grep -vq "until"'
+rm -f "$STORE/key_old.json"
 drive "$KEYS" a "$KIND" 'T\n' 'Name of the token: ' 'gw1\n' "$KEYS" q
 check "a, t, a name already used: refused at once" \
     'plain | grep -q "Another account is already called gw1" && ! plain | grep -q "Long-lived token for"'

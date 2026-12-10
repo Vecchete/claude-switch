@@ -110,6 +110,17 @@ def valid(answer, definition):
     return not errors
 
 
+def valid_until(account):
+    """The moment until which the long-lived token ACCOUNT of list is valid, None when list says none."""
+    return next((fact.get("at") for fact in (account or {}).get("facts", []) if fact.get("label") == "Valid until"), None)
+
+
+def a_year_ahead(moment):
+    """True for a moment a year from now, the time a run of these checks takes aside."""
+    year = 365 * 86400
+    return isinstance(moment, int) and time.time() + year - 600 < moment <= time.time() + year
+
+
 def fresh(name):
     """A new HOME: the claude.ai account a live, b kept, settings.json with an entry of the user's, and claude-switch's
     helpers where install.sh puts them."""
@@ -838,6 +849,7 @@ status, answer = run(home, "list")
 tokens = [account for account in (answer or {}).get("accounts", []) if account["kind"] == "long-lived-token"]
 check("signed in with a long-lived token: kept as one, the account in use", lambda: status == 0 and len(tokens) == 1
       and tokens[0]["active"] and answer["active"] == tokens[0]["id"])
+check("...valid a year from the moment it's kept", lambda: a_year_ahead(valid_until(tokens[0])))
 check("...and a note says so", lambda: any(".credentials.json held a long-lived token" in note for note in answer["notes"]))
 status, answer = run(home, "refresh")
 check("a refresh leaves it: nothing signed out", lambda: status == 0 and not any("signed out" in note
@@ -923,6 +935,28 @@ status, answer = run(home, "add", "--method", "gateway-key", "--name", "gk", "--
                      "--backup-of", ids.get("a@example.com") or "none", stdin="sk-g-0123456789\n")
 check("add --backup-of with a gateway key: refused", lambda: status == 1 and code_of(answer) == "invalid"
       and not list((home / ".claude-accounts").glob("key_gk.json")))
+
+# Until when a long-lived token is valid, a fact of list: a year from the moment it's kept, the year claude setup-token
+# gives one, since nothing reads the date from the token. A token kept before says nothing.
+status, listed = run(home, "list")
+kept_token = next((account for account in (listed or {}).get("accounts", []) if account["id"] == token_id), None)
+check("a long-lived token: valid a year from the moment it was kept, a fact of list", lambda: status == 0
+      and a_year_ahead(valid_until(kept_token)) and valid(listed, "list"))
+TOKEN_FILE = home / ".claude-accounts" / "key_max-token.json"
+TOKEN_FILE.write_text(json.dumps({**json.loads(TOKEN_FILE.read_text()), "valid_until": 1000}))
+RENEWED = "sk-ant-oat01-renewed-0123456789"
+SECRETS.add(RENEWED)
+status, answer = run(home, "renew", token_id, stdin=RENEWED + "\n")
+check("renew of a long-lived token: valid a year from the new one", lambda: status == 0
+      and a_year_ahead(valid_until(answer["account"])))
+OLD = "sk-ant-oat01-kept-before-0123456789"
+SECRETS.add(OLD)
+OLD_FILE = home / ".claude-accounts" / "key_before.json"
+OLD_FILE.write_text(json.dumps({"kind": "key", "name": "before", "env": {"CLAUDE_CODE_OAUTH_TOKEN": OLD}}))
+OLD_FILE.chmod(0o600)
+status, listed = run(home, "list")
+check("a long-lived token kept before: no date", lambda: status == 0 and [
+    valid_until(account) for account in listed["accounts"] if account["name"] == "before"] == [None])
 
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.

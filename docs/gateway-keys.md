@@ -107,7 +107,9 @@ A token that starts with `sk-ant-oat` is a long-lived token, and `--token` takes
 to the Anthropic API as it is, so `--like`, `--base-url`, `--api-key` and `--env` are refused with it, and a
 gateway key never takes it with `key renew`. In the prompt, `a` then `t` asks for one. `key renew NAME` gives it
 a new token, `key remove NAME` forgets it, and `list` shows it as `token`, with `long-lived token` in place of an
-email.
+email. Its `UNTIL` is the day it stops being valid: a year after claude-switch kept it, since nothing reads the
+date from the token, so a token made earlier ends earlier. `key renew` gives a new token a new year. A token kept
+by a claude-switch older than that shows `-`.
 
 A switch to it puts the token in `~/.claude/.credentials.json` as the login, in place of the claude.ai one, which
 is saved to its account first. It goes there as a login without a refresh token: the token as the access token, a
