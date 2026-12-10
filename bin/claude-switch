@@ -3054,19 +3054,32 @@ read_left() {
 }
 
 cmd_list() {
-    local file live marker group count email backed
+    local file live marker group count email backed index name_width=28 email_width=36 plan_width=6
+    local labels=() emails=() plans=() ends=()
     live=$(active_file || true)
     read_left
     ordered_accounts
-    printf '  %-28s %-36s %-6s %-11s %s\n' ACCOUNT EMAIL PLAN UNTIL LEFT
     for file in ${ORDERED[@]+"${ORDERED[@]}"}; do
         read_account "$file"
-        marker=" "
-        [ "$file" != "$live" ] || marker="*"
         email=$EMAIL
         # A long-lived token kept as a backup names the account it backs up in place of its kind.
         [ "$PLAN" != token ] || ! backed=$(backed_label "$file") || email="backup of $backed"
-        printf '%s %-28s %-36s %-6s %-11s %s\n' "$marker" "$LABEL" "$email" "$PLAN" "$ENDS" "${LEFT_OF[$file]:--}"
+        labels+=("$LABEL")
+        emails+=("$email")
+        plans+=("$PLAN")
+        ends+=("$ENDS")
+        # A name, an email or a plan longer than its column widens it, so every row stays in line.
+        [ "${#LABEL}" -le "$name_width" ] || name_width=${#LABEL}
+        [ "${#email}" -le "$email_width" ] || email_width=${#email}
+        [ "${#PLAN}" -le "$plan_width" ] || plan_width=${#PLAN}
+    done
+    printf '  %-*s %-*s %-*s %-11s %s\n' "$name_width" ACCOUNT "$email_width" EMAIL "$plan_width" PLAN UNTIL LEFT
+    for index in ${ORDERED[@]+"${!ORDERED[@]}"}; do
+        file=${ORDERED[index]}
+        marker=" "
+        [ "$file" != "$live" ] || marker="*"
+        printf '%s %-*s %-*s %-*s %-11s %s\n' "$marker" "$name_width" "${labels[index]}" "$email_width" \
+            "${emails[index]}" "$plan_width" "${plans[index]}" "${ends[index]}" "${LEFT_OF[$file]:--}"
     done
     # The accounts of the other group, which the list doesn't show.
     for group in $(existing_groups); do

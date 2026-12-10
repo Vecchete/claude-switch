@@ -648,6 +648,19 @@ check "a token an older claude-switch kept: dating it prints no token" no_secret
 check "a token an older claude-switch kept: dated once, a run after keeps the day" \
     '[ "$(jq -e .valid_until "$OLD_TOK")" = $(( OLD_CHANGED * 1000 + 31536000000 )) ]'
 rm -f "$OLD_TOK" "$HOME/.claude-accounts/.usage/key_oldtok.json"
+# A name or a URL longer than its column widens it, so every row of list stays in line with the header.
+in_line() {
+    awk 'NR == 1 { for (i = 1; i <= NF; i++) column[i] = index($0, $i); columns = NF; next }
+        !/^[* ] [^ ]/ { exit bad || !columns }
+        { for (i = 2; i <= columns; i++) if (substr($0, column[i] - 1, 1) != " " || substr($0, column[i], 1) == " ") bad = 1 }
+        END { exit bad || !columns }' "$T/out"
+}
+printf 'GL-secret\n' | "$SCRIPT" key add a-gateway-key-with-a-long-name \
+    --base-url https://gateway-with-a-rather-long-name.example/v1 > /dev/null 2>&1
+"$SCRIPT" list > "$T/out" 2>&1
+check "list: a name and a URL longer than their columns widen them, every row in line" \
+    'grep -q "^  a-gateway-key-with-a-long-name  *https://gateway-with-a-rather-long-name.example/v1  *key " "$T/out" && in_line'
+"$SCRIPT" key remove a-gateway-key-with-a-long-name > /dev/null 2>&1
 # Beside the login, .credentials.json holds the logins of MCP servers, which are no account's.
 jq '.mcpOAuth = {srv: {accessToken: "M-access"}} | .organizationUuid = "org-of-a-0000"' "$HOME/.claude/.credentials.json" \
     > "$T/credentials" && cat "$T/credentials" > "$HOME/.claude/.credentials.json"

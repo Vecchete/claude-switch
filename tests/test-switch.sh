@@ -110,6 +110,18 @@ for f in "$HOME"/.claude-accounts/a@example.com_*.json; do edit 'del(.oauthAccou
 check "plan: with no tier in the profile, the one of the login" '[ "$(plan a@example.com)" = ultra ]'
 for f in "$HOME"/.claude-accounts/a@example.com_*.json; do edit '.oauthAccount.organizationType = "claude_pro"' "$f"; done
 check "plan: the profile names the plan before the login" '[ "$(plan a@example.com)" = pro ]'
+# A plan longer than its column widens it, so every row of list stays in line with the header.
+in_line() {
+    awk 'NR == 1 { for (i = 1; i <= NF; i++) column[i] = index($0, $i); columns = NF; next }
+        !/^[* ] [^ ]/ { exit bad || !columns }
+        { for (i = 2; i <= columns; i++) if (substr($0, column[i] - 1, 1) != " " || substr($0, column[i], 1) == " ") bad = 1 }
+        END { exit bad || !columns }' "$T/out"
+}
+for f in "$HOME"/.claude-accounts/a@example.com_*.json; do edit '.oauthAccount.organizationType = "claude_enterprise"' "$f"; done
+"$SCRIPT" list > "$T/out" 2>&1
+check "list: a plan longer than its column widens it, every row in line" \
+    '[ "$(plan a@example.com)" = enterprise ] && in_line'
+for f in "$HOME"/.claude-accounts/a@example.com_*.json; do edit '.oauthAccount.organizationType = "claude_pro"' "$f"; done
 
 "$SCRIPT" nobody > "$T/out" 2>&1
 check "unknown name fails" '[ $? -ne 0 ] || grep -q "No account called nobody" "$T/out"'
