@@ -908,20 +908,46 @@ linked_before() {
 }
 unlinked() { [ "$(jq -r ".backup_of // \"none\"" "$STORE/key_$1.json")" = none ]; }
 linked_before vtok VT-secret org-v-0000
+: > "$T/notify"
 "$SCRIPT" list > "$T/out" 2>&1
-check "list: a link of another organization, kept before, goes at the token's first reading, said" \
-    'unlinked vtok && grep -q "vtok was made by another claude.ai account than q@example.com: it backs up no account now." "$T/out"'
+# Said under the list until the token is linked again or set to back up none, with the account it backed up and since
+# when (dev-ai, 2026-12-10). The list says it once, and no notification: it's in front of you.
+DROPPED="vtok backs up no account since $(date +%d/%m/%Y): it was made by another claude.ai account than q@example.com."
+check "list: a link of another organization, kept before, goes at the token's first reading, said once under the list" \
+    'unlinked vtok && grep -qxF "$DROPPED claude-switch backup vtok --of ACCOUNT links it to the one that made it, --none to none." \
+        "$T/out" && [ "$(grep -c "another claude.ai account" "$T/out")" = 1 ] && ! grep -q vtok "$T/notify"'
 check "list: a link of the account's organization stays" \
     '[ "$(jq -r .backup_of "$STORE/key_xtok.json")" = "$(jq -r .id "$STORE/$Q.json")" ]'
+check "the token keeps which account it backed up, and when the link went" \
+    '[ "$(jq -r .backup_dropped.of "$STORE/key_vtok.json")" = "$(jq -r .id "$STORE/$Q.json")" ] \
+    && [ "$(jq -r .backup_dropped.name "$STORE/key_vtok.json")" = q@example.com ] \
+    && at=$(jq -e .backup_dropped.at "$STORE/key_vtok.json") && [ "$at" -le "$(now)" ] && [ "$at" -gt $(($(now) - 600000)) ]'
+jq '.backup_dropped.name = "then"' "$STORE/key_vtok.json" > "$T/v" && cat "$T/v" > "$STORE/key_vtok.json"
+"$SCRIPT" list > "$T/out" 2>&1
+check "list again: still said, with the name the account has now" 'grep -qF "$DROPPED" "$T/out"'
+jq '.backup_dropped.of = "0123456789ab"' "$STORE/key_vtok.json" > "$T/v" && cat "$T/v" > "$STORE/key_vtok.json"
+"$SCRIPT" list > "$T/out" 2>&1
+check "...of an account deleted since: with the name it had then" \
+    'grep -q "^vtok backs up no account since .*: it was made by another claude.ai account than then\. " "$T/out"'
+"$SCRIPT" backup vtok --none > /dev/null 2>&1
+"$SCRIPT" list > "$T/out" 2>&1
+check "backup --none: no more said" \
+    '! grep -q "^vtok backs up" "$T/out" && [ "$(jq -r "has(\"backup_dropped\")" "$STORE/key_vtok.json")" = false ]'
 linked_before rtok RT-secret org-r-0000
 "$SCRIPT" list --json --refresh > "$T/out" 2>/dev/null
 check "list --json --refresh: the same, said in a note" \
     'unlinked rtok && jq -e "any(.notes[]; contains(\"rtok was made by another claude.ai account\"))" "$T/out"'
+check "...and on the token's row, with the account it backed up" \
+    '[ "$(jq -r ".accounts[] | select(.name == \"rtok\") | .backup_dropped.of" "$T/out")" = "$(jq -r .id "$STORE/$Q.json")" ]'
+"$SCRIPT" backup rtok --of q@example.com > /dev/null 2>&1
+check "linked again to that account, refused: still said" \
+    '[ "$(jq -r .backup_dropped.of "$STORE/key_rtok.json")" = "$(jq -r .id "$STORE/$Q.json")" ]'
 linked_before utok UT-secret org-u-0000
+: > "$T/notify"
 open_session
 "$SCRIPT" watch > /dev/null 2>&1
 close_session
-check "the watch: the same" 'unlinked utok'
+check "the watch: the same, with a notification" 'unlinked utok && grep -q "utok backs up no account now" "$T/notify"'
 
 # A watch that waits for the store while another run takes the machine to proxy, where rotation is off, goes on in
 # proxy: it switches nothing, in either group.

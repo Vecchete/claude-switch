@@ -957,6 +957,22 @@ def limits_of(reading, now):
     return found
 
 
+def dropped_backup(file, account):
+    """The link to a claude.ai account the switch took from the long-lived token ACCOUNT, kept in FILE, made by another
+    account, as list --json says it until the token backs up an account again, or none: that account's id, the name it
+    has now, else the one it had then, and since when. None for any other account."""
+    dropped = account.get("backup_dropped")
+    if not is_token(account) or not isinstance(dropped, dict) or not isinstance(dropped.get("of"), str):
+        return None
+    name = dropped.get("name") if isinstance(dropped.get("name"), str) else ""
+    for path in sorted(pathlib.Path(file).parent.glob("*.json")):
+        other = load(path)
+        if other is not None and not is_key(other) and other.get("id") == dropped["of"]:
+            name = label(other)
+            break
+    return {"of": dropped["of"], "name": name, "at": seconds(dropped.get("at"))}
+
+
 def account_answer(file, account, now, window=False, shared=()):
     """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
     which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable."""
@@ -1013,6 +1029,7 @@ def account_answer(file, account, now, window=False, shared=()):
         "room": state in ("ok", "unreadable", "unknown"), "state": state, "until": seconds(until), "words": words,
         "last": account.get("last") is True,
         "backup_of": account["backup_of"] if is_token(account) and isinstance(account.get("backup_of"), str) else None,
+        "backup_dropped": dropped_backup(file, account),
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
         "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
                                            "max": None if budget.get("max") is None else float(budget["max"]),

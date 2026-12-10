@@ -161,6 +161,7 @@ so.
 | `.position` | 1 for the first in the order of its group |
 | `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order of the person's own names it |
 | `.backup_of` | the id of the claude.ai account a long-lived token backs up, else null |
+| `.backup_dropped` | the link to a claude.ai account the switch took from a long-lived token another account made: `of` that account's id, `name` the name it has now, else the one it had then, and `at` since when. Null otherwise, and once the token backs up an account again, or none |
 | `.title`, `.detail` | what a person reads: the plan or the kind, then an email, a masked key, a host |
 | `.logo` | a mark to draw: `claude`, `anthropic`, `gateway` |
 | `.room` | it could take requests now |
@@ -202,7 +203,9 @@ again, through `login start --renew` too, the machine leaves the token for it, w
 Anthropic API says belongs to another organization than the account's is refused, `invalid`, and not kept:
 `claude setup-token` made it signed in as another account. One the API names no organization for is kept, with a
 note, and checked at its first reading, as a link kept before the check is: `list --refresh` takes away a link of
-another organization, with a note. See [auto.md](auto.md#a-long-lived-token-as-a-backup).
+another organization, with a note. From then on `list` says it in the token's `.backup_dropped`, until `backup ID
+--of ID` links the token again or `backup ID --none` says it backs up none, which answers `changed` then. See
+[auto.md](auto.md#a-long-lived-token-as-a-backup).
 
 ## Rotation for sessions of other users
 

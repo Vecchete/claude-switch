@@ -443,7 +443,8 @@ COLUMNS_=40 drive "$KEYS" q
 check "a narrow terminal: every line cut to its width" '[ -z "$(plain | awk "length > 39")" ] && plain | grep -q "^ > 1) a@example.com"'
 
 # A long-lived token kept as the backup of an account, as an older claude-switch kept it, which the Anthropic API
-# answers for another organization: the prompt's first reading of it takes the link away, and says so.
+# answers for another organization: the prompt's first reading of it takes the link away, and says so above the list
+# until the token backs up an account again, or none (dev-ai, 2026-12-10).
 jq -n --arg of "$(jq -r .id "$STORE/$A")" '{kind: "key", name: "wt", backup_of: $of,
     env: {CLAUDE_CODE_OAUTH_TOKEN: "WT-secret"}}' > "$STORE/key_wt.json"
 chmod 600 "$STORE/key_wt.json"
@@ -452,9 +453,14 @@ jq --arg resets "$(( $(now) / 1000 + 3 * 86400 ))" '.["/v1/messages WT-secret"] 
      "anthropic-ratelimit-unified-7d-status": "allowed", "anthropic-organization-id": "org-other-0000"}]' \
     "$T/answers.json" > "$T/answers.tmp" && mv "$T/answers.tmp" "$T/answers.json"
 drive "$KEYS" q
-check "the prompt: a link of another organization goes at the token's first reading, said" \
-    '[ "$(jq -r ".backup_of // \"none\"" "$STORE/key_wt.json")" = none ] \
-    && plain | grep -q "wt was made by another claude.ai account than a@example.com"'
+check "the prompt: a link of another organization goes at the token's first reading, said once" \
+    '[ "$(jq -r ".backup_of // \"none\"" "$STORE/key_wt.json")" = none ] && [ "$(plain | grep -c "another claude.ai account")" = 1 ] \
+    && plain | grep -qxF "wt backs up no account since $(date +%d/%m/%Y): it was made by another claude.ai account than a@example.com. b on its row links it to the one that made it, 0 to none."'
+WT_ROW=$(rows last 20 | grep -E '^ [ >] +[0-9]+\) wt ' | tail -n 1 | sed -E 's/^ [ >] +([0-9]+)\).*/\1/')
+drive "$KEYS" "$WT_ROW" "$KEYS" b '(Enter to keep it as it is, 0 for none): ' '0\n' "$KEYS" q
+check "b, 0 on that token: no more said" \
+    '[ "$(jq -r "has(\"backup_dropped\")" "$STORE/key_wt.json")" = false ] \
+    && ! plain | tac | sed "/^Claude Code accounts$/q" | grep -q "^wt backs up no account since"'
 rm -f "$STORE/key_wt.json"
 
 printf '%d passed, %d failed\n' "$passes" "$fails"

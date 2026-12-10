@@ -761,12 +761,9 @@ is_token() {
         and (.env.ANTHROPIC_API_KEY // "") == ""' "$1" >/dev/null 2>&1
 }
 
-# The file of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. Fails when it
-# backs up no account kept here. FILE
-backed_file() {
-    local id other
-    is_token "$1" || return 1
-    id=$(jq -r '.backup_of // ""' "$1")
+# The file of the claude.ai account whose id is ID. Fails when none is kept here. ID
+login_with_id() {
+    local id=$1 other
     [ -n "$id" ] || return 1
     for other in "$STORE"/*.json; do
         if ! is_key "$other" && [ "$(jq -r '.id // ""' "$other" 2>/dev/null)" = "$id" ]; then
@@ -775,6 +772,13 @@ backed_file() {
         fi
     done
     return 1
+}
+
+# The file of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. Fails when it
+# backs up no account kept here. FILE
+backed_file() {
+    is_token "$1" || return 1
+    login_with_id "$(jq -r '.backup_of // ""' "$1")"
 }
 
 # The name of the claude.ai account the long-lived token FILE is kept as the backup of. Fails when it backs up no
@@ -789,7 +793,9 @@ backed_label() {
 # A long-lived token kept as the backup of a claude.ai account whose reading says it belongs to another organization
 # was made for another account, the one the browser held when claude setup-token ran: it backs up no account from
 # then on, and that's said. A link kept before claude-switch checked them, or while the token couldn't be read, goes
-# this way at the token's first reading. Under the store lock, which it takes when it isn't held.
+# this way at the token's first reading. The token keeps which account it backed up, and since when, for list to say
+# until it's linked again or set to back up none, see note_dropped_backups. With quiet, the run says it there, so
+# neither a warning nor a notification. Under the store lock, which it takes when it isn't held. [quiet]
 drop_wrong_backups() {
     local file account name made wanted token took=""
     for file in "$STORE"/key_*.json; do
@@ -799,15 +805,41 @@ drop_wrong_backups() {
         wanted=$(jq -r '.oauthAccount.organizationUuid // ""' "$account")
         [ -n "$made" ] && [ -n "$wanted" ] && [ "$made" != "$wanted" ] || continue
         [ -n "$STORE_HELD" ] || { lock_store; took=yes; }
-        jq 'del(.backup_of)' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
         read_account "$file"
         token=$LABEL
         read_account "$account"
+        jq --arg name "$LABEL" '.backup_dropped = {of: .backup_of, name: $name, at: (now * 1000 | floor)}
+            | del(.backup_of)' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+        [ -z "${1:-}" ] || continue
         warn "$token was made by another claude.ai account than $LABEL: it backs up no account now."
         notify "$token backs up no account now" \
             "It was made by another claude.ai account than $LABEL. Make one with claude setup-token signed in as $LABEL."
     done
     [ -z "$took" ] || unlock_store
+}
+
+# Says of each long-lived token of the group whose link drop_wrong_backups took that it backs up no account since
+# then, and why, until it's linked again or set to back up none: by the name the account it backed up has now, else
+# the one it had then. WAY says how to do that: list by the command, prompt by the key. WAY
+note_dropped_backups() {
+    local file of name since account
+    for file in ${GROUP_FILES[@]+"${GROUP_FILES[@]}"}; do
+        of=$(jq -er '.backup_dropped.of | strings' "$file" 2>/dev/null) || continue
+        name=$(jq -r '.backup_dropped.name // ""' "$file")
+        since=$(jq -r '(.backup_dropped.at // 0) / 1000 | floor | strflocaltime("%d/%m/%Y")' "$file")
+        if account=$(login_with_id "$of"); then
+            read_account "$account"
+            name=$LABEL
+        fi
+        read_account "$file"
+        printf '%s backs up no account since %s: it was made by another claude.ai account than %s. ' \
+            "$LABEL" "$since" "$name"
+        if [ "$1" = prompt ]; then
+            printf 'b on its row links it to the one that made it, 0 to none.\n'
+        else
+            printf 'claude-switch backup %s --of ACCOUNT links it to the one that made it, --none to none.\n' "$LABEL"
+        fi
+    done
 }
 
 # The organization the long-lived token FILE belongs to, which the Anthropic API names in every answer to it: as a
@@ -2026,9 +2058,11 @@ cmd_backup() {
             || fail invalid "$3 is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
         id=$(jq -r '.id // ""' "$account")
     fi
-    if [ "$id" != "$before" ]; then
+    # A link drop_wrong_backups took is said until the token backs up an account again, or none.
+    if [ "$id" != "$before" ] || jq -e 'has("backup_dropped")' "$file" >/dev/null; then
         [ -z "$account" ] || check_backup_owner "$file" "$account"
-        jq --arg id "$id" 'if $id == "" then del(.backup_of) else .backup_of = $id end' "$file" > "$file.tmp"
+        jq --arg id "$id" 'del(.backup_dropped) | if $id == "" then del(.backup_of) else .backup_of = $id end' "$file" \
+            > "$file.tmp"
         mv "$file.tmp" "$file"
         CHANGED=yes
     fi
@@ -3003,7 +3037,8 @@ read_left() {
     LEFT_OF=()
     [ -x "$USAGE_HELPER" ] && [ "${#GROUP_FILES[@]}" -gt 0 ] || return 0
     "$USAGE_HELPER" read --timeout 5 "${GROUP_FILES[@]}" 2>/dev/null || true
-    drop_wrong_backups
+    # The list and its prompt say a link taken away themselves, with their notes.
+    drop_wrong_backups quiet
     while IFS=$'\t' read -r file text; do
         LEFT_OF[$file]=$text
     done < <("$USAGE_HELPER" left $(window_flag) "${GROUP_FILES[@]}" 2>/dev/null || true)
@@ -3031,6 +3066,7 @@ cmd_list() {
         [ "$count" -eq 0 ] \
             || printf 'The group %s keeps %d accounts too: claude-switch group use %s goes there.\n' "$group" "$count" "$group"
     done
+    note_dropped_backups list
     note_unreadable
     remind_unkept_key
     [ -z "$live" ] || remind_overrides "$live"
@@ -3324,6 +3360,7 @@ menu_refresh() {
     esac
     # Above the block, which redraws in place: what follows it would be drawn over.
     printf '\nClaude Code accounts\n'
+    note_dropped_backups prompt
     note_unreadable
     remind_unkept_key
     [ -z "$live" ] || remind_overrides "$live"

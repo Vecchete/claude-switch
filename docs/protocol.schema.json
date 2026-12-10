@@ -183,6 +183,21 @@
         },
         "last": {"type": "boolean"},
         "backup_of": {"type": ["string", "null"]},
+        "backup_dropped": {
+          "description": "The link to a claude.ai account the switch took from a long-lived token another account made.",
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["of", "name", "at"],
+              "properties": {
+                "of": {"$ref": "#/definitions/id"},
+                "name": {"type": "string"},
+                "at": {"$ref": "#/definitions/epoch"}
+              }
+            }
+          ]
+        },
         "removable": {"type": "boolean"},
         "renamable": {"type": "boolean"}
       }

@@ -95,7 +95,9 @@ asks it once and refuses a token of another organization than ACCOUNT's, which w
 subscription. The members of a Team or Enterprise plan share one organization: there it tells the plan apart, not
 the member. A token the API names no organization for, offline for instance, is kept unchecked, and said. Such a
 link, and one kept before claude-switch checked them, is checked at the token's first reading, by `list`, the
-list's prompt or the watch: one of another organization goes, and a note says so.
+list's prompt or the watch: one of another organization goes, and a note says so. `list` and its prompt say it from
+then on, with the account the token backed up, until you link the token to the account that made it, or say it backs
+up none: `claude-switch backup TOKEN --of ACCOUNT` or `--none`, or `b` on its row in the list.
 
 With a Max and an Ultra, each with its token as its backup, and the order Max, then Ultra: the machine is on Max,
 on its token while Max can't sign in, on Ultra or its token once Max is used up, and back on Max once it resets.

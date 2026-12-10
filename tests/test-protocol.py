@@ -992,6 +992,44 @@ answer, listed = sign_in_again(maxed)
 check("a token that backs up no account: the machine stays on it", lambda:
       answer["flow"]["state"] == "done" and listed["active"] == token_id)
 
+
+# A link the token's first reading took away, the token made by another claude.ai account than the one it backed up:
+# list says it until the token is linked again or set to back up none, with that account's name now, else the one it
+# had then, and since when (dev-ai, 2026-12-10).
+def dropped(of, name, at):
+    """The link of the token taken away, as the switch keeps it."""
+    TOKEN_FILE.write_text(json.dumps({**json.loads(TOKEN_FILE.read_text()),
+                                      "backup_dropped": {"of": of, "name": name, "at": at}}))
+
+
+def dropped_of(listed, ident):
+    return next((account.get("backup_dropped", "none") for account in (listed or {}).get("accounts", [])
+                 if account["id"] == ident), "none")
+
+
+DROPPED_AT = int(time.time() * 1000) - 86400000
+dropped(maxed, "then", DROPPED_AT)
+status, listed = run(home, "list")
+check("a link taken away: list says the account it was, by its name now, and since when", lambda: status == 0
+      and dropped_of(listed, token_id) == {"of": maxed, "name": "maxed", "at": DROPPED_AT // 1000}
+      and valid(listed, "list"))
+check("...and nothing of the other accounts", lambda: [
+    account["name"] for account in listed["accounts"] if account.get("backup_dropped", "none") is not None] == ["max-token"])
+dropped("0123456789ab", "gone@example.com", DROPPED_AT)
+status, listed = run(home, "list")
+check("...of an account deleted since: the name it had then", lambda: status == 0
+      and dropped_of(listed, token_id)["name"] == "gone@example.com")
+status, answer = run(home, "backup", token_id, "--none")
+check("backup --none of that token: it backs up none, and list says nothing more of the link", lambda: status == 0
+      and answer["changed"] is True and answer["account"]["backup_dropped"] is None and valid(answer, "account-answer"))
+status, answer = run(home, "backup", token_id, "--none")
+check("...asked again: nothing changed", lambda: status == 0 and answer["changed"] is False)
+dropped(maxed, "maxed", DROPPED_AT)
+status, answer = run(home, "backup", token_id, "--of", maxed)
+check("backup --of: linked again, list says nothing more of the link taken away", lambda: status == 0
+      and answer["account"]["backup_of"] == maxed and answer["account"]["backup_dropped"] is None)
+run(home, "backup", token_id, "--none")
+
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.
 home = fresh("own-values")
