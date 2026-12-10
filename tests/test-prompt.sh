@@ -442,5 +442,20 @@ check "TERM=dumb: no escape sequence, a block for each key" '! grep -q $'"'"'\e'
 COLUMNS_=40 drive "$KEYS" q
 check "a narrow terminal: every line cut to its width" '[ -z "$(plain | awk "length > 39")" ] && plain | grep -q "^ > 1) a@example.com"'
 
+# A long-lived token kept as the backup of an account, as an older claude-switch kept it, which the Anthropic API
+# answers for another organization: the prompt's first reading of it takes the link away, and says so.
+jq -n --arg of "$(jq -r .id "$STORE/$A")" '{kind: "key", name: "wt", backup_of: $of,
+    env: {CLAUDE_CODE_OAUTH_TOKEN: "WT-secret"}}' > "$STORE/key_wt.json"
+chmod 600 "$STORE/key_wt.json"
+jq --arg resets "$(( $(now) / 1000 + 3 * 86400 ))" '.["/v1/messages WT-secret"] = [200, {},
+    {"anthropic-ratelimit-unified-7d-utilization": "0.1", "anthropic-ratelimit-unified-7d-reset": $resets,
+     "anthropic-ratelimit-unified-7d-status": "allowed", "anthropic-organization-id": "org-other-0000"}]' \
+    "$T/answers.json" > "$T/answers.tmp" && mv "$T/answers.tmp" "$T/answers.json"
+drive "$KEYS" q
+check "the prompt: a link of another organization goes at the token's first reading, said" \
+    '[ "$(jq -r ".backup_of // \"none\"" "$STORE/key_wt.json")" = none ] \
+    && plain | grep -q "wt was made by another claude.ai account than a@example.com"'
+rm -f "$STORE/key_wt.json"
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

@@ -78,7 +78,9 @@ for folder in [BIN] + [pathlib.Path(part) for part in os.environ["PATH"].split("
                 (NO_CLAUDE / tool.name).symlink_to(tool)
 BASE_ENV = {name: value for name, value in os.environ.items()
             if not name.startswith(("CLAUDE", "ANTHROPIC")) and name not in ("HOME", "PATH")}
-BASE_ENV.update(PATH=f"{BIN}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1", FAKE_CLAUDE_LOG=str(T / "claude.log"))
+# Nothing here reaches the Anthropic API: a reading, of a token kept as a backup too, fails at once.
+BASE_ENV.update(PATH=f"{BIN}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1", FAKE_CLAUDE_LOG=str(T / "claude.log"),
+                CLAUDE_SWITCH_ANTHROPIC_URL="http://127.0.0.1:9")
 
 passes = fails = 0
 # Every secret given to claude-switch, which nothing it prints may hold, and everything it printed.

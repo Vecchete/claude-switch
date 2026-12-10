@@ -1315,7 +1315,7 @@ MUTANTS = [
     # A run that waited for the store while another moved the machine to proxy went on in the group it had read: the
     # watch rotated there, or where rotation is off.
     ("group-read-before-the-store", "switch", "auto",
-     '        fi\n    fi\n    ACTIVE_GROUP=$(read_active_group)\n}\n', '        fi\n    fi\n}\n'),
+     '    STORE_HELD=yes\n    ACTIVE_GROUP=$(read_active_group)\n}\n', '    STORE_HELD=yes\n}\n'),
     ("watch-rotates-where-auto-is-off", "switch", "auto", 'cmd_watch() {\n    auto_on || return 0\n', 'cmd_watch() {\n'),
     # Claude Code signed in with a long-lived token in .credentials.json was kept by no account: the page showed nothing,
     # and a switch to a claude.ai account would have written over it (2026-12-09, a shared server).
@@ -1466,6 +1466,37 @@ MUTANTS = [
     ("pick-login-any-account", "switch", "prompt", '        is_key "$file" || logins+=("$file")\n', '        logins+=("$file")\n'),
     ("completion-key-add-backup-of-unoffered", "completion", "completion",
      '                [ "${WORDS[-2]}" != --backup-of ] || _claude_switch_accounts logins ;;\n', "                :;;\n"),
+    # A token made for another account than the one it is to back up, as the Anthropic API names its organization
+    # (dev-ai, 2026-12-10).
+    ("token-organization-unread", "usage", "usage",
+     '    return {**parse_unified(headers), "organization": headers.get("anthropic-organization-id") or None}\n',
+     "    return parse_unified(headers)\n"),
+    ("backup-owner-unchecked", "switch", "auto", '        [ -z "$account" ] || check_backup_owner "$file" "$account"\n', ""),
+    ("key-add-owner-unchecked", "switch", "auto", '    [ -z "$backup" ] || check_backup_owner "$file" "$backup" drop\n', ""),
+    ("add-owner-unchecked", "switch", "auto", '    [ -z "$backed_file" ] || check_backup_owner "$file" "$backed_file" drop\n', ""),
+    ("backup-owner-refused-kept", "switch", "auto", '        rm -f "$1" "$STORE/.usage/$(basename "$1" .json).json"\n',
+     "        true\n"),
+    ("backup-owner-any-organization", "switch", "auto", '    [ "$made" != "$wanted" ] || return 0\n', "    return 0\n"),
+    ("backup-owner-unread-refused", "switch", "auto", '    if ! made=$(token_organization "$1"); then\n',
+     "    if false; then\n"),
+    ("backup-owner-stale-reading", "switch", "auto", '"$USAGE_HELPER" read --max-age 0 --timeout 10 "$1" 7>&-',
+     '"$USAGE_HELPER" read --max-age 300 --timeout 10 "$1" 7>&-'),
+    # A link kept before the check, or unchecked, is checked at the token's first reading (Lucas, 2026-12-10: "it should
+    # not be possible to add a long-lived token from a different account as fallback").
+    ("backup-wrong-link-kept", "switch", "auto",
+     '        jq \'del(.backup_of)\' "$file" > "$file.tmp" && mv "$file.tmp" "$file"\n', "        true\n"),
+    ("backup-wrong-link-any-organization", "switch", "auto",
+     '        [ -n "$made" ] && [ -n "$wanted" ] && [ "$made" != "$wanted" ] || continue\n',
+     '        [ -n "$made" ] || continue\n'),
+    ("backup-wrong-link-unsaid", "switch", "auto",
+     '        warn "$token was made by another claude.ai account than $LABEL: it backs up no account now."\n', ""),
+    ("backup-wrong-links-unchecked-by-list", "switch", "auto",
+     '    "$USAGE_HELPER" read --timeout 5 "${GROUP_FILES[@]}" 2>/dev/null || true\n    drop_wrong_backups\n',
+     '    "$USAGE_HELPER" read --timeout 5 "${GROUP_FILES[@]}" 2>/dev/null || true\n'),
+    ("backup-wrong-links-unchecked-by-the-watch", "switch", "auto",
+     ' 2>/dev/null || true\n    drop_wrong_backups\n    # No switch by hand holds', ' 2>/dev/null || true\n    # No switch by hand holds'),
+    ("backup-wrong-links-unchecked-by-a-program", "switch", "auto",
+     ' 7>&- 2>/dev/null || true\n            drop_wrong_backups\n', ' 7>&- 2>/dev/null || true\n'),
     ("completion-backup-without-tokens", "completion", "completion", "            3:backup) _claude_switch_accounts tokens ;;\n",
      ""),
     ("completion-backup-of-any-account", "completion", "completion",

@@ -829,7 +829,12 @@ Q=q@example.com_org-q-00
 for access in Q-token Q2-access Q3-access Q4-access; do
     answer /api/oauth/usage "$access" 200 "$(week 20 $(($(now) + 3 * DAY)) 10)"
 done
-answer_headers /v1/messages QT-secret 200 "$(unified 0.2 $(($(now) + 3 * DAY)))"
+# What the Anthropic API answers the token TOKEN, made for the organization ORG. TOKEN ORG
+answer_made() {
+    answer_headers /v1/messages "$1" 200 "$(unified 0.2 $(($(now) + 3 * DAY)) | jq --arg org "$2" \
+        '. + {"anthropic-organization-id": $org}')"
+}
+answer_made QT-secret org-q-0000
 "$SCRIPT" backup qtok --of q@example.com > /dev/null 2>&1
 "$SCRIPT" auto on > /dev/null 2>&1
 "$SCRIPT" qtok > /dev/null 2>&1
@@ -861,6 +866,62 @@ open_session
 check "backup: a token held by hand gives way to its account once that one can take requests, the hold with it" \
     'marked q@example.com && [ "$(cat "$STORE/.hold")" = "$Q.json" ] && grep -q "^Switched to q@example.com: " "$T/out"'
 close_session
+# claude setup-token signs in whichever account the browser holds. Every answer of the Anthropic API names the
+# organization of the token it answers, so a token made for another account than the one it is to back up is refused,
+# by backup, key add and add. One it names no organization for is kept, and said.
+jq -n '{kind: "key", name: "xtok", env: {CLAUDE_CODE_OAUTH_TOKEN: "XT-secret"}}' > "$STORE/key_xtok.json"
+chmod 600 "$STORE/key_xtok.json"
+answer_made XT-secret org-x-0000
+"$SCRIPT" backup xtok --of q@example.com > "$T/out" 2>&1; rc=$?
+check "backup: a token another account made is refused, nothing changed" \
+    '[ "$rc" -ne 0 ] && grep -q "xtok was made by another claude.ai account than q@example.com" "$T/out" \
+    && [ "$(jq -r ".backup_of // \"none\"" "$STORE/key_xtok.json")" = none ]'
+answer_made XT-secret org-q-0000
+"$SCRIPT" backup xtok --of q@example.com > "$T/out" 2>&1; rc=$?
+check "backup: a token the account made is kept as its backup, checked" \
+    '[ "$rc" -eq 0 ] && [ "$(jq -r .backup_of "$STORE/key_xtok.json")" = "$(jq -r .id "$STORE/$Q.json")" ] \
+    && ! grep -q unchecked "$T/out"'
+answer_made sk-ant-oat01-YT-secret org-y-0000
+printf 'sk-ant-oat01-YT-secret\n' | "$SCRIPT" key add ytok --backup-of q@example.com > "$T/out" 2>&1; rc=$?
+check "key add --backup-of: a token another account made is refused, and not kept" \
+    '[ "$rc" -ne 0 ] && [ ! -e "$STORE/key_ytok.json" ] \
+    && grep -q "ytok was made by another claude.ai account than q@example.com" "$T/out"'
+answer_made sk-ant-oat01-WT-secret org-w-0000
+printf 'sk-ant-oat01-WT-secret\n' | "$SCRIPT" add --method long-lived-token --name wtok \
+    --backup-of "$(jq -r .id "$STORE/$Q.json")" --json > "$T/out" 2>/dev/null; rc=$?
+check "add --backup-of: a token another account made is refused, invalid, and not kept" \
+    '[ "$rc" -eq 1 ] && [ "$(jq -r .error.code "$T/out")" = invalid ] && [ ! -e "$STORE/key_wtok.json" ]'
+printf 'sk-ant-oat01-ZT-secret\n' | "$SCRIPT" key add ztok --backup-of q@example.com > "$T/out" 2>&1; rc=$?
+check "key add --backup-of: a token the API names no organization for is kept as the backup, and said" \
+    '[ "$rc" -eq 0 ] && [ "$(jq -r .backup_of "$STORE/key_ztok.json")" = "$(jq -r .id "$STORE/$Q.json")" ] \
+    && grep -q unchecked "$T/out"'
+# A link kept before claude-switch checked them, or while the token couldn't be read, is checked at the token's first
+# reading, by list, list --json --refresh and the watch: one of another organization goes, and that's said. One of the
+# account's organization stays.
+# A token kept as the backup of q, as an older claude-switch kept it, the API answering it for the organization ORG.
+# NAME SECRET ORG
+linked_before() {
+    jq -n --arg name "$1" --arg secret "$2" --arg of "$(jq -r .id "$STORE/$Q.json")" '{kind: "key", name: $name,
+        backup_of: $of, env: {CLAUDE_CODE_OAUTH_TOKEN: $secret}}' > "$STORE/key_$1.json"
+    chmod 600 "$STORE/key_$1.json"
+    answer_made "$2" "$3"
+}
+unlinked() { [ "$(jq -r ".backup_of // \"none\"" "$STORE/key_$1.json")" = none ]; }
+linked_before vtok VT-secret org-v-0000
+"$SCRIPT" list > "$T/out" 2>&1
+check "list: a link of another organization, kept before, goes at the token's first reading, said" \
+    'unlinked vtok && grep -q "vtok was made by another claude.ai account than q@example.com: it backs up no account now." "$T/out"'
+check "list: a link of the account's organization stays" \
+    '[ "$(jq -r .backup_of "$STORE/key_xtok.json")" = "$(jq -r .id "$STORE/$Q.json")" ]'
+linked_before rtok RT-secret org-r-0000
+"$SCRIPT" list --json --refresh > "$T/out" 2>/dev/null
+check "list --json --refresh: the same, said in a note" \
+    'unlinked rtok && jq -e "any(.notes[]; contains(\"rtok was made by another claude.ai account\"))" "$T/out"'
+linked_before utok UT-secret org-u-0000
+open_session
+"$SCRIPT" watch > /dev/null 2>&1
+close_session
+check "the watch: the same" 'unlinked utok'
 
 # A watch that waits for the store while another run takes the machine to proxy, where rotation is off, goes on in
 # proxy: it switches nothing, in either group.

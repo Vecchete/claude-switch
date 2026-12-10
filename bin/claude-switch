@@ -187,6 +187,8 @@ declare -A LEFT_OF=()
 ORDERED=()
 # Set while claude.ai in Chrome is on the account of a sign-in rather than on the live one.
 WEB_AWAY=""
+# Set while this run holds the store, see lock_store.
+STORE_HELD=""
 # Set once the prompt hid the cursor of the terminal, which an exit shows again.
 MENU_SHOWN=""
 # Set by --json. Then the standard output goes to WORDS, which the answer carries as its message, every warning to
@@ -759,21 +761,87 @@ is_token() {
         and (.env.ANTHROPIC_API_KEY // "") == ""' "$1" >/dev/null 2>&1
 }
 
-# The name of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. Fails when it
+# The file of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. Fails when it
 # backs up no account kept here. FILE
-backed_label() {
+backed_file() {
     local id other
     is_token "$1" || return 1
     id=$(jq -r '.backup_of // ""' "$1")
     [ -n "$id" ] || return 1
     for other in "$STORE"/*.json; do
         if ! is_key "$other" && [ "$(jq -r '.id // ""' "$other" 2>/dev/null)" = "$id" ]; then
-            read_account "$other"
-            printf '%s\n' "$LABEL"
+            printf '%s\n' "$other"
             return 0
         fi
     done
     return 1
+}
+
+# The name of the claude.ai account the long-lived token FILE is kept as the backup of. Fails when it backs up no
+# account kept here. FILE
+backed_label() {
+    local account
+    account=$(backed_file "$1") || return 1
+    read_account "$account"
+    printf '%s\n' "$LABEL"
+}
+
+# A long-lived token kept as the backup of a claude.ai account whose reading says it belongs to another organization
+# was made for another account, the one the browser held when claude setup-token ran: it backs up no account from
+# then on, and that's said. A link kept before claude-switch checked them, or while the token couldn't be read, goes
+# this way at the token's first reading. Under the store lock, which it takes when it isn't held.
+drop_wrong_backups() {
+    local file account name made wanted token took=""
+    for file in "$STORE"/key_*.json; do
+        [ -f "$file" ] && account=$(backed_file "$file") || continue
+        name=${file##*/}
+        made=$(jq -r '.organization // ""' "$STORE/.usage/${name%.json}.json" 2>/dev/null) || continue
+        wanted=$(jq -r '.oauthAccount.organizationUuid // ""' "$account")
+        [ -n "$made" ] && [ -n "$wanted" ] && [ "$made" != "$wanted" ] || continue
+        [ -n "$STORE_HELD" ] || { lock_store; took=yes; }
+        jq 'del(.backup_of)' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+        read_account "$file"
+        token=$LABEL
+        read_account "$account"
+        warn "$token was made by another claude.ai account than $LABEL: it backs up no account now."
+        notify "$token backs up no account now" \
+            "It was made by another claude.ai account than $LABEL. Make one with claude setup-token signed in as $LABEL."
+    done
+    [ -z "$took" ] || unlock_store
+}
+
+# The organization the long-lived token FILE belongs to, which the Anthropic API names in every answer to it: as a
+# reading taken now says it, else an earlier one of the same token. Fails when none says. FILE
+token_organization() {
+    local name=${1##*/}
+    [ -x "$USAGE_HELPER" ] || return 1
+    "$USAGE_HELPER" read --max-age 0 --timeout 10 "$1" 7>&- >/dev/null 2>&1 || true
+    jq -er '.organization | strings' "$STORE/.usage/${name%.json}.json" 2>/dev/null
+}
+
+# Refuses the long-lived token TOKEN as the backup of the claude.ai account ACCOUNT when the Anthropic API says it
+# belongs to another organization: claude setup-token signs in whichever account the browser holds, and the token of
+# another one would spend that one's subscription. The members of a Team or Enterprise plan share their organization,
+# so there it tells the plan apart, not the member. A token whose organization nothing says is kept, and said. With
+# drop, TOKEN was kept just now, and goes with the refusal. TOKEN ACCOUNT [drop]
+check_backup_owner() {
+    local wanted made token
+    wanted=$(jq -r '.oauthAccount.organizationUuid // ""' "$2")
+    [ -n "$wanted" ] || return 0
+    read_account "$1"
+    token=$LABEL
+    read_account "$2"
+    if ! made=$(token_organization "$1"); then
+        warn "Which subscription $token was made for couldn't be read now: it's kept as the backup of $LABEL unchecked."
+        return 0
+    fi
+    [ "$made" != "$wanted" ] || return 0
+    if [ -n "${3:-}" ]; then
+        rm -f "$1" "$STORE/.usage/$(basename "$1" .json).json"
+        CHANGED=""
+    fi
+    fail invalid "$token was made by another claude.ai account than $LABEL, so it would spend that account's" \
+        "subscription, nothing changed. Make it with claude setup-token signed in as $LABEL."
 }
 
 # True when the long-lived token TOKEN is kept as the backup of the claude.ai account ACCOUNT, see cmd_backup.
@@ -1311,6 +1379,7 @@ key_new() {
         *) key_usage ;;
     esac
     store_key "$file"
+    [ -z "$backup" ] || check_backup_owner "$file" "$backup" drop
     dialog_off
     after_adding "$file" "$switch" "Kept the $(key_noun "$file") $name${backup:+, the backup of $backup_label}."
 }
@@ -1417,6 +1486,7 @@ lock_store() {
     mkdir -p "$STORE"
     chmod 700 "$STORE"
     exec 9>>"$STORE/.lock"
+    STORE_HELD=""
     if ! flock -n 9; then
         # Another program waits a little, then tries again: a switch can hold the store for more than a minute while
         # Chrome and Desktop follow.
@@ -1428,11 +1498,13 @@ lock_store() {
             flock -w 300 9 || fail busy "The accounts stayed locked for 5 minutes, nothing changed."
         fi
     fi
+    STORE_HELD=yes
     ACTIVE_GROUP=$(read_active_group)
 }
 
 unlock_store() {
     exec 9>&-
+    STORE_HELD=""
 }
 
 # The locks claude takes itself, with mkdir. A holder touches its lock every 5 seconds, so one older
@@ -1955,6 +2027,7 @@ cmd_backup() {
         id=$(jq -r '.id // ""' "$account")
     fi
     if [ "$id" != "$before" ]; then
+        [ -z "$account" ] || check_backup_owner "$file" "$account"
         jq --arg id "$id" 'if $id == "" then del(.backup_of) else .backup_of = $id end' "$file" > "$file.tmp"
         mv "$file.tmp" "$file"
         CHANGED=yes
@@ -2729,6 +2802,7 @@ route() {
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
     "$USAGE_HELPER" read --max-age 240 --timeout 10 ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null || true
+    drop_wrong_backups
     # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
     [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
     hold=$(held_file || true)
@@ -2929,6 +3003,7 @@ read_left() {
     LEFT_OF=()
     [ -x "$USAGE_HELPER" ] && [ "${#GROUP_FILES[@]}" -gt 0 ] || return 0
     "$USAGE_HELPER" read --timeout 5 "${GROUP_FILES[@]}" 2>/dev/null || true
+    drop_wrong_backups
     while IFS=$'\t' read -r file text; do
         LEFT_OF[$file]=$text
     done < <("$USAGE_HELPER" left $(window_flag) "${GROUP_FILES[@]}" 2>/dev/null || true)
@@ -3556,6 +3631,7 @@ cmd_list_json() {
         use_group "$group"
         if [ -n "$refresh" ] && [ "${#GROUP_FILES[@]}" -gt 0 ]; then
             "$USAGE_HELPER" read --timeout 10 "${GROUP_FILES[@]}" 7>&- 2>/dev/null || true
+            drop_wrong_backups
         fi
         ordered_accounts
         accounts=$(jq -c --argjson more "$(entries_of ${ORDERED[@]+"${ORDERED[@]}"})" '. + $more' <<< "$accounts")
@@ -3595,7 +3671,7 @@ cmd_use() {
 # [--last] [--backup-of ACCOUNT]
 cmd_add() {
     local method="" name="" group=$ACTIVE_GROUP switch="" last="" pair field value var problem file other secret
-    local base="" auth=bearer headers="" extra='{}' backup_of="" backed=""
+    local base="" auth=bearer headers="" extra='{}' backup_of="" backed="" backed_file=""
     local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]..."
     usage_text+=" [--switch] [--last] [--backup-of ACCOUNT]"
     while [ $# -gt 0 ]; do
@@ -3659,10 +3735,10 @@ cmd_add() {
     esac
     if [ -n "$backup_of" ]; then
         [ "$method" = long-lived-token ] || fail invalid "Only a long-lived token backs up a claude.ai account."
-        backed=$(require_account "$backup_of") || exit 1
-        ! is_key "$backed" || fail invalid \
+        backed_file=$(require_account "$backup_of") || exit 1
+        ! is_key "$backed_file" || fail invalid \
             "$backup_of is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
-        backed=$(jq -r '.id // ""' "$backed")
+        backed=$(jq -r '.id // ""' "$backed_file")
     fi
     problem=$(name_problem "$name")
     [ -z "$problem" ] || refuse_name "$problem"
@@ -3702,6 +3778,7 @@ cmd_add() {
                 + $extra end)} | '"$TOKEN_DATED" > "$file.tmp"
     mv "$file.tmp" "$file"
     CHANGED=yes
+    [ -z "$backed_file" ] || check_backup_owner "$file" "$backed_file" drop
     use_group "$group"
     [ "$group" = own ] || make_group_dir
     dialog_off

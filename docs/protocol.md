@@ -198,8 +198,11 @@ subscription: it ranks right after that account, rotation takes it in the accoun
 sign in, and a limit either one meets, or a reading that shows it used up, holds for both. `backup ID --of ID` does
 the same for a token kept already, and `backup ID --none` ends it. Anything but a long-lived token backing up a
 claude.ai account is refused, `invalid`. `list` gives the account's id in `.backup_of`. Once the account signs in
-again, through `login start --renew` too, the machine leaves the token for it, with rotation on or off. See
-[auto.md](auto.md#a-long-lived-token-as-a-backup).
+again, through `login start --renew` too, the machine leaves the token for it, with rotation on or off. A token the
+Anthropic API says belongs to another organization than the account's is refused, `invalid`, and not kept:
+`claude setup-token` made it signed in as another account. One the API names no organization for is kept, with a
+note, and checked at its first reading, as a link kept before the check is: `list --refresh` takes away a link of
+another organization, with a note. See [auto.md](auto.md#a-long-lived-token-as-a-backup).
 
 ## Rotation for sessions of other users
 

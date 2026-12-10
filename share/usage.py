@@ -451,6 +451,12 @@ def post_headers(url, body, headers, timeout):
         return response.headers
 
 
+def with_organization(headers):
+    """parse_unified's reading of HEADERS, with the organization the token belongs to, which every answer of the
+    Anthropic API names in anthropic-organization-id: the one of the claude.ai account claude setup-token signed in."""
+    return {**parse_unified(headers), "organization": headers.get("anthropic-organization-id") or None}
+
+
 def read_token(account, timeout):
     """What the subscription of a long-lived token has left. Its token may not read the usage endpoint, so it asks the
     Anthropic API for no output, which costs a few tokens of input, and reads the headers of the answer. A limit used
@@ -462,11 +468,11 @@ def read_token(account, timeout):
         body = {"model": model, "max_tokens": 0, "system": [{"type": "text", "text": CLAUDE_CODE}],
                 "messages": [{"role": "user", "content": "hi"}]}
         try:
-            return parse_unified(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
+            return with_organization(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
         except urllib.error.HTTPError as error:
             if error.code == 429:
                 try:
-                    return parse_unified(error.headers)
+                    return with_organization(error.headers)
                 except ValueError:
                     raise error from None
             if error.code != 404 or model == PROBE_MODELS[-1]:

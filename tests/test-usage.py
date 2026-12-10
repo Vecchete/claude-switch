@@ -1282,10 +1282,12 @@ def main():
         token = m.key("tok", {"CLAUDE_CODE_OAUTH_TOKEN": "T-token"})
         token_ends, token_window_ends = now_ms() + 4 * DAY, now_ms() + 2 * HOUR
         Server.answers[("/v1/messages", "T-token")] = (200, {"type": "message"},
-                                                       unified((0.25, token_ends), (0.5, token_window_ends)))
+                                                       {**unified((0.25, token_ends), (0.5, token_window_ends)),
+                                                        "anthropic-organization-id": "org-of-the-token"})
         Server.requests.clear()
         rc, out, err = m.run("read", token)
         t = m.reading(token)
+        check("token: the organization the API answers it belongs to", t.get("organization") == "org-of-the-token")
         check("token: the week and the 5 hours, from the headers", rc == 0 and t and t["weekly"]["used"] == 25
               and abs(t["weekly"]["resets"] - token_ends) < 1000 and t["window"]["used"] == 50
               and abs(t["window"]["resets"] - token_window_ends) < 1000 and t["source"] == "headers")
