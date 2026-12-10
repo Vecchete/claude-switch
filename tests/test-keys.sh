@@ -667,6 +667,20 @@ check "token: --token keeps one whatever it starts with" \
     '[ "$(jq -r .env.CLAUDE_CODE_OAUTH_TOKEN "$HOME/.claude-accounts/key_tok3.json")" = other-T3-secret ]'
 printf 'x\n' | "$SCRIPT" key add like-tok --like tok > "$T/out" 2>&1
 check "token: --like a token is refused" '[ ! -e "$HOME/.claude-accounts/key_like-tok.json" ] && grep -q "tok is a long-lived token" "$T/out"'
+# A token kept as the backup of the claude.ai account of its subscription at once, as backup --of does after.
+printf 'sk-ant-oat01-T9-secret\n' | "$SCRIPT" key add tb --backup-of b@example.com > "$T/out" 2>&1
+check "key add --backup-of: kept as the backup of that account, said" \
+    '[ "$(jq -r .backup_of "$HOME/.claude-accounts/key_tb.json")" = "$(jq -r .id "$HOME"/.claude-accounts/b@example.com_*.json)" ] \
+    && grep -q "^Kept the long-lived token tb, the backup of b@example.com. " "$T/out"'
+"$SCRIPT" list > "$T/out" 2>&1
+check "list: a backup names the account it backs up" 'grep -qE "^  tb +backup of b@example.com +token " "$T/out"'
+printf 'G9-secret\n' | "$SCRIPT" key add gb --base-url https://gb.example --backup-of b@example.com > "$T/out" 2>&1
+check "key add --backup-of with a gateway key: refused" \
+    '[ ! -e "$HOME/.claude-accounts/key_gb.json" ] && grep -q "Only a long-lived token backs up a claude.ai account" "$T/out"'
+printf 'sk-ant-oat01-T10-secret\n' | "$SCRIPT" key add tb2 --backup-of gw1 > "$T/out" 2>&1
+check "key add --backup-of a key: refused before the token is asked" \
+    '[ ! -e "$HOME/.claude-accounts/key_tb2.json" ] && grep -q "gw1 is no claude.ai account" "$T/out"'
+"$SCRIPT" key remove tb > /dev/null 2>&1
 "$SCRIPT" tok > "$T/out" 2>&1
 check "a gateway key to the token that is the login behind it: the key emptied, the login as it was" \
     'grep -q "^Switched to tok, a long-lived token" "$T/out" && emptied ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL \

@@ -91,6 +91,8 @@ offers "claude-switch key add new --like " > "$T/got"
 check "key add --like: the gateway keys only" 'expect gw | diff - "$T/got"'
 offers "claude-switch key add new --base-url " > "$T/got"
 check "key add, another option: nothing" '[ ! -s "$T/got" ]'
+offers "claude-switch key add new --backup-of " > "$T/got"
+check "key add --backup-of: the claude.ai accounts only" 'expect "${ACCOUNTS[@]:0:7}" | diff - "$T/got"'
 offers "claude-switch key import " > "$T/got"
 check "key import: nothing for the new name" '[ ! -s "$T/got" ]'
 offers "claude-switch list " > "$T/got"

@@ -271,6 +271,7 @@ Usage:
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
   claude-switch key add NAME [--switch] [--token] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
+                    [--backup-of ACCOUNT]
                                          Keep a gateway key as the account NAME, and switch to it with
                                          --switch. The token is asked on the terminal, where it shows as
                                          you type or paste it, or read from the standard input. --like
@@ -278,7 +279,8 @@ Usage:
                                          as an Anthropic API key, x-api-key, rather than a bearer token.
                                          A long-lived token, which claude setup-token prints, sk-ant-oat...,
                                          is kept as the login of its subscription, and so is any token
-                                         with --token.
+                                         with --token. --backup-of keeps it as the backup of the
+                                         claude.ai account ACCOUNT, see backup.
   claude-switch key renew NAME           Give the gateway key or the long-lived token NAME a new token,
                                          asked the same way.
   claude-switch key remove NAME          Forget the gateway key or the long-lived token NAME, and take it
@@ -757,6 +759,23 @@ is_token() {
         and (.env.ANTHROPIC_API_KEY // "") == ""' "$1" >/dev/null 2>&1
 }
 
+# The name of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. Fails when it
+# backs up no account kept here. FILE
+backed_label() {
+    local id other
+    is_token "$1" || return 1
+    id=$(jq -r '.backup_of // ""' "$1")
+    [ -n "$id" ] || return 1
+    for other in "$STORE"/*.json; do
+        if ! is_key "$other" && [ "$(jq -r '.id // ""' "$other" 2>/dev/null)" = "$id" ]; then
+            read_account "$other"
+            printf '%s\n' "$LABEL"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # True when the long-lived token TOKEN is kept as the backup of the claude.ai account ACCOUNT, see cmd_backup.
 # TOKEN ACCOUNT
 backs_up() {
@@ -1134,7 +1153,7 @@ any_auto() {
 
 key_usage() {
     fail usage "Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key]" \
-        "[--base-url URL] [--env VAR=VALUE]..., key renew NAME or key remove NAME"
+        "[--base-url URL] [--env VAR=VALUE]... [--backup-of ACCOUNT], key renew NAME or key remove NAME"
 }
 
 # Sets TOKEN to a token asked on the terminal, where it shows as it's typed or pasted, or read from the standard
@@ -1184,6 +1203,7 @@ store_key() {
 # or read from the standard input (add). ACTION NAME [OPTIONS]
 key_new() {
     local action=$1 name=$2 file problem held like="" like_name="" base="" api="" switch="" oauth="" pair var
+    local backup="" backup_name="" backup_label="" backed=""
     local extra=()
     shift 2
     problem=$(name_problem "$name")
@@ -1241,6 +1261,14 @@ key_new() {
                             || fail invalid "$var is not an entry of a gateway key: $(jq -rn "$KEY_ENV | join(\", \")")"
                         extra+=("$pair")
                         ;;
+                    --backup-of)
+                        backup=$(require_account "$2") || exit 1
+                        backup_name=$2
+                        ! is_key "$backup" || fail invalid \
+                            "$2 is no claude.ai account: a long-lived token backs up the sign-in of its subscription."
+                        read_account "$backup"
+                        backup_label=$LABEL
+                        ;;
                     *) key_usage ;;
                 esac
                 shift 2
@@ -1251,16 +1279,20 @@ key_new() {
             [ -z "$problem" ] || refuse_name "$problem"
             [ ! -e "$file" ] || fail exists "Another account is kept as ${file##*/}, choose another name."
             [ -z "$like" ] || [ -f "$like" ] || fail not-found "$like_name is gone, nothing changed."
+            [ -z "$backup" ] || [ -f "$backup" ] || fail not-found "$backup_name is gone, nothing changed."
+            [ -z "$backup" ] || backed=$(jq -r '.id // ""' "$backup")
             if [ -n "$oauth" ] || [[ $TOKEN == "$TOKEN_PREFIX"* ]]; then
                 # A long-lived token is the login of a claude.ai subscription, which claude sends to the Anthropic API
                 # alone, with no model name of a gateway.
                 [ -z "$like$base$api" ] && [ "${#extra[@]}" -eq 0 ] \
                     || fail invalid "A long-lived token goes to the Anthropic API as it is: --like, --base-url," \
                         "--api-key and --env don't go with it. Nothing changed."
-                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" \
-                    '{kind: "key", name: $name, id: $id, env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}
+                CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" --arg backed "$backed" \
+                    '{kind: "key", name: $name, id: $id} + (if $backed == "" then {} else {backup_of: $backed} end)
+                    + {env: {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}}
                     | '"$TOKEN_DATED" > "$file.tmp"
             else
+                [ -z "$backup" ] || fail invalid "Only a long-lived token backs up a claude.ai account."
                 # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a
                 # bearer token.
                 CLAUDE_SWITCH_TOKEN=$TOKEN jq -n --arg name "$name" --arg id "$(new_id)" --arg base "$base" \
@@ -1280,7 +1312,7 @@ key_new() {
     esac
     store_key "$file"
     dialog_off
-    after_adding "$file" "$switch" "Kept the $(key_noun "$file") $name."
+    after_adding "$file" "$switch" "Kept the $(key_noun "$file") $name${backup:+, the backup of $backup_label}."
 }
 
 # A new token for the gateway key NAME, in the variable its token is in. Its URL and model names stay, and
@@ -2903,7 +2935,7 @@ read_left() {
 }
 
 cmd_list() {
-    local file live marker group count
+    local file live marker group count email backed
     live=$(active_file || true)
     read_left
     ordered_accounts
@@ -2912,7 +2944,10 @@ cmd_list() {
         read_account "$file"
         marker=" "
         [ "$file" != "$live" ] || marker="*"
-        printf '%s %-28s %-36s %-6s %-11s %s\n' "$marker" "$LABEL" "$EMAIL" "$PLAN" "$ENDS" "${LEFT_OF[$file]:--}"
+        email=$EMAIL
+        # A long-lived token kept as a backup names the account it backs up in place of its kind.
+        [ "$PLAN" != token ] || ! backed=$(backed_label "$file") || email="backup of $backed"
+        printf '%s %-28s %-36s %-6s %-11s %s\n' "$marker" "$LABEL" "$email" "$PLAN" "$ENDS" "${LEFT_OF[$file]:--}"
     done
     # The accounts of the other group, which the list doesn't show.
     for group in $(existing_groups); do
@@ -2946,11 +2981,61 @@ prompt_delete() {
     esac
 }
 
+# Asks for one of the claude.ai accounts of the list after TITLE, by the number it shows each with, with QUESTION.
+# PICKED is its file, empty for Enter, or none for 0 when ZERO is set. Fails with 1 when the answer is no number it
+# showed, which it says, or none came, and with 2, asking nothing, when the list holds no claude.ai account. TITLE
+# QUESTION [ZERO]
+pick_login() {
+    local answer file number=0
+    local logins=()
+    PICKED=""
+    for file in ${files[@]+"${files[@]}"}; do
+        is_key "$file" || logins+=("$file")
+    done
+    [ "${#logins[@]}" -gt 0 ] || return 2
+    printf '\n%s\n' "$1"
+    for file in "${logins[@]}"; do
+        number=$((number + 1))
+        read_account "$file"
+        printf '   %d) %s\n' "$number" "$LABEL"
+    done
+    printf '\n'
+    read -r -p "$2" answer || return 1
+    answer=$(trim "$answer")
+    if [ -z "$answer" ]; then
+        return 0
+    elif [ -n "${3:-}" ] && [ "$answer" = 0 ]; then
+        PICKED=none
+    elif [[ $answer =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le "${#logins[@]}" ]; then
+        PICKED=${logins[answer - 1]}
+    else
+        printf 'Type a number of the list.\n'
+        return 1
+    fi
+}
+
+# Asks which claude.ai account the long-lived token FILE is the backup of, 0 for none, Enter to keep it as it is, and
+# keeps that as claude-switch backup does. FILE
+prompt_backup() {
+    local token status
+    read_account "$1"
+    token=$LABEL
+    pick_login "The claude.ai account $token backs up, the one of its subscription:" \
+        "Its number (Enter to keep it as it is, 0 for none): " zero && status=0 || status=$?
+    if [ "$status" -eq 2 ]; then
+        printf 'There is no claude.ai account here for %s to back up.\n' "$token"
+    elif [ "$status" -eq 0 ] && [ "$PICKED" = none ]; then
+        bash "$0" backup "$(jq -r .id "$1")" --none || true
+    elif [ "$status" -eq 0 ] && [ -n "$PICKED" ]; then
+        bash "$0" backup "$(jq -r .id "$1")" --of "$(jq -r .id "$PICKED")" || true
+    fi
+}
+
 # Asks whether the new account is a subscription or a key, and whether the machine goes to it once it's in, then
 # signs it in or keeps the key. Each runs as a claude-switch of its own, so a refusal ends that run and not the
-# prompt.
+# prompt. A long-lived token can be kept as the backup of a claude.ai account at once.
 prompt_add() {
-    local kind name url problem answer
+    local kind name url problem answer status title
     local command=()
     printf '\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n'
     printf '   t) A long-lived token of a subscription, from claude setup-token\n\n'
@@ -2967,6 +3052,11 @@ prompt_add() {
                 return 0
             fi
             command=(key add "$name" --token)
+            title="The claude.ai account it backs up, the one of its subscription, whose place it takes while that one"
+            title+=" can't sign in:"
+            pick_login "$title" "Its number (Enter for none): " && status=0 || status=$?
+            [ "$status" -ne 1 ] || return 0
+            [ -z "$PICKED" ] || command+=(--backup-of "$(jq -r .id "$PICKED")")
             ;;
         k|K)
             read -r -p 'Name of the key: ' name || return 0
@@ -3047,7 +3137,7 @@ read_key() {
 # active one, chosen by hand while automatic switching is on. HELD is the account a switch by hand holds, and
 # HELD_LABEL its name.
 menu_rows() {
-    local file index column text pad line count room total
+    local file index column text pad line count room total backed
     local cells=() widths=(0 0 0 0 0 0)
     ROWS=() held_label=""
     held=$(held_file || true)
@@ -3058,7 +3148,9 @@ menu_rows() {
     for file in ${files[@]+"${files[@]}"}; do
         read_account "$file"
         cells+=("$LABEL")
-        if [ "$LABEL" = "$EMAIL" ]; then
+        if [ "$PLAN" = token ] && backed=$(backed_label "$file"); then
+            cells+=("backup of $backed")
+        elif [ "$LABEL" = "$EMAIL" ]; then
             cells+=("")
         else
             cells+=("$EMAIL")
@@ -3192,7 +3284,10 @@ menu_draw() {
         lines+=("     $mark Let go of $held_label, chosen by hand")
     fi
     lines+=("")
-    if [ "$selected" -lt "$count" ]; then
+    if [ "$selected" -lt "$count" ] && is_token "${files[selected]}"; then
+        lines+=("   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it"
+            "   a: add an account    r: rename it    b: backs up    d: delete it    q: quit")
+    elif [ "$selected" -lt "$count" ]; then
         lines+=("   Enter: switch to it    Up/Down: choose    Shift+Up/Down or +/-: move it"
             "   a: add an account    r: rename it    d: delete it    q: quit")
     elif [ "$selected" -eq $((count + 2)) ]; then
@@ -3261,7 +3356,8 @@ menu_move() {
 # limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt, or turns
 # a checkbox on or off, as Space does. While a switch by hand holds an account, Enter on the line under the checkboxes
 # lets go of it. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in the order. a adds an account, r
-# renames the one chosen and d deletes it. q, Esc or Ctrl+D end it.
+# renames the one chosen, b on a long-lived token says which claude.ai account it backs up, and d deletes it. q, Esc
+# or Ctrl+D end it.
 cmd_prompt() {
     local files=() live="" selected=0 chosen="" count last refresh=yes held="" held_label=""
     PENDING=() DRAWN=0 MOVED="" FANCY=""
@@ -3331,6 +3427,13 @@ cmd_prompt() {
                 menu_leave
                 chosen=${files[selected]}
                 prompt_rename "$chosen"
+                refresh=yes
+                ;;
+            b|B)
+                [ "$selected" -lt "$count" ] && is_token "${files[selected]}" || continue
+                menu_leave
+                chosen=${files[selected]}
+                prompt_backup "$chosen"
                 refresh=yes
                 ;;
             d|D)

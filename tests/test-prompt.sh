@@ -261,8 +261,8 @@ check "a, Enter: back to the list, nothing said" '! plain | grep -q "Type s, k o
 drive "$KEYS" a "$KIND" 'x\n' "$KEYS" q
 check "a, another answer: says what to type" 'plain | grep -q "Type s, k or t."'
 # t keeps a long-lived token of a subscription, which claude setup-token prints, asked as one.
-drive "$KEYS" a "$KIND" 't\n' 'Name of the token: ' 'tk1\n' "$SWITCH" '\n' "Long-lived token for tk1: " \
-    'tk1-secret\n' "$KEYS" q
+drive "$KEYS" a "$KIND" 't\n' 'Name of the token: ' 'tk1\n' 'Its number (Enter for none): ' '\n' "$SWITCH" '\n' \
+    "Long-lived token for tk1: " 'tk1-secret\n' "$KEYS" q
 check "a: the question offers a long-lived token" 'plain | grep -q "t) A long-lived token of a subscription, from claude setup-token"'
 check "a, t: kept as a long-lived token, whatever it starts with" \
     '[ "$(jq -c .env "$STORE/key_tk1.json")" = "{\"CLAUDE_CODE_OAUTH_TOKEN\":\"tk1-secret\"}" ] \
@@ -276,6 +276,30 @@ drive "$KEYS" q
 check "a token kept by an older claude-switch: its row says no date" \
     'rows last 20 | grep " old " | tail -n 1 | grep " token" | grep -vq "until"'
 rm -f "$STORE/key_old.json"
+# t asks which claude.ai account the token is the backup of, the one of its subscription, Enter for none. b on the row
+# of a token changes it.
+ADD_B=$STORE/b@example.com_org-of-b.json TK1=$STORE/key_tk1.json
+drive "$KEYS" a "$KIND" 't\n' 'Name of the token: ' 'tk2\n' 'Its number (Enter for none): ' '2\n' "$SWITCH" '\n' \
+    "Long-lived token for tk2: " 'tk2-secret\n' "$KEYS" q
+check "a, t: asks the account it backs up, among the claude.ai accounts" \
+    'plain | grep -qx "   2) b@example.com" && ! plain | grep -qE "^   [0-9]+\) gw1$"'
+check "a, t, a number: kept as the backup of that account, said, and its row says so" \
+    '[ "$(jq -r .backup_of "$STORE/key_tk2.json")" = "$(jq -r .id "$ADD_B")" ] \
+    && plain | grep -q "Kept the long-lived token tk2, the backup of b@example.com." \
+    && rows last 20 | grep " tk2 " | tail -n 1 | grep -q " backup of b@example.com "'
+drive "$KEYS" "$(row_of "$TK1")" "$KEYS" b 'Its number (Enter to keep it as it is, 0 for none): ' '3\n' "$KEYS" q
+check "b on a token: the account it backs up now, said, and its row says so" \
+    '[ "$(jq -r .backup_of "$TK1")" = "$(jq -r .id "$STORE"/p1@example.com_*.json)" ] \
+    && plain | grep -q "^tk1 backs up p1@example.com now" \
+    && rows last 20 | grep " tk1 " | tail -n 1 | grep -q " backup of p1@example.com "'
+check "b on a token: the keys say it" 'plain | grep -q "a: add an account    r: rename it    b: backs up    d: delete it    q: quit"'
+drive "$KEYS" "$(row_of "$TK1")" "$KEYS" b '(Enter to keep it as it is, 0 for none): ' '\n' "$KEYS" q
+check "b, Enter: as it was" '[ "$(jq -r .backup_of "$TK1")" = "$(jq -r .id "$STORE"/p1@example.com_*.json)" ]'
+drive "$KEYS" "$(row_of "$TK1")" "$KEYS" b '(Enter to keep it as it is, 0 for none): ' '0\n' "$KEYS" q
+check "b, 0: it backs up no account" \
+    '[ "$(jq -r ".backup_of // \"none\"" "$TK1")" = none ] && plain | grep -q "^tk1 backs up no account now."'
+drive "$KEYS" 1 "$KEYS" b "$KEYS" q
+check "b on a claude.ai account: nothing" '! plain | grep -q "Its number" && [ "$(listings)" = 1 ]'
 drive "$KEYS" a "$KIND" 'T\n' 'Name of the token: ' 'gw1\n' "$KEYS" q
 check "a, t, a name already used: refused at once" \
     'plain | grep -q "Another account is already called gw1" && ! plain | grep -q "Long-lived token for"'

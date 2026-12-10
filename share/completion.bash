@@ -95,7 +95,8 @@ _claude_switch() {
             4:key) [ "${WORDS[2]}" != renew ] && [ "${WORDS[2]}" != remove ] || _claude_switch_accounts keys ;;
             *:auto) [ "${WORDS[2]}" != order ] || printf '%s\n' ultra max key
                 [ "${#WORDS[@]}" -ne 4 ] || [ "${WORDS[2]}" != 5-hour ] || printf '%s\n' on off ;;
-            *:key) [ "${WORDS[-2]}" != --like ] || _claude_switch_accounts keys ;;
+            *:key) [ "${WORDS[-2]}" != --like ] || _claude_switch_accounts keys
+                [ "${WORDS[-2]}" != --backup-of ] || _claude_switch_accounts logins ;;
         esac
     )
 }

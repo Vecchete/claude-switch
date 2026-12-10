@@ -124,9 +124,9 @@ Claude Code 2.1.340. A switch away puts the login of the other account in its pl
 
 `key remove NAME` and `delete NAME` refuse the token Claude Code is signed in with, since the next run would keep
 it again: switch to another account first. A token can back up the claude.ai account of its subscription, to take
-its place while it can't sign in: `claude-switch backup NAME --of ACCOUNT`, see
-[auto.md](auto.md#a-long-lived-token-as-a-backup). A token another program writes in `settings.json`, or an older
-claude-switch did, is still the account in use, and a switch to it moves it to the login.
+its place while it can't sign in: `claude-switch backup NAME --of ACCOUNT`, or `key add NAME --backup-of ACCOUNT`
+at once, see [auto.md](auto.md#a-long-lived-token-as-a-backup). A token another program writes in `settings.json`,
+or an older claude-switch did, is still the account in use, and a switch to it moves it to the login.
 
 What it has left is read from the `anthropic-ratelimit-unified-*` headers the Anthropic API answers with, since
 the usage endpoint refuses such a token: a request with the token that asks for no output, which counts a few

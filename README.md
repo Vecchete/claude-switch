@@ -191,7 +191,7 @@ budget of a gateway key. See [docs/auto.md](docs/auto.md#what-list-shows).
 
 | Command | What it does |
 |---|---|
-| `claude-switch` | Opens the list of the accounts, see [The list](#the-list): Enter switches to the one chosen, Shift+Up and Shift+Down move it in the order, `a` adds an account, a subscription or a key, `r` renames it, `d` deletes it, `q` quits. Two checkboxes turn automatic switching and its 5-hour limit on and off, and a line under them lets go of an account a switch by hand holds. |
+| `claude-switch` | Opens the list of the accounts, see [The list](#the-list): Enter switches to the one chosen, Shift+Up and Shift+Down move it in the order, `a` adds an account, a subscription, a key or a long-lived token, `r` renames it, `b` says which claude.ai account a long-lived token backs up, `d` deletes it, `q` quits. Two checkboxes turn automatic switching and its 5-hour limit on and off, and a line under them lets go of an account a switch by hand holds. |
 | `claude-switch NAME` | Switches to the account `NAME`, a name or an email. |
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
@@ -200,7 +200,7 @@ budget of a gateway key. See [docs/auto.md](docs/auto.md#what-list-shows).
 | `claude-switch rename NAME NEW_NAME` | Renames an account. |
 | `claude-switch delete NAME` | Deletes an account: a gateway key as `key remove` does, a claude.ai account with its login saved here and its saved sessions of Chrome and Desktop. Not the account Claude Code is on. |
 | `claude-switch key import NAME` | Saves the gateway key in `~/.claude/settings.json` as the account `NAME`. |
-| `claude-switch key add NAME [--switch] [OPTIONS]` | Saves another gateway key, or a long-lived token of `claude setup-token`, and switches to it with `--switch`. Its token is asked on the terminal, where it shows as you type or paste it, or read from the standard input. |
+| `claude-switch key add NAME [--switch] [OPTIONS]` | Saves another gateway key, or a long-lived token of `claude setup-token`, and switches to it with `--switch`. Its token is asked on the terminal, where it shows as you type or paste it, or read from the standard input. `--backup-of ACCOUNT` keeps a long-lived token as the backup of that claude.ai account at once. |
 | `claude-switch key renew NAME` | Gives a gateway key or a long-lived token a new token. |
 | `claude-switch key remove NAME` | Forgets a gateway key or a long-lived token. |
 | `claude-switch refresh [--force]` | Refreshes the logins of the accounts that are not active. The timer runs it for you. |
@@ -238,8 +238,9 @@ Claude Code accounts
 | Up, Down, a number | Chooses an account or a checkbox. It opens on the active account. |
 | Enter | Switches to the account chosen, as `claude-switch NAME` does, and ends. On a checkbox, turns it on or off, as Space does. |
 | Shift+Up, Shift+Down | Moves the account chosen up or down in the order, kept at once. Alt or Ctrl with Up and Down, and `+` and `-`, do the same, for a terminal that doesn't send Shift with an arrow. |
-| `a` | Adds an account: `s` signs in a subscription, `k` keeps an API key or a gateway key, `t` a long-lived token. |
+| `a` | Adds an account: `s` signs in a subscription, `k` keeps an API key or a gateway key, `t` a long-lived token, and asks which claude.ai account the token backs up, Enter for none. |
 | `r`, `d` | Renames the account chosen, or deletes it, no by default. |
+| `b` | On a long-lived token, says which claude.ai account it backs up, by its number, `0` for none. Its row shows `backup of NAME` then. |
 | `q`, Esc, Ctrl+D | Ends it. With automatic switching on, after a move, the machine goes to the first account with room in the new order then, not at each move. |
 
 The first checkbox is `claude-switch auto on` and `off`, the second `claude-switch auto 5-hour on` and

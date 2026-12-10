@@ -71,7 +71,9 @@ goes unused:
 
 A [long-lived token](gateway-keys.md#a-long-lived-token) is a login of its subscription, so it can stand in for
 the claude.ai account of that subscription when that account can't sign in. `claude-switch backup TOKEN --of
-ACCOUNT` keeps it as the backup of ACCOUNT, and `claude-switch backup TOKEN --none` ends that:
+ACCOUNT` keeps it as the backup of ACCOUNT, and `claude-switch backup TOKEN --none` ends that.
+`claude-switch key add NAME --backup-of ACCOUNT` keeps a new token so at once. In the list, `a` then `t` asks which
+account a new token backs up, `b` on a token changes it, and the token's row says `backup of ACCOUNT`:
 
 - It ranks right after ACCOUNT, in your order or by kind, wherever it would rank itself.
 - While ACCOUNT can't sign in, signed out or its sign-in refused, automatic switching takes the token in its
