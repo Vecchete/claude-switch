@@ -31,9 +31,13 @@ run switch-desktop "$TESTS/test-switch-desktop.sh" "$WINDOWS/claude-switch.py"
 run switch-chrome python3 -I "$TESTS/test-switch-chrome.py" "$WINDOWS/claude-switch.py" "$WINDOWS/chrome-host.py"
 run chrome-host python3 -I "$TESTS/test-chrome-host.py" "$WINDOWS/chrome-host.py"
 run desktop python3 -I "$TESTS/test-desktop.py" "$WINDOWS/desktop.py"
+# The protocol: its contract runs the port's sign-in with the pseudo-terminal of share/signin.py, as on Linux.
+run protocol python3 -I "$TESTS/test-protocol.py" "$WINDOWS/claude-switch.py" "$WINDOWS/usage.py" \
+    "$(dirname "$WINDOWS")/share/signin.py"
 run smoke python3 -I "$HERE/test-switch.py"
 run smoke-keys python3 -I "$HERE/test-keys.py"
 run smoke-auto python3 -I "$HERE/test-auto.py"
+run smoke-protocol python3 -I "$HERE/test-protocol.py"
 if command -v pwsh >/dev/null; then
     run powershell pwsh -NoProfile -NonInteractive -File "$HERE/test-powershell.ps1"
 else

@@ -13,7 +13,8 @@ The places are the ones of the Linux version, under the user profile: ~\.local\b
 claude.exe, and ~\.local\share\claude-switch for the rest. It also registers the Chrome host for this user, the
 claude-switch-refresh task, the claude-switch-watch task of automatic switching and the Tab completion in the
 PowerShell profiles. The accounts, the saved sessions and every login stay in ~\.claude-accounts, never in this
-checkout.
+checkout. The commit it installs from goes in ~\.local\share\claude-switch\version, with -dirty when the checkout has
+changes, which claude-switch protocol --json gives as its version.
 
 It needs Python 3 with its py launcher (winget install Python.Python.3.12) and Claude Code. It works in Windows
 PowerShell 5.1 and in PowerShell 7, and needs no administrator.
@@ -76,6 +77,38 @@ function Install-Text([string]$Text, [string]$Target) {
     }
 }
 
+# The commit this checkout is at, -dirty when it has changes, which claude-switch protocol gives as its version, as
+# install.sh writes it. An archive git made of a commit, which has no .git, holds its commit in share\version, which git
+# archive writes there. unknown when neither says. Git's words go nowhere: a checkout without git says the same.
+function Get-Version {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+            $top = & git -C $Root rev-parse --show-toplevel 2>$null
+            if ($LASTEXITCODE -eq 0 -and $top -and
+                [System.IO.Path]::GetFullPath($top).TrimEnd('\') -eq [System.IO.Path]::GetFullPath($Root).TrimEnd('\')) {
+                $commit = & git -C $Root rev-parse --verify --quiet HEAD 2>$null
+                if ($LASTEXITCODE -eq 0 -and $commit -match '^[0-9a-f]+$') {
+                    $changes = & git -C $Root status --porcelain 2>$null
+                    if ($changes) {
+                        return "$commit-dirty"
+                    }
+                    return [string]$commit
+                }
+            }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    $line = Get-Content -LiteralPath (Join-Path $Root 'share\version') -TotalCount 1 -ErrorAction SilentlyContinue
+    if ($line -match '^[0-9a-f]+$') {
+        return [string]$line
+    }
+    'unknown'
+}
+
 # The id Chrome gives the extension, from the key in its manifest.
 function Get-ExtensionId {
     $manifest = Get-Content -LiteralPath (Join-Path $Root 'share\chrome-extension\manifest.json') -Raw -Encoding UTF8 |
@@ -104,6 +137,8 @@ foreach ($file in 'claude-switch.py', 'chrome-host.py', 'chrome-host.cmd', 'desk
 foreach ($file in 'manifest.json', 'worker.js') {
     Install-File (Join-Path $Root "share\chrome-extension\$file") (Join-Path $Share "chrome-extension\$file")
 }
+# The commit it installs from, which claude-switch protocol --json gives another program as tool.version.
+Install-Text "$(Get-Version)`n" (Join-Path $Share 'version')
 
 # The native messaging host of the extension. Chrome and Chrome Beta look for it under the same key on Windows.
 # Edge looks under HKCU\Software\Microsoft\Edge\NativeMessagingHosts. The PC uses Chrome for claude.ai, so it is not set.

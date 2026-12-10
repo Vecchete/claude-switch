@@ -15,7 +15,8 @@ arguments = sys.argv[1:]
 with open(state / "calls", "a", encoding="utf-8") as log:
     log.write(json.dumps({"args": arguments, "config": os.environ.get("CLAUDE_CONFIG_DIR", ""), "cwd": os.getcwd(),
                           "apiKey": os.environ.get("ANTHROPIC_API_KEY", ""), "session": "CLAUDECODE" in os.environ,
-                          "noUpdate": os.environ.get("DISABLE_AUTOUPDATER", "")}) + "\n")
+                          "noUpdate": os.environ.get("DISABLE_AUTOUPDATER", ""),
+                          "browser": os.environ.get("BROWSER", "")}) + "\n")
 
 
 def refresh():

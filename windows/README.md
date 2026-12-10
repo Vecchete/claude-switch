@@ -11,9 +11,10 @@ version gained up to commit b0706c8 about the [long-lived token](../docs/gateway
 `claude setup-token`: `key add --token` and `t` in the list, a switch that makes the token the login, the token Claude
 Code signs in with kept as one, every model name Claude Code reads as an entry of a key, your own values of those
 entries put back once no key is in use, and `backup`, a token as the [backup](../docs/auto.md#a-long-lived-token-as-a-backup)
-of a claude.ai account, by the id each account keeps. The [protocol](../docs/protocol.md) of the Linux version, `--json`,
-the groups, `login start` and `add --last`, isn't in the port yet. When the Linux version changes, the port changes with
-it: `windows/tests/run.sh` says on Linux whether it still behaves the
+of a claude.ai account, by the id each account keeps. It speaks the [protocol](../docs/protocol.md) of the Linux version
+as of b0706c8 too: `--json` on every command, the groups `own` and `proxy` with a key kept once in each, `add`, `renew`,
+`use`, `group`, `add --last`, `watch --open` and the sign-in of `login start`, which runs on a pseudo console of
+Windows. When the Linux version changes, the port changes with it: `windows/tests/run.sh` says on Linux whether it still behaves the
 same, and `windows\tests\run.ps1` checks on Windows what only Windows does. The service `claude-switch-remote`
 of Linux has no part on Windows, see [Where things are](#where-things-are).
 
@@ -36,13 +37,14 @@ per account, which go over to the next account.
 | Signing in | `claude-switch.py`, `signin.py` | `login` runs `claude auth login` on a pseudo console of its own, prints the link, and asks for the code the browser shows where it shows as it's pasted, then types it into Claude Code, whose own prompt hides it. In the list, `l` signs the account chosen in again, and Enter on one whose sign-in is over asks to. Passes with a stand-in Claude Code in a console of its own. Not run with a real sign-in yet |
 | Gateway keys | `claude-switch.py` | `key import`, `add`, `renew` and `remove` and the switches to and from a key pass on scratch profiles, on Windows and on Linux. An Anthropic API key was kept for real from the prompt on the test machine. Not tried against a real gateway yet. Every model name Claude Code reads is an entry of a key, and your own values of those entries, kept in `.own-env` while a key is in use, come back once none is: both pass in `test-keys.py` |
 | Long-lived tokens | `claude-switch.py`, `completion.ps1` | `key add NAME` keeps a token that starts with `sk-ant-oat`, or any with `--token`, as a key whose one entry is `CLAUDE_CODE_OAUTH_TOKEN`, asked with `input()` so it shows as it's typed or pasted, and `t` in the list asks for one. A switch to it writes it in `.credentials.json` as the login, with no refresh token, a year ahead and the scope `user:inference`, the claude.ai login saved to its account first, `oauthAccount` out of `.claude.json` and the gateway entries and `CLAUDE_CODE_OAUTH_TOKEN` of `settings.json` emptied. `key renew` of the token in use writes the login again, `key remove` and `delete` refuse it, the token Claude Code signs in with is kept as one, and a switch over a login no account keeps refuses. `backup TOKEN --of ACCOUNT` and `--none` write or remove `backup_of`, the id the account keeps, and a call that changes nothing says so. These pass on scratch profiles in `test-keys.py` and `test-switch.py`, the readings, the Remote Control wait, the limit and the backup in `test-auto.py` against a stand-in Anthropic API. No real long-lived token was kept or switched to on Windows yet |
+| The protocol | `claude-switch.py`, `signin.py`, `install.ps1`, `completion.ps1` | Every command takes `--json` and answers one JSON object on one line of the standard output, its words on the standard error, exits 0, 1, 2 or 75 with the codes of [docs/protocol.md](../docs/protocol.md), and says `"changed": false` when it changed nothing. `protocol` gives the commit `install.ps1` recorded in `version` and lists every capability, since the port does each: `groups`, `copies`, `login`, `add`, `renew`, `usage`, `auto`, `five-hour`, `order`, `rename`, `refresh`, `last`, `watch-open`, `backup`. `login start` runs `signin.py` in a worker that outlives the call, with no console, which leads `claude auth login` on a pseudo console of its own with `BROWSER=true`, so no browser opens: `login state`, `input` and `cancel` follow it. `tests/test-protocol.py`, the contract, passes against the port on Linux but for one check of the bash version's own lock, and `windows/tests/test-protocol.py` runs the answers and the sign-in on Windows with a stand-in claude. Not driven by a real program, nor with a real sign-in, yet |
 | Automatic switching | `claude-switch.py`, `usage.py`, the scheduled task `claude-switch-watch` | `auto on` and `off`, `auto order`, `order`, `auto 5-hour`, the LEFT column, the watch and the hook, the login in use renewed before they read, pass on a scratch profile against a stand-in usage endpoint and gateway. On the test machine `list` read both subscriptions, `auto on` wrote the hook and turned the task on, and the task ran from Task Scheduler with result 0. No real session has met a limit with it on Windows yet |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | The named pipe works end to end with a stand-in extension, a second host and the pending file. Not tried with the extension loaded in Chrome yet |
 | Claude Desktop | `desktop.py`, `localstorage.py` | Finds the folder, the main process and the account of a running Desktop. Switch, quit and the carrying over pass on a scratch profile, and the carrying over ran both ways on a copy of real Desktop data. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`, which named a real busy session). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: the Restart Manager's messages, with the reason Desktop reads as close-app, reached a stand-in's hidden window. The Code sessions of the account left active in the last day are copied to the next account's list, the later copy of a session winning, so the work goes on there. Neither tried on a real Desktop yet |
 | Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. A `claude remote-control` server is stopped when you answer yes. After a switch, Ctrl+X Ctrl+Q, bound to `/remote-control` in `keybindings.json`, is pressed in the console of each session that had Remote Control, a draft at its prompt or a turn under way included, 15 seconds after the drop, then Ctrl+X Ctrl+R, bound to `/after-switch`, in every running session: both pass with stand-in sessions in consoles of their own, Esc into the dialog a key opened too early, a session whose record says `shell` and one at a permission prompt included, and Claude Code 2.1.302 took an Enter written the same way in its own console. A session given a name keeps it: `/remote-control NAME` at an empty prompt, a rename on claude.ai through a stand-in endpoint otherwise. Neither key was pressed in a real Claude Code yet. While a session nothing can reach has Remote Control on, a Code session of Desktop for instance, automatic switching doesn't go to a better claude.ai account, unless the 5-hour limit counts. Never run after a real switch yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Ran from Task Scheduler with result 0, and wrote its log |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
-| Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9. `backup`, its tokens, `--of` and `--none`, and the gateway keys alone after `--like`, in Windows PowerShell 5.1 only so far: `pwsh` wasn't in the PATH of the test machine on 2026-12-10 |
+| Tab completion | `completion.ps1` | Windows PowerShell 5.1 and PowerShell 7.6.9. `backup`, its tokens, `--of` and `--none`, the gateway keys alone after `--like`, `use` and `group` with `use`, `move` and the groups, in Windows PowerShell 5.1 only so far: `pwsh` wasn't in the PATH of the test machine on 2026-12-10 |
 | Install | `install.ps1` | A second run found nothing to install, and `-Check` nothing that differs |
 
 ## Requirements
@@ -85,12 +87,13 @@ The places of the Linux version, under the user profile:
 | Linux | Windows | What |
 |---|---|---|
 | `~/.local/bin/claude-switch` | `%USERPROFILE%\.local\bin\claude-switch.cmd` | The command. `claude.exe` can be in that folder (the native installer) or in `%LOCALAPPDATA%\Microsoft\WinGet\Links` (winget), it only has to be in the `PATH` |
-| `~/.local/share/claude-switch/` | `%USERPROFILE%\.local\share\claude-switch\` | `claude-switch.py`, the helpers (`usage.py` among them), `notify.ps1`, `completion.ps1`, the extension and the host manifest |
+| `~/.local/share/claude-switch/` | `%USERPROFILE%\.local\share\claude-switch\` | `claude-switch.py`, the helpers (`usage.py` and `signin.py` among them), `notify.ps1`, `completion.ps1`, the extension, the host manifest, and `version`, the commit `install.ps1` installed from |
 | `~/.claude/.credentials.json`, `~/.claude.json` | `%USERPROFILE%\.claude\.credentials.json`, `%USERPROFILE%\.claude.json` | The login and the account a switch moves |
 | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` | Where the entries of a gateway key go, in its `env` |
 | `~/.claude/keybindings.json` | `%USERPROFILE%\.claude\keybindings.json` | Where Ctrl+X Ctrl+Q is bound to `/remote-control` and Ctrl+X Ctrl+R to `/after-switch`, beside the keys of the user |
 | `~/.claude/skills/after-switch/SKILL.md` | `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` | `/after-switch`, what each running session is asked after a switch, written when it isn't there |
 | `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, each with an `id` that stays across renames, the gateway keys and long-lived tokens (`key_<name>.json`, a token with `backup_of`, the id of the account it backs up), `.own-env`, your own values of the gateway entries while a key is in use, the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.order` (an order of your own, UTF-8 with LF line ends), `.auto-5-hour`, `.usage\`, `.hold`, `.switched`, `.woken\` and `.auto.log`, and `.remote.json`, the running sessions of the last switch |
+| `~/.claude-accounts/.group`, `.groups/proxy/`, `.flows/` | `%USERPROFILE%\.claude-accounts\.group`, `.groups\proxy\`, `.flows\` | The group the machine is on when it isn't `own`, the settings of the group `proxy`, kept as those of `own` are in the store itself, with `.last`, the account it was on when it left, and the sign-ins `login start` leads, a file each, with the code `login input` gives beside it until the sign-in typed it |
 | | `%USERPROFILE%\.claude-accounts\.desktop\<accountUuid>.web\` | The storage of Desktop's window as each account left it, from which what the account lost comes back |
 | The systemd timer `claude-switch-refresh` | The scheduled task `claude-switch-refresh` | 2 and 15 minutes after logon, then every 4 hours |
 | The systemd timer `claude-switch-watch` | The scheduled task `claude-switch-watch` | Every 5 minutes, turned on only while automatic switching is |
@@ -239,13 +242,32 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   claude.ai in Chrome does, on Windows as on Linux.
 - `backup TOKEN --of ACCOUNT` or `backup TOKEN --none` that changes nothing, a token that backs up that account
   already or none, writes nothing and says `TOKEN backs up ACCOUNT already, nothing changed.` or `TOKEN backs up no
-  account already, nothing changed.` The Linux version says that only with `--json`, as `changed: false`, and repeats
-  its first words otherwise: the port has no protocol to say it in.
+  account already, nothing changed.` Both versions answer `"changed": false` with `--json`, and the Linux version
+  repeats its first words to people.
+- Under `--json` the port puts the standard output its helpers inherit on the file of the words, as the Linux version
+  does with its file descriptors, and writes the answer on a copy of the standard output no helper inherits. It writes
+  the answer as UTF-8, `…` included, as `jq -c` does.
+- The store is held with a byte range lock taken by claude-switch itself, where the Linux version runs `flock`: a run
+  that waits for the store has no `flock` process to see. So the check of `tests/test-protocol.py` that looks for that
+  process fails against the port, while the one after it, that the run which waited goes on in the group another run
+  put the machine in, passes.
+- Windows ends a process another one stops without letting it run any code, so a run of `--json` stopped from outside
+  answers nothing, where the Linux version answers `internal` on a TERM.
+- The worker of `login start` is a process with no console, out of the job of the caller when that job lets it go
+  (`DETACHED_PROCESS`, `CREATE_NEW_PROCESS_GROUP`, `CREATE_BREAKAWAY_FROM_JOB`), where the Linux version starts it in a
+  session of its own. It runs `signin.py FLOW CODE DEADLINE -- claude auth login`, which leads Claude Code on a pseudo
+  console 500 columns wide, as `share/signin.py` does on a pseudo-terminal, and `signin.py -- COMMAND` stays the
+  terminal's own sign-in of `claude-switch login`. Claude Code 2.1.302 opens a link with `$BROWSER` when it's set, else
+  with `rundll32 url,OpenURL`, as its binary reads, so `BROWSER=true`, which the Linux version sets too, opens nothing.
+  A worker counts as running while the process its file names runs and was created at the moment it recorded, where
+  Linux reads its command line in `/proc`.
+- `login cancel` can't send the worker a TERM, which on Linux ends it with its cleanup. It marks the sign-in cancelled,
+  the worker sees that within a tenth of a second, ends Claude Code and itself, and takes its sign-in folder along. A
+  worker still running 10 seconds later is ended with its tree, `taskkill /T /F`.
 - The ids are made as the Linux version makes them: the first 12 hex digits of the SHA-256 of
   `accountUuid/organizationUuid` and a newline for a claude.ai account, so it has the same id on both, and 12 random
-  hex digits for a key. A store of an earlier version gets them at its first run, and an account named `backup`,
-  a command now, is renamed `backup 2` and said, as on Linux. The commands of the protocol, `use`, `group` and the
-  others, aren't commands of the port, so an account may still have those names there.
+  hex digits for a key. A store of an earlier version gets them at its first run, and an account named like a command,
+  `backup` for one, is renamed `backup 2` and said, as on Linux.
 - The file of a gateway key replaces what a file name can't hold with `_`, as on Linux. On NTFS that
   matters more: a colon would name a stream of another file. NTFS also takes `key_GW.json` and
   `key_gw.json` for the same file, so a key named like another but for the case is refused.
@@ -363,7 +385,38 @@ over, it reads it as ended, and the first of them looks for the file.
 In WSL on the same day, `tests/test-keys.sh` and `tests/test-switch.sh` of b0706c8 ran against the port: 219 passed and
 6 failed, and 97 passed and 10 failed. Every check of the long-lived tokens, the model names and your own values
 passed. The 6 are the groups of the protocol and the `~/.claude.json` behind a symbolic link of d327387, neither in the
-port. The 10 failed the same way against `claude-switch.py` of 0a0e57c.
+port then. The 10 failed the same way against `claude-switch.py` of 0a0e57c.
+
+Once the protocol came, later that day, the suites ran again, on Windows:
+
+| Suite | Run against | Checks |
+|---|---|---|
+| `windows/tests/test-protocol.py` | `claude-switch.py`, `signin.py` and `usage.py` | 102 passed |
+| `windows/tests/test-keys.py` | `claude-switch.py` | 256 passed, 2 failed |
+| `windows/tests/test-switch.py` | `claude-switch.py` | 69 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py` and `usage.py` | 247 passed |
+| `windows/tests/test-prompt.py` | `claude-switch.py` | 46 passed, 1 failed |
+| `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 69 passed |
+
+and in WSL, the suites of b0706c8:
+
+| Suite | Run against | Checks |
+|---|---|---|
+| `tests/test-protocol.py` | `claude-switch.py`, `usage.py` and `share/signin.py` | 181 passed, 1 failed |
+| `tests/test-keys.sh` | `claude-switch.py` | 224 passed, 1 failed |
+| `tests/test-switch.sh` | `claude-switch.py` | 97 passed, 10 failed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 168 passed, 4 failed |
+
+The 2 of `test-keys.py` are the ones above. The one of `test-prompt.py`, `Ctrl+C ends it as a stop, and the cursor shows
+again`, failed the same way with `claude-switch.py` and `test-prompt.py` of 81239af. The one of `tests/test-protocol.py`
+looks for the `flock` process of a run that waits for the store, which the port doesn't run, see
+[What differs from Linux](#what-differs-from-linux). The one of `tests/test-keys.sh` is the `~/.claude.json` behind a
+symbolic link of d327387, and the 10 of `tests/test-switch.sh` are those above. Of the 4 of `tests/test-auto.sh`, `auto
+on: Desktop restarted without a question`, `no credit: Desktop follows without a question` and `5-hour limit: a switch
+by hand doesn't hold, and says so` failed against `claude-switch.py` of 81239af too, which failed 8 more. The fourth, `a
+watch that waited while the machine went to proxy`, waits for the `flock` of the run that waits for the store, 200
+times, each a pass over `/proc` that took about half a second in WSL: 94 seconds, while the run that holds the store
+lets it go after 30, before the machine goes to proxy. With that run holding it 200 seconds, the check passes.
 
 `windows/tests/mutants.py` breaks the Windows guards, those of the gateway keys, those of automatic switching,
 those that bring Remote Control back after a switch, those of the list and those of their Tab completion
@@ -383,10 +436,13 @@ ran on a copy of real Desktop data, from one account to the other and back: only
 and no setting was lost.
 
 The suites of `tests/` drive bash, symbolic links and `/proc`, so they stay on Linux. On Windows,
-`test-keys.py`, `test-auto.py`, `test-prompt.py`, `test-desktop.py` and `test-chrome.py` take their place,
-with a scratch profile, a stand-in usage endpoint, gateway and Anthropic API, which answers a long-lived token with
+`test-keys.py`, `test-auto.py`, `test-protocol.py`, `test-prompt.py`, `test-desktop.py` and `test-chrome.py` take their
+place, with a scratch profile, a stand-in usage endpoint, gateway and Anthropic API, which answers a long-lived token with
 the headers of its limits, on the machine itself, a stand-in claude,
-stand-in processes that hold files the way Desktop does, and a pipe named after a user of their own. Every
+stand-in processes that hold files the way Desktop does, and a pipe named after a user of their own.
+`test-protocol.py` checks each answer against `docs/protocol.schema.json` with a validator of its own, since
+`jsonschema` isn't installed there, and leads `login start` to its end on a pseudo console with the stand-in claude,
+which shows a link and takes a code at its prompt. Every
 run that could end a process gets a stand-in taskkill, so they never touch the real accounts, Chrome or
 Desktop. `test-keys.py` and `test-auto.py` give a folder of their scratch profile an ACL that denies making
 files, and remove it again before they delete the folder. `test-auto.py` keeps its
@@ -490,6 +546,9 @@ What a tester on Windows can still check:
     status` that the session follows, and that Claude Desktop stays on its account. Then `claude-switch backup NAME
     --of ACCOUNT` with the claude.ai account of the same subscription, and `claude-switch list`: the token should
     come right after that account.
+14. Drive the port with a program that speaks the protocol: `protocol --json` should name the commit installed, and a
+    `login start --method claude-ai --json` should answer the link of a real `claude auth login`, with no browser opened
+    and no console window, then take the code from `login input` and keep the account.
 
 ## Sources
 

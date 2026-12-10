@@ -475,6 +475,12 @@ def post_headers(url, body, headers, timeout):
         return response.headers
 
 
+def with_organization(headers):
+    """parse_unified's reading of HEADERS, with the organization the token belongs to, which every answer of the
+    Anthropic API names in anthropic-organization-id: the one of the claude.ai account claude setup-token signed in."""
+    return {**parse_unified(headers), "organization": headers.get("anthropic-organization-id") or None}
+
+
 def read_token(account, timeout):
     """What the subscription of a long-lived token has left. Its token may not read the usage endpoint, so it asks the
     Anthropic API for no output, which costs a few tokens of input, and reads the headers of the answer. A limit used
@@ -486,11 +492,11 @@ def read_token(account, timeout):
         body = {"model": model, "max_tokens": 0, "system": [{"type": "text", "text": CLAUDE_CODE}],
                 "messages": [{"role": "user", "content": "hi"}]}
         try:
-            return parse_unified(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
+            return with_organization(post_headers(f"{ANTHROPIC}/v1/messages", body, headers, timeout))
         except urllib.error.HTTPError as error:
             if error.code == 429:
                 try:
-                    return parse_unified(error.headers)
+                    return with_organization(error.headers)
                 except ValueError:
                     raise error from None
             if error.code != 404 or model == PROBE_MODELS[-1]:
@@ -757,9 +763,14 @@ def command_best(arguments):
     window = arguments.five_hour
     accounts = {file: load(file) for file in arguments.files}
     shared = sharers(list(accounts), accounts)
-    if arguments.hold and accounts.get(arguments.hold) and usable(arguments.hold, accounts[arguments.hold], now,
-                                                                 window, shared.get(arguments.hold, ())):
-        print(arguments.hold)
+    hold = arguments.hold
+    backed = backups_of(list(accounts), accounts)
+    # A backup held by hand in place of its account gives way to the account once that one can take requests: the hold
+    # goes to it, the login of claude.ai, which Remote Control and the connectors of claude.ai take.
+    if hold in backed and usable(backed[hold], accounts[backed[hold]], now, window, shared.get(backed[hold], ())):
+        hold = backed[hold]
+    if hold and accounts.get(hold) and usable(hold, accounts[hold], now, window, shared.get(hold, ())):
+        print(hold)
         return 0
     order = parse_order(arguments.order)
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
@@ -1026,6 +1037,8 @@ def account_answer(file, account, now, window=False, shared=()):
             facts.append({"label": "Sign-in ends", "at": seconds(login["refreshTokenExpiresAt"])})
     elif kind == "long-lived-token":
         title, detail, logo = "Long-lived token", masked(secret), "claude"
+        if seconds(account.get("valid_until")):
+            facts.append({"label": "Valid until", "at": seconds(account["valid_until"])})
     elif kind == "api-key":
         title, detail, logo = "Anthropic API key", masked(secret), "anthropic"
     else:

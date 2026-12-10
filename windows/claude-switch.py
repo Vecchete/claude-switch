@@ -117,8 +117,36 @@ CACHES = ("managedSettingsNoticeSeenOrg", "additionalModelOptionsCache", "additi
           "autoCompactWindowsCache", "cachedUsageUtilization", "metricsStatusCache", "metricsStatusCacheByPrincipal",
           "githubWebConnectionStatusCache", "unusedLimitResetStatusCache", "startupPrefetchedAt")
 
+# The names that are commands of this script, which no account may take: claude-switch NAME switches. The words of the
+# protocol are among them, see docs/protocol.md.
 COMMANDS = ("list", "login", "key", "rename", "delete", "order", "backup", "refresh", "help", "auto", "watch", "hook",
-            "remote")
+            "remote", "use", "add", "renew", "group", "protocol", "start", "state", "input", "cancel", "worker")
+
+# The accounts are in two groups, and the machine is on an account of one of them, the active one, where automatic
+# switching goes: own, your accounts and keys, and proxy, gateway keys another program keeps, whose model names that
+# program writes in settings.json. A key of proxy owns only these entries of the env, so a switch, the saving of entries
+# changed by hand and the keeping of a key no account keeps leave the model names there alone. The settings of own stay
+# where they always were, in the store, and those of proxy go in a folder of their own.
+GROUP_NAMES = ("own", "proxy")
+PROXY_ENV = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS")
+GROUP_FILE = STORE / ".group"
+# The account that was active in a group when the machine left it, which group use goes back to.
+LAST = ".last"
+# The protocol other programs drive claude-switch with, see docs/protocol.md: the commands with --json answer one JSON
+# object on the standard output, and every word for people goes to the standard error.
+PROTOCOL = 1
+# How long a command with --json waits for the store another run holds before it answers busy, in seconds.
+LOCK_WAIT = float(os.environ.get("CLAUDE_SWITCH_LOCK_WAIT") or 20)
+# The sign-ins login start leads, one file each, and how long one waits for its code, in seconds. Claude Code's own
+# sign-in sets no limit: 2.1.340 still took a code after 14 minutes and a half.
+FLOWS = STORE / ".flows"
+SIGNIN_TIMEOUT = int(os.environ.get("CLAUDE_SWITCH_SIGNIN_TIMEOUT") or 900)
+# The commit install.ps1 or install.sh installed from, which protocol gives as the version.
+VERSION_FILE = SHARE / "version"
+# What an Anthropic API key starts with.
+API_KEY_PREFIX = "sk-ant-api"
+# The ellipsis of the placeholders protocol gives, kept out of this file's text, which stays ASCII.
+ELLIPSIS = chr(0x2026)
 
 # A gateway key account is the set of these entries in the env of ~/.claude/settings.json: a token there goes before the
 # claude.ai login, and the model names and the URL belong to the gateway. A switch replaces all of them, the other
@@ -203,6 +231,26 @@ CONSOLE_MODES = []
 # sentence goes, to Claude.
 LOGGING = None
 HOOK_ERR = None
+# Set by --json. Then what claude-switch says to people goes to WORDS, a file the answer carries as its message, and so
+# does what its helpers print, every warning to NOTES as well as to the standard error, and the answer goes to
+# ANSWER_FD, the standard output it had. ANSWER is what the command answers, CHANGED is set when it changed something,
+# and a refusal leaves its code in ERROR, with ERROR_ACCOUNT, the account it names, when there is one.
+JSON = False
+JSON_DIR = None
+WORDS = None
+ANSWER_FD = None
+ANSWER = None
+CHANGED = False
+ERROR = None
+ERROR_ACCOUNT = ""
+NOTES = []
+# The group of the command, see use_group, its account files, and the group the machine is on.
+GROUP = "own"
+GROUP_DIR = STORE
+GROUP_FILES = []
+ACTIVE_GROUP = "own"
+# The account keep_unkept_key kept last, None when it kept none.
+KEPT = None
 
 USAGE = """\
 Usage:
@@ -222,6 +270,7 @@ Usage:
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
   claude-switch key add NAME [--switch] [--token] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
+                    [--backup-of ACCOUNT]
                                          Keep a gateway key as the account NAME, and switch to it with
                                          --switch. The token is asked on the terminal, where it shows
                                          as you type or paste it, or read from the standard input.
@@ -229,7 +278,9 @@ Usage:
                                          the token as an Anthropic API key, x-api-key, rather than a
                                          bearer token. A long-lived token, which claude setup-token
                                          prints, sk-ant-oat..., is kept as the login of its
-                                         subscription, and so is any token with --token.
+                                         subscription, and so is any token with --token. --backup-of
+                                         keeps it as the backup of the claude.ai account ACCOUNT, see
+                                         backup.
   claude-switch key renew NAME           Give the gateway key or the long-lived token NAME a new token,
                                          asked the same way.
   claude-switch key remove NAME          Forget the gateway key or the long-lived token NAME, and take it
@@ -240,7 +291,8 @@ Usage:
   claude-switch backup NAME --of ACCOUNT Keep the long-lived token NAME as the backup of the claude.ai account
                                          ACCOUNT, the login of the same subscription: automatic switching
                                          ranks it right after ACCOUNT, goes to it when the sign-in of
-                                         ACCOUNT ends, and a limit either one meets holds for both. With
+                                         ACCOUNT ends, and a limit either one meets holds for both. Once
+                                         ACCOUNT signs in again, the machine leaves the token for it. With
                                          --none in place of --of ACCOUNT it backs up no account.
   claude-switch rename NAME NEW_NAME     Rename an account.
   claude-switch delete NAME              Delete the account NAME: a gateway key as key remove does, a
@@ -316,13 +368,25 @@ To forget an account, delete it with claude-switch delete NAME, or with d in the
 """
 
 
-def die(message):
+def fail(code, message):
+    """Stops on MESSAGE, nothing changed, which goes to the standard error. With --json it's the message of the refusal
+    CODE, one of the protocol's, and a wrong call exits 2, a store another run holds 75. Every other stop exits 1."""
+    global ERROR
     print(f"claude-switch: {message}", file=sys.stderr)
-    sys.exit(1)
+    if not JSON:
+        sys.exit(1)
+    ERROR = {"code": code, "message": message, **({"account": ERROR_ACCOUNT} if ERROR_ACCOUNT else {})}
+    sys.exit(2 if code == "usage" else 75 if code == "busy" else 1)
+
+
+def die(message):
+    fail("internal", message)
 
 
 def warn(message):
     print(f"claude-switch: {message}", file=sys.stderr)
+    if JSON:
+        NOTES.append(message)
 
 
 def stop(number, frame):
@@ -502,8 +566,8 @@ def keep_live_token():
         return
     name = free_key_name("long-lived token")
     make_store()
-    save(key_file(name), {"kind": "key", "name": name, "id": new_id(),
-                          "env": {"CLAUDE_CODE_OAUTH_TOKEN": dig(load(CREDENTIALS), "claudeAiOauth", "accessToken")}})
+    save(key_file(name), token_dated({"kind": "key", "name": name, "id": new_id(), "env": {
+        "CLAUDE_CODE_OAUTH_TOKEN": dig(load(CREDENTIALS), "claudeAiOauth", "accessToken")}}))
     warn(f"~/.claude/.credentials.json held a long-lived token no account kept: it is kept as {name}. Rename it with: "
          f"claude-switch rename {quote(name)} NEW_NAME")
 
@@ -632,8 +696,8 @@ def read_account(file):
     name = dig(data, "name")
     name = name if isinstance(name, str) else ""
     if token_data(data):
-        return types.SimpleNamespace(data=data, name=name, email="long-lived token", plan="token", ends="-",
-                                     label=name or "long-lived token")
+        return types.SimpleNamespace(data=data, name=name, email="long-lived token", plan="token",
+                                     ends=local_date(alt(dig(data, "valid_until"), 0)), label=name or "long-lived token")
     if dig(data, "kind") == "key":
         url = alt(dig(data, "env", "ANTHROPIC_BASE_URL"), "gateway key")
         url = url if isinstance(url, str) else json.dumps(url)
@@ -660,11 +724,11 @@ def signin_over(file):
 
 
 def find_account(who):
-    """The files of the accounts called WHO, by name or email."""
+    """The files of the accounts called WHO, by id, name or email."""
     found = []
     for file in accounts():
         data = load_or_none(file)
-        if dig(data, "name") == who or dig(data, "oauthAccount", "emailAddress") == who:
+        if dig(data, "id") == who or dig(data, "name") == who or dig(data, "oauthAccount", "emailAddress") == who:
             found.append(file)
     return found
 
@@ -673,10 +737,15 @@ def require_account(who):
     """The file of the account called WHO, or the reason it can't be chosen and an exit."""
     found = find_account(who)
     if len(found) > 1:
-        die(f"Several accounts match {who}. Name them in the prompt (r) and use the name.")
+        fail("invalid", f"Several accounts match {who}. Name them in the prompt (r) and use the name.")
     if not found:
-        die(f"No account called {who}. Add it with: claude-switch login")
+        fail("not-found", f"No account called {who}. Add it with: claude-switch login")
     return found[0]
+
+
+def refuse_name(problem):
+    """Refuses a name for what name_problem says of it."""
+    fail("exists" if problem.startswith("Another account") else "invalid", problem)
 
 
 def name_problem(name, file=None):
@@ -699,6 +768,156 @@ def set_name(file, name):
     save(file, data)
 
 
+def group_of(file):
+    """The group of the account FILE: own, unless it says another."""
+    group = dig(load_or_none(file), "group")
+    return group if isinstance(group, str) and group else "own"
+
+
+def require_group(group):
+    """Refuses a group claude-switch doesn't have."""
+    if group not in GROUP_NAMES:
+        fail("not-found", f"There is no group {group}: the groups are {', '.join(GROUP_NAMES)}.")
+
+
+def group_dir(group):
+    """The folder of the settings of GROUP: the store itself for own, where they were before there were groups."""
+    return STORE if group == "own" else STORE / ".groups" / group
+
+
+def group_files(group):
+    """The account files of GROUP."""
+    return [file for file in accounts() if group_of(file) == group]
+
+
+def group_settings(group):
+    """The settings of GROUP are those of what comes next, without reading the accounts."""
+    global GROUP, GROUP_DIR, AUTO_FLAG, HOLD, ORDER_FILE, ACCOUNT_ORDER, FIVE_HOUR_FLAG
+    GROUP = group
+    GROUP_DIR = group_dir(group)
+    AUTO_FLAG = GROUP_DIR / ".auto"
+    HOLD = GROUP_DIR / ".hold"
+    ORDER_FILE = GROUP_DIR / ".auto-order"
+    ACCOUNT_ORDER = GROUP_DIR / ".order"
+    FIVE_HOUR_FLAG = GROUP_DIR / ".auto-5-hour"
+
+
+def use_group(group):
+    """GROUP is the group of what comes next: its settings, and its accounts in GROUP_FILES."""
+    global GROUP_FILES
+    group_settings(group)
+    GROUP_FILES = group_files(group)
+
+
+def read_active_group():
+    """The group the machine is on, as the store says. A name it doesn't know is own."""
+    try:
+        group = GROUP_FILE.read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError, ValueError):
+        group = ""
+    return group if group in GROUP_NAMES else "own"
+
+
+def set_active_group(group):
+    """Makes GROUP the group the machine is on."""
+    global ACTIVE_GROUP
+    if group == "own":
+        GROUP_FILE.unlink(missing_ok=True)
+    else:
+        write_text(GROUP_FILE, f"{group}\n")
+    ACTIVE_GROUP = group
+
+
+def owned_env(group):
+    """The entries of the env a key of GROUP owns."""
+    return KEY_ENV if group == "own" else PROXY_ENV
+
+
+def owned_set(env, group):
+    """The entries of ENV a key of GROUP owns that hold a value."""
+    if not isinstance(env, dict):
+        return {}
+    owned = owned_env(group)
+    return {key: value for key, value in env.items() if key in owned and value != ""}
+
+
+def landed(file, previous=None):
+    """The machine is on FILE now: its group is the active one, and the group it left goes back to PREVIOUS, the account
+    it was on there, when group use brings it back."""
+    global ACTIVE_GROUP, CHANGED
+    group = group_of(file)
+    if previous is not None and pathlib.Path(previous).is_file() and pathlib.Path(previous) != pathlib.Path(file):
+        left = group_of(previous)
+        if left != group:
+            folder = group_dir(left)
+            folder.mkdir(parents=True, exist_ok=True)
+            write_text(folder / LAST, f"{pathlib.Path(previous).name}\n")
+    if group != read_active_group():
+        set_active_group(group)
+        CHANGED = True
+    ACTIVE_GROUP = group
+
+
+def any_auto():
+    """True while automatic switching is on in a group."""
+    return any((group_dir(group) / ".auto").exists() for group in GROUP_NAMES)
+
+
+def in_group():
+    """" in the group GROUP" for a group other than own, which every word of the commands has always been about."""
+    return "" if GROUP == "own" else f" in the group {GROUP}"
+
+
+def existing_groups():
+    """The groups there are: own, and proxy once an account or a setting names it."""
+    return [group for group in GROUP_NAMES if group == "own" or group_dir(group).is_dir() or group_files(group)]
+
+
+def group_state(group):
+    """Where GROUP stands, as protocol answers give it."""
+    folder = group_dir(group)
+    return {"name": group, "active": group == ACTIVE_GROUP, "auto": (folder / ".auto").exists(),
+            "five_hour": (folder / ".auto-5-hour").exists(), "order": "own" if own_order(folder / ".order") else "kind",
+            "accounts": len(group_files(group))}
+
+
+def ids_of(files):
+    """The ids of the account files FILES, in their order."""
+    ids = []
+    for file in files:
+        ident = dig(load_or_none(file), "id")
+        ids.append(ident if isinstance(ident, str) else "")
+    return ids
+
+
+def make_group_dir():
+    """The folder of the settings of the group of the command, made when it's the first setting. Another program sees
+    the group from then on."""
+    GROUP_DIR.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        GROUP_DIR.chmod(0o700)
+
+
+def forget_in_group(group, name):
+    """The account file NAME is out of the settings of GROUP: an order of your own, where the same account added again
+    later comes last as any new one, a hold, the account group use goes back to."""
+    folder = group_dir(group)
+    for marker in (".hold", LAST):
+        with contextlib.suppress(OSError, IndexError):
+            if (folder / marker).read_text(encoding="utf-8").splitlines()[0].strip() == name:
+                (folder / marker).unlink(missing_ok=True)
+    order = folder / ".order"
+    try:
+        lines = order.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return
+    kept = [line for line in lines if line != name]
+    if kept:
+        write_text(order, "".join(f"{line}\n" for line in kept))
+    else:
+        order.unlink(missing_ok=True)
+
+
 def is_key(file):
     """True when FILE is a gateway key account, a long-lived token included."""
     return dig(load_or_none(file), "kind") == "key"
@@ -718,6 +937,24 @@ def token_data(data):
 def is_token(file):
     """True when FILE is a long-lived token, see token_data."""
     return token_data(load_or_none(file))
+
+
+def token_dated(data):
+    """DATA, an account about to be kept, with the day its long-lived token stops being valid when it's one: claude
+    setup-token makes it valid a year, a date nothing reads from the token, so the year counts from now, the moment
+    claude-switch keeps it, the moment it was made or after it. In milliseconds, as the end of a sign-in. A key keeps no
+    date."""
+    if token_data({**data, "kind": "key"}):
+        data["valid_until"] = int(time.time()) * 1000 + TOKEN_YEAR_MS
+    return data
+
+
+def backs_up(token, account):
+    """True when the long-lived token TOKEN is kept as the backup of the claude.ai account ACCOUNT, see cmd_backup."""
+    if not is_token(token) or is_key(account):
+        return False
+    backed = dig(load_or_none(token), "backup_of")
+    return isinstance(backed, str) and backed != "" and backed == dig(load_or_none(account), "id")
 
 
 def key_noun(file):
@@ -780,21 +1017,35 @@ def key_in_settings(credential=False):
     return filled(key_credential(entries) if credential else key_token(entries))
 
 
-def live_key():
-    """The key account whose gateway entries are those in the env of settings.json, as (STATUS, FILE). A key is known by
-    its credential, then by its URL, then by the rest, so entries changed by hand still name it, see save_live_key.
-    STATUS is 0 with the file of that key, 1 when no key is there, 2 when the token there is kept by no account, or by
-    several that can't be told apart. Headers without a token are 1: claude takes no key from them before the login, and
-    a proxy in front of claude.ai may want headers too. Tokens are compared here, never printed."""
+def key_group():
+    """The group whose accounts the key in the env of settings.json belongs to: the group the machine is on, own for a
+    long-lived token, which only own keeps. Each group keeps a key once, so the same key can be an account of both, and
+    the one of this group is the key in use."""
+    entries = key_set(settings_env())
+    if entries.get("CLAUDE_CODE_OAUTH_TOKEN") is not None and entries.get("ANTHROPIC_AUTH_TOKEN") is None \
+            and entries.get("ANTHROPIC_API_KEY") is None:
+        return "own"
+    return ACTIVE_GROUP
+
+
+def live_key(group=None):
+    """The key account of GROUP, key_group's by default, whose gateway entries are those in the env of settings.json, as
+    (STATUS, FILE). A key is known by its credential, then by its URL, then by the rest, within the entries its group
+    owns, so entries changed by hand still name it, see save_live_key. STATUS is 0 with the file of that key, 1 when no
+    key is there, 2 when the token there is kept by no account of the group, or by several that can't be told apart.
+    Headers without a token are 1: claude takes no key from them before the login, and a proxy in front of claude.ai may
+    want headers too. Tokens are compared here, never printed."""
     if not key_in_settings(credential=True):
         return 1, None
-    live = key_set(settings_env())
+    group = group or key_group()
+    env = settings_env()
+    live = owned_set(env, group)
     best, found = 0, []
     for file in accounts():
         data = load_or_none(file)
-        if dig(data, "kind") != "key":
+        if dig(data, "kind") != "key" or group_of(file) != group:
             continue
-        key = key_set(dig(data, "env"))
+        key = owned_set(dig(data, "env"), group)
         if key_credential(key) != key_credential(live):
             continue
         score = 3 if key == live else 2 if key.get("ANTHROPIC_BASE_URL") == live.get("ANTHROPIC_BASE_URL") else 1
@@ -809,29 +1060,37 @@ def live_key():
 
 def save_live_key():
     """Gateway entries changed by hand in settings.json belong to the active key, as a rotated login belongs to its
-    account, so they're saved to it before anything replaces them."""
+    account, so they're saved to it before anything replaces them: those its group owns, so a key of proxy never takes
+    the model names another program wrote."""
     status, file = live_key()
     if status:
         return
     data = load(file)
-    live = key_set(settings_env())
-    if key_set(dig(data, "env")) != live:
+    group = group_of(file)
+    live = owned_set(settings_env(), group)
+    if owned_set(dig(data, "env"), group) != live:
         data["env"] = live
         save(file, data)
 
 
-def keep_unkept_key():
+def keep_unkept_key(quiet=False):
     """A gateway token in settings.json that no account keeps would be lost by a switch, which would refuse, and the hook
-    and the watch, finding no active account, would leave the machine on it however spent: another tool, as dev-ai's
-    managed mode with its LLM proxy key, writes one there. So it's kept as key import keeps it, under the host of its
+    and the watch, finding no active account, would leave the machine on it however spent: another program writes one
+    there, the key of a gateway it keeps for instance. So it's kept as key import keeps it, under the host of its
     gateway, else its kind, with a number when that name is taken. A host no name can be, one that starts with - or
     holds a control character, which no number would mend, gives way to the kind too. A token several accounts keep is
-    not this case."""
+    not this case. It goes in the group the machine is on, as key_group says, with the entries that group owns, also
+    when the other group keeps the same key: each group keeps it as an account of its own. KEPT is the file it kept.
+    With QUIET it says nothing."""
+    global KEPT
+    KEPT = None
     if not key_in_settings():
         return
+    group = key_group()
     live = key_set(settings_env())
     credential = key_credential(live)
-    if any(is_key(file) and key_credential(key_set(dig(load_or_none(file), "env"))) == credential for file in accounts()):
+    if any(is_key(file) and group_of(file) == group
+           and key_credential(key_set(dig(load_or_none(file), "env"))) == credential for file in accounts()):
         return
     url = live.get("ANTHROPIC_BASE_URL")
     host = url if isinstance(url, str) else ""
@@ -844,9 +1103,12 @@ def keep_unkept_key():
     name = free_key_name(base)
     file = key_file(name)
     make_store()
-    save(file, {"kind": "key", "name": name, "id": new_id(), "env": live})
-    warn(f"~/.claude/settings.json held a {key_noun(file)} no account kept: it is kept as {name}. Rename it with: "
-         f"claude-switch rename {quote(name)} NEW_NAME")
+    save(file, token_dated({"kind": "key", "name": name, "id": new_id(), **({} if group == "own" else {"group": group}),
+                            "env": owned_set(settings_env(), group)}))
+    KEPT = file
+    if not quiet:
+        warn(f"~/.claude/settings.json held a {key_noun(file)} no account kept: it is kept as {name}. Rename it with: "
+             f"claude-switch rename {quote(name)} NEW_NAME")
 
 
 def active_file():
@@ -1018,23 +1280,30 @@ def set_key_env(file=None):
     before the machine went to a key, a model name set by hand for instance, are kept in OWN_ENV then, and put back once
     no key is in use again: one you didn't have stays "". They come back once: a key that comes some other way later
     never brings back values older than yours."""
+    # What the group the machine leaves owns goes, the key it's on telling which, and what the group it goes to owns: own
+    # owns every gateway entry, proxy its credential, URL and headers, never the model names.
+    live = live_key()[1]
+    source = group_of(live) if live is not None else ACTIVE_GROUP
+    to = group_of(file) if file is not None else "own"
+    emptied = KEY_ENV if "own" in (source, to) else PROXY_ENV
     settings = settings_to_change()
     current = alt(dig(settings, "env"), {}) if isinstance(settings, dict) else None
     if not isinstance(current, dict):
         die("~/.claude/settings.json can't be read as JSON, nothing changed.")
-    model = key_set(current).get("ANTHROPIC_MODEL")
+    going = {key: value for key, value in key_set(current).items() if key in emptied}
+    # Of the entries that go: a model name another program writes stays, and changes nothing.
+    model = going.get("ANTHROPIC_MODEL")
     if file is not None:
-        account = alt(dig(load(file), "env"), {})
-        account = account if isinstance(account, dict) else {}
+        account = owned_set(dig(load(file), "env"), to)
     else:
         # Without a key, the values you had come back, when the machine left them for a key.
         account = key_set(dig(load_or_none(OWN_ENV), "env"))
     # The model names of the gateway left that the account switched to doesn't share, as a conversation sends them:
     # without the [1m] that only asks for the longer context.
-    new = key_set(account)
-    gone = sorted({re.sub(r"\[1m\]$", "", value) for name, value in key_set(current).items()
+    new = account
+    gone = sorted({re.sub(r"\[1m\]$", "", value) for name, value in going.items()
                    if name.endswith("MODEL") and isinstance(value, str) and new.get(name) != value})
-    env = {key: "" if key in KEY_ENV else value for key, value in current.items()}
+    env = {key: "" if key in emptied else value for key, value in current.items()}
     env.update(account)
     if env:
         settings["env"] = env
@@ -1047,12 +1316,12 @@ def set_key_env(file=None):
         # token there is a key in use, even one whose new token is in its file already, as key renew writes it.
         if not filled(key_token(key_set(current))):
             make_store()
-            save(OWN_ENV, {"env": key_set(current)})
+            save(OWN_ENV, {"env": going})
     write_settings(settings)
     if file is None:
         # Back once: a key that comes some other way later never brings back values older than yours then.
         OWN_ENV.unlink(missing_ok=True)
-    if model and model != key_set(account).get("ANTHROPIC_MODEL"):
+    if model and model != account.get("ANTHROPIC_MODEL"):
         warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")
     # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
     if gone:
@@ -1060,14 +1329,18 @@ def set_key_env(file=None):
              "/model in it picks another.")
 
 
-def switch_to_key(file, account):
+def switch_to_key(file, account, previous=None):
+    global CHANGED
     require_kept_key()
     if live_key()[1] == file:
         # A key put in settings.json some other way may never have been approved.
         approve_api_key(file)
         print(f"Already on {account.label}.")
+        landed(file, previous)
         return
     set_key_env(file)
+    CHANGED = True
+    landed(file, previous)
     note_switch()
     dialog_off()
     warn_environment(file)
@@ -1094,13 +1367,13 @@ def write_text(path, text):
 def note_switch():
     """When the last switch happened, for automatic switching: a session that failed before it only has to send its
     request again."""
-    if AUTO_FLAG.exists():
+    if any_auto():
         write_text(SWITCHED, f"{now_ms()}\n")
 
 
 def key_usage():
-    die("Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key] "
-        "[--base-url URL] [--env VAR=VALUE]..., key renew NAME or key remove NAME")
+    fail("usage", "Usage: claude-switch key import NAME, key add NAME [--switch] [--token] [--like KEY] [--api-key] "
+         "[--base-url URL] [--env VAR=VALUE]... [--backup-of ACCOUNT], key renew NAME or key remove NAME")
 
 
 def read_token(label, what="Gateway key"):
@@ -1110,7 +1383,8 @@ def read_token(label, what="Gateway key"):
     unlock_store()
     token = ""
     try:
-        if sys.stdin is not None and sys.stdin.isatty():
+        # Under --json nothing is asked: the token is a line of the standard input, whatever it is.
+        if not JSON and sys.stdin is not None and sys.stdin.isatty():
             token = input(f"{what} for {label}: ")
         elif sys.stdin is not None:
             token = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace")
@@ -1121,27 +1395,33 @@ def read_token(label, what="Gateway key"):
     lock_store()
     token = token.strip()
     if not token:
-        die("No key given, nothing changed.")
+        fail("invalid", "No key given, nothing changed.")
     return token
 
 
 def key_twin(data, replaced=None):
-    """The key account with the same gateway entries as DATA, other than REPLACED: no switch could tell them apart."""
+    """The key account of the group of DATA with the same gateway entries, other than REPLACED: no switch could tell
+    them apart. The other group keeps the same key as an account of its own."""
     entries = key_set(dig(data, "env"))
+    group = alt(dig(data, "group"), "own")
     for other in accounts():
         found = load_or_none(other)
-        if other != replaced and dig(found, "kind") == "key" and key_set(dig(found, "env")) == entries:
+        if other != replaced and dig(found, "kind") == "key" and alt(dig(found, "group"), "own") == group \
+                and key_set(dig(found, "env")) == entries:
             return other
     return None
 
 
 def store_key(file, data):
-    """Puts DATA in the key account FILE, unless another account is the same key."""
+    """Puts DATA in the key account FILE, unless another account of its group is the same key."""
+    global CHANGED, ERROR_ACCOUNT
     twin = key_twin(data, file)
     if twin is not None:
-        die(f"The same gateway key is already kept as {read_account(twin).label}, nothing changed.")
+        ERROR_ACCOUNT = alt(dig(load_or_none(twin), "id"), "")
+        fail("exists", f"The same gateway key is already kept as {read_account(twin).label}, nothing changed.")
     make_store()
     save(file, data)
+    CHANGED = True
 
 
 def key_file(name):
@@ -1151,24 +1431,27 @@ def key_file(name):
 def key_new(action, name, options):
     """Keeps a gateway key as the account NAME: the one in settings.json (import), or a token asked on the terminal or
     read from the standard input (add)."""
+    global ERROR_ACCOUNT
     problem = name_problem(name)
     if problem is not None:
-        die(problem)
+        refuse_name(problem)
     file = key_file(name)
     if file.exists():
-        die(f"Another account is kept as {file.name}, choose another name.")
+        fail("exists", f"Another account is kept as {file.name}, choose another name.")
     switch = False
     if action == "import":
         if options:
             key_usage()
         if not key_in_settings(credential=True):
-            die("The env of ~/.claude/settings.json holds no gateway key.")
-        status, held = live_key()
+            fail("not-found", "The env of ~/.claude/settings.json holds no gateway key.")
+        # Kept in own, so refused only where own keeps it.
+        status, held = live_key("own")
         if status == 0:
-            die(f"The gateway key in ~/.claude/settings.json is already kept as {read_account(held).label}.")
-        data = {"kind": "key", "name": name, "id": new_id(), "env": key_set(settings_env())}
+            ERROR_ACCOUNT = alt(dig(load_or_none(held), "id"), "")
+            fail("exists", f"The gateway key in ~/.claude/settings.json is already kept as {read_account(held).label}.")
+        data = token_dated({"kind": "key", "name": name, "id": new_id(), "env": key_set(settings_env())})
     elif action == "add":
-        like = like_name = None
+        like = like_name = backup = backup_name = None
         base, api, oauth, extra = "", False, False, []
         while options:
             if options[0] == "--api-key":
@@ -1189,40 +1472,52 @@ def key_new(action, name, options):
             if option == "--like":
                 like, like_name = require_account(value), value
                 if not is_key(like):
-                    die(f"{value} is a claude.ai account, --like takes a gateway key.")
+                    fail("invalid", f"{value} is a claude.ai account, --like takes a gateway key.")
                 if is_token(like):
-                    die(f"{value} is a long-lived token, --like takes a gateway key.")
+                    fail("invalid", f"{value} is a long-lived token, --like takes a gateway key.")
             elif option == "--base-url":
                 base = value
             elif option == "--env":
                 var, equals, setting = value.partition("=")
                 if not equals or not setting:
-                    die("--env takes VAR=VALUE.")
+                    fail("usage", "--env takes VAR=VALUE.")
                 if var in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"):
-                    die("The token is asked, never given on the command line.")
+                    fail("usage", "The token is asked, never given on the command line.")
                 if var not in KEY_ENV:
-                    die(f"{var} is not an entry of a gateway key: {', '.join(KEY_ENV)}")
+                    fail("invalid", f"{var} is not an entry of a gateway key: {', '.join(KEY_ENV)}")
                 extra.append((var, setting))
+            elif option == "--backup-of":
+                backup, backup_name = require_account(value), value
+                if is_key(backup):
+                    fail("invalid", f"{value} is no claude.ai account: a long-lived token backs up the sign-in of its "
+                         "subscription.")
             else:
                 key_usage()
             options = options[2:]
+        backup_label = read_account(backup).label if backup is not None else ""
         token = read_token(name, "Long-lived token" if oauth else "Gateway key")
         # The store was unlocked while the token was typed.
         problem = name_problem(name)
         if problem is not None:
-            die(problem)
+            refuse_name(problem)
         if file.exists():
-            die(f"Another account is kept as {file.name}, choose another name.")
+            fail("exists", f"Another account is kept as {file.name}, choose another name.")
         if like is not None and not like.is_file():
-            die(f"{like_name} is gone, nothing changed.")
+            fail("not-found", f"{like_name} is gone, nothing changed.")
+        if backup is not None and not backup.is_file():
+            fail("not-found", f"{backup_name} is gone, nothing changed.")
+        backed = alt(dig(load(backup), "id"), "") if backup is not None else ""
         if oauth or token.startswith(TOKEN_PREFIX):
             # A long-lived token is the login of a claude.ai subscription, which claude sends to the Anthropic API alone,
             # with no model name of a gateway.
             if like is not None or base or api or extra:
-                die("A long-lived token goes to the Anthropic API as it is: --like, --base-url, --api-key and --env "
-                    "don't go with it. Nothing changed.")
-            data = {"kind": "key", "name": name, "id": new_id(), "env": {"CLAUDE_CODE_OAUTH_TOKEN": token}}
+                fail("invalid", "A long-lived token goes to the Anthropic API as it is: --like, --base-url, --api-key and "
+                     "--env don't go with it. Nothing changed.")
+            data = token_dated({"kind": "key", "name": name, "id": new_id(), **({"backup_of": backed} if backed else {}),
+                                "env": {"CLAUDE_CODE_OAUTH_TOKEN": token}})
         else:
+            if backup is not None:
+                fail("invalid", "Only a long-lived token backs up a claude.ai account.")
             like_env = key_set(dig(load(like), "env")) if like is not None else {}
             # The token goes in the variable of the key it is like: a gateway that wants x-api-key refuses a bearer
             # token.
@@ -1239,8 +1534,11 @@ def key_new(action, name, options):
     else:
         key_usage()
     store_key(file, data)
+    if action == "add" and backup is not None:
+        check_backup_owner(file, backup, drop=True)
     dialog_off()
-    after_adding(file, switch, f"Kept the {key_noun(file)} {name}.")
+    after_adding(file, switch, f"Kept the {key_noun(file)} {name}"
+                 f"{f', the backup of {backup_label}' if action == 'add' and backup is not None else ''}.")
 
 
 def key_renew(who):
@@ -1249,19 +1547,19 @@ def key_renew(who):
     .credentials.json takes it when Claude Code is signed in with that token."""
     file = require_account(who)
     if not is_key(file):
-        die(f"{who} is a claude.ai account, renew it with: claude-switch login {quote(who)}")
+        fail("invalid", f"{who} is a claude.ai account, renew it with: claude-switch login {quote(who)}")
     account = read_account(file)
     if not filled(key_token(key_set(dig(account.data, "env")))):
-        die(f"{account.label} has no token, its key is in its headers. Keep new headers with: "
-            "claude-switch key import NAME")
+        fail("unsupported", f"{account.label} has no token, its key is in its headers. Keep new headers with: "
+             "claude-switch key import NAME")
     oauth = is_token(file)
     token = read_token(account.label, "Long-lived token" if oauth else "Gateway key")
     # The store was unlocked while the token was typed.
     if not file.is_file():
-        die(f"{account.label} is gone, nothing changed.")
+        fail("not-found", f"{account.label} is gone, nothing changed.")
     if not oauth and token.startswith(TOKEN_PREFIX):
-        die(f"That is a long-lived token, and {account.label} is a gateway key, nothing changed. Keep the token as an "
-            "account of its own: claude-switch key add NAME")
+        fail("invalid", f"That is a long-lived token, and {account.label} is a gateway key, nothing changed. Keep the "
+             "token as an account of its own: claude-switch key add NAME")
     active = live_key()[1] == file
     login = live_token() == file
     data = load(file)
@@ -1270,7 +1568,7 @@ def key_renew(who):
     env["ANTHROPIC_AUTH_TOKEN" if entries.get("ANTHROPIC_AUTH_TOKEN") is not None
         else "ANTHROPIC_API_KEY" if entries.get("ANTHROPIC_API_KEY") is not None else "CLAUDE_CODE_OAUTH_TOKEN"] = token
     data["env"] = env
-    store_key(file, data)
+    store_key(file, token_dated(data))
     forget_refusal(file)
     # A token the API refused at its last reading is known by that reading: the new one starts without it.
     if oauth:
@@ -1290,13 +1588,15 @@ def key_renew(who):
 def key_remove(who):
     """Forgets the gateway key WHO. The active key is emptied in settings.json first, as on a switch to the claude.ai
     login. A long-lived token Claude Code is signed in with stays: the next run would keep it again."""
+    global CHANGED
     file = require_account(who)
     if not is_key(file):
-        die(f"{who} is a claude.ai account. To forget it: claude-switch delete {quote(who)}")
+        fail("invalid", f"{who} is a claude.ai account. To forget it: claude-switch delete {quote(who)}")
     account = read_account(file)
     if file == live_token():
-        die(f"{account.label} is the account Claude Code is on: switch to another one before you remove it.")
+        fail("active", f"{account.label} is the account Claude Code is on: switch to another one before you remove it.")
     noun = key_noun(file)
+    CHANGED = True
     if forget_key(file):
         print(f"Removed the {noun} {account.label}, and emptied its entries in ~/.claude/settings.json.")
     else:
@@ -1317,16 +1617,21 @@ def delete_account(file):
     does, a claude.ai account with its saved sessions of claude.ai in Chrome and of Desktop, unless another account kept
     here is the same login in another organization. The login in ~/.claude can't go, even under an active key: the next
     run would keep it again."""
+    global CHANGED
     account = read_account(file)
-    held = held_file() == file
+    group = group_of(file)
+    in_use = f"{account.label} is the account Claude Code is on: switch to another one before you delete it."
+    # Another program never deletes the account the machine is on: it switches away first, as its group needs.
+    if JSON and file == active_file():
+        fail("active", in_use)
     if is_key(file):
         # A long-lived token Claude Code is signed in with: the next run would keep it again.
         if file == live_token():
-            die(f"{account.label} is the account Claude Code is on: switch to another one before you delete it.")
+            fail("active", in_use)
         emptied = forget_key(file)
     else:
         if file == live_file():
-            die(f"{account.label} is the account Claude Code is on: switch to another one before you delete it.")
+            fail("active", in_use)
         emptied = False
         file.unlink(missing_ok=True)
         uuid = dig(account.data, "oauthAccount", "accountUuid")
@@ -1340,10 +1645,10 @@ def delete_account(file):
                 shutil.rmtree(DESKTOP_SAVED / f"{uuid}{suffix}", ignore_errors=True)
     for suffix in (".json", ".refused.json"):
         (STORE / ".usage" / f"{file.stem}{suffix}").unlink(missing_ok=True)
-    if held:
-        HOLD.unlink(missing_ok=True)
-    # Out of an order of your own too: the same account added again later comes last, as any new one.
-    unorder(file.name)
+    CHANGED = True
+    # Out of an order of your own too, where the same account added again later comes last as any new one, a hold on
+    # it and the account group use goes back to.
+    forget_in_group(group, file.name)
     print(f"Deleted {account.label}, and emptied its entries in ~/.claude/settings.json." if emptied
           else f"Deleted {account.label}.")
 
@@ -1354,28 +1659,35 @@ def cmd_backup(arguments):
     a limit one of them meets holds for both, see usage.py. The token's file names ACCOUNT by its id, which stays across
     renames. --none ends it. The file is written only when that changes something, and a call that changes nothing says
     so. NAME (--of ACCOUNT | --none)"""
+    global ANSWER, CHANGED
     if not ((len(arguments) == 3 and arguments[1] == "--of") or (len(arguments) == 2 and arguments[1] == "--none")):
-        die("Usage: claude-switch backup NAME --of ACCOUNT, or claude-switch backup NAME --none")
+        fail("usage", "Usage: claude-switch backup NAME --of ACCOUNT, or claude-switch backup NAME --none")
     file = require_account(arguments[0].strip())
     token = read_account(file)
     if not is_token(file):
-        die(f"{token.label} is no long-lived token: only one backs up a claude.ai account, nothing changed.")
+        fail("invalid", f"{token.label} is no long-lived token: only one backs up a claude.ai account, nothing changed.")
     before = token.data.get("backup_of") if isinstance(token.data.get("backup_of"), str) else ""
     account = ident = None
     if arguments[1] == "--of":
         account = require_account(arguments[2].strip())
         if is_key(account):
-            die(f"{arguments[2]} is no claude.ai account: a long-lived token backs up the sign-in of its subscription.")
+            fail("invalid", f"{arguments[2]} is no claude.ai account: a long-lived token backs up the sign-in of its "
+                 "subscription.")
         ident = dig(load(account), "id")
         ident = ident if isinstance(ident, str) else ""
     changed = (ident or "") != before
     if changed:
+        if account is not None:
+            check_backup_owner(file, account)
         data = load(file)
         if ident:
             data["backup_of"] = ident
         else:
             data.pop("backup_of", None)
         save(file, data)
+        CHANGED = True
+    if JSON:
+        ANSWER = {"account": entry_of(file)}
     if account is None:
         print(f"{token.label} backs up no account now." if changed
               else f"{token.label} backs up no account already, nothing changed.")
@@ -1384,6 +1696,94 @@ def cmd_backup(arguments):
               "when its sign-in ends.")
     else:
         print(f"{token.label} backs up {read_account(account).label} already, nothing changed.")
+
+
+def backed_file(file):
+    """The file of the claude.ai account the long-lived token FILE is kept as the backup of, see cmd_backup. None when it
+    backs up no account kept here."""
+    if not is_token(file):
+        return None
+    ident = dig(load_or_none(file), "backup_of")
+    if not isinstance(ident, str) or not ident:
+        return None
+    return next((other for other in accounts() if not is_key(other) and dig(load_or_none(other), "id") == ident), None)
+
+
+def backed_label(file):
+    """The name of the claude.ai account the long-lived token FILE is kept as the backup of, None when it backs up no
+    account kept here."""
+    account = backed_file(file)
+    return read_account(account).label if account is not None else None
+
+
+def reading_of(file):
+    """The reading usage.py keeps of the account FILE, None when there is none."""
+    reading = load_or_none(STORE / ".usage" / f"{pathlib.Path(file).stem}.json")
+    return reading if isinstance(reading, dict) else None
+
+
+def drop_wrong_backups():
+    """A long-lived token kept as the backup of a claude.ai account whose reading says it belongs to another
+    organization was made for another account, the one the browser held when claude setup-token ran: it backs up no
+    account from then on, and that's said. A link kept before claude-switch checked them, or while the token couldn't be
+    read, goes this way at the token's first reading. Under the store lock, which it takes when it isn't held."""
+    took = False
+    for file in sorted(STORE.glob("key_*.json")):
+        account = backed_file(file) if file.is_file() else None
+        if account is None:
+            continue
+        made = dig(reading_of(file), "organization")
+        wanted = dig(load_or_none(account), "oauthAccount", "organizationUuid")
+        if not isinstance(made, str) or not made or not isinstance(wanted, str) or not wanted or made == wanted:
+            continue
+        if STORE_LOCK is None:
+            lock_store()
+            took = True
+        data = load(file)
+        data.pop("backup_of", None)
+        save(file, data)
+        token, label = read_account(file).label, read_account(account).label
+        warn(f"{token} was made by another claude.ai account than {label}: it backs up no account now.")
+        notify(f"{token} backs up no account now", f"It was made by another claude.ai account than {label}. Make one "
+               f"with claude setup-token signed in as {label}.")
+    if took:
+        unlock_store()
+
+
+def token_organization(file):
+    """The organization the long-lived token FILE belongs to, which the Anthropic API names in every answer to it: as a
+    reading taken now says it, else an earlier one of the same token. None when none says."""
+    if helper_command(USAGE_HELPER) is None:
+        return None
+    usage_helper("read", "--max-age", "0", "--timeout", "10", file)
+    made = dig(reading_of(file), "organization")
+    return made if isinstance(made, str) and made else None
+
+
+def check_backup_owner(token, account, drop=False):
+    """Refuses the long-lived token TOKEN as the backup of the claude.ai account ACCOUNT when the Anthropic API says it
+    belongs to another organization: claude setup-token signs in whichever account the browser holds, and the token of
+    another one would spend that one's subscription. The members of a Team or Enterprise plan share their organization,
+    so there it tells the plan apart, not the member. A token whose organization nothing says is kept, and said. With
+    DROP, TOKEN was kept just now, and goes with the refusal."""
+    global CHANGED
+    wanted = dig(load_or_none(account), "oauthAccount", "organizationUuid")
+    if not isinstance(wanted, str) or not wanted:
+        return
+    name, label = read_account(token).label, read_account(account).label
+    made = token_organization(token)
+    if made is None:
+        warn(f"Which subscription {name} was made for couldn't be read now: it's kept as the backup of {label} "
+             "unchecked.")
+        return
+    if made == wanted:
+        return
+    if drop:
+        pathlib.Path(token).unlink(missing_ok=True)
+        forget_reading(token)
+        CHANGED = False
+    fail("invalid", f"{name} was made by another claude.ai account than {label}, so it would spend that account's "
+         f"subscription, nothing changed. Make it with claude setup-token signed in as {label}.")
 
 
 def cmd_key(arguments):
@@ -1429,19 +1829,25 @@ def try_lock(handle):
 def lock_store():
     """One switch, sign-in or refresh at a time on the store. A refresh holds it while its folder has the login, so a
     switch never puts live a token that is being rotated. flock here, a byte range lock on Windows."""
-    global STORE_LOCK
+    global STORE_LOCK, ACTIVE_GROUP
     unlock_store()
     make_store()
     handle = open(STORE / ".lock", "a+b")
     if not try_lock(handle):
-        warn("Waiting for the background refresh of an account...")
-        deadline = time.monotonic() + 300
+        # Another program waits a little, then tries again: a switch can hold the store for more than a minute while
+        # Chrome and Desktop follow.
+        if not JSON:
+            warn("Waiting for the background refresh of an account...")
+        deadline = time.monotonic() + (LOCK_WAIT if JSON else 300)
         while not try_lock(handle):
             if time.monotonic() > deadline:
                 handle.close()
-                die("The accounts stayed locked for 5 minutes, nothing changed.")
+                fail("busy", "Another run of claude-switch holds the accounts, nothing changed. Try again." if JSON
+                     else "The accounts stayed locked for 5 minutes, nothing changed.")
             time.sleep(0.2)
     STORE_LOCK = handle
+    # The run that held the store may have moved the machine to the other group.
+    ACTIVE_GROUP = read_active_group()
 
 
 def unlock_store():
@@ -1579,6 +1985,10 @@ def run(command):
             LOGGING.flush()
             return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=LOGGING, stderr=subprocess.STDOUT,
                                   creationflags=NO_WINDOW).returncode
+        if JSON:
+            # What a helper says to people goes with the words of the answer, never on the standard output it takes.
+            WORDS.flush()
+            return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=WORDS, creationflags=NO_WINDOW).returncode
         return subprocess.run(command).returncode
     except OSError:
         return 127
@@ -1615,7 +2025,8 @@ def web_restore():
 
 
 def terminal():
-    return bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
+    """True when a person answers in this terminal. Never under --json, where nothing is asked."""
+    return not JSON and bool(sys.stdin and sys.stdout and sys.stdin.isatty() and sys.stdout.isatty())
 
 
 def ask(question, seconds):
@@ -1662,10 +2073,13 @@ def desktop_switch(file, label):
     status = run(helper + ["switch", account])
     if status == 6:
         DESKTOP_KEPT = True
+        if JSON:
+            warn("Claude Desktop stays on its account: it runs this, from one of its sessions.")
     if status != 3:
         return
     answer = "no"
-    if AUTO:
+    # Under --json nobody answers the question: Desktop restarts, as on a switch claude-switch makes by itself.
+    if AUTO or JSON:
         # A Desktop restarted without a sign-in for the account comes back signed out, its Code sessions out of sight:
         # a switch claude-switch makes by itself leaves it on its account instead.
         if run(helper + ["ready", account]) != 0:
@@ -1794,10 +2208,12 @@ def remind_overrides(file):
 def switch_to(file):
     """Puts the machine on FILE: a gateway key in settings.json, see switch_to_key, a claude.ai account or a long-lived
     token in .credentials.json, as the login, the active key out of settings.json then."""
+    global CHANGED
+    previous = active_file()
     account = read_account(file)
     token = is_token(file)
     if is_key(file) and not token:
-        switch_to_key(file, account)
+        switch_to_key(file, account, previous)
         return
     require_kept_key()
     # The active key goes out of settings.json once the login is in place.
@@ -1807,12 +2223,15 @@ def switch_to(file):
     if file == (live_file() or live_token()):
         if key is not None:
             set_key_env()
+            CHANGED = True
+            landed(file, previous)
             note_switch()
             dialog_off()
             warn_environment(file)
             remind_overrides(file)
             say_switched(file, account)
         else:
+            landed(file, previous)
             print(f"Already on {account.label}.")
         # claude.ai in Chrome and Claude Desktop follow a claude.ai account. A long-lived token has none.
         if not token:
@@ -1820,15 +2239,16 @@ def switch_to(file):
             desktop_switch(file, account.label)
         return
     if is_dead(account.data):
-        die(f"{account.label} was signed out, nothing changed. Sign in again: {login_hint(account.label)}")
+        fail("signed-out", f"{account.label} was signed out, nothing changed. Sign in again: {login_hint(account.label)}")
     ends = number(dig(account.data, "login", "claudeAiOauth", "refreshTokenExpiresAt"))
     if 0 < ends < now_ms():
-        die(f"The login of {account.label} ended on {account.ends}, nothing changed. "
-            f"Sign in again: {login_hint(account.label)}")
+        fail("signed-out", f"The login of {account.label} ended on {account.ends}, nothing changed. "
+             f"Sign in again: {login_hint(account.label)}")
     # The login of .credentials.json goes, and one no account keeps would be lost: one without its account in
     # ~/.claude.json, which claude-switch can't name.
     if signed_in(load_or_none(CREDENTIALS)) and live_file() is None and live_token() is None:
-        die("~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, nothing changed.")
+        fail("unwritable", "~/.claude/.credentials.json holds a login no account keeps, which the switch would lose, "
+             "nothing changed.")
     lock_live()
     save_live()
     # Remote Control can't run on a long-lived token, nothing brings it back there.
@@ -1840,6 +2260,8 @@ def switch_to(file):
         die("A running session wrote over the switch. Run it again.")
     if key is not None:
         set_key_env()
+    CHANGED = True
+    landed(file, previous)
     note_switch()
     dialog_off()
     warn_environment(file)
@@ -1853,6 +2275,12 @@ def switch_to(file):
     desktop_switch(file, account.label)
     remote_control_switch(account.label)
     remote_follow()
+    # Another program learns at once which sessions keep Remote Control off, where nothing can press its key.
+    if JSON and helper_command(USAGE_HELPER) is not None:
+        status, output = usage_helper("remote", "held")
+        names = [name for name in output.splitlines() if name]
+        if status == 0 and names:
+            warn(f"Remote Control can't come back by itself in {', '.join(names)}: run /remote-control there.")
 
 
 def remote_save():
@@ -1971,7 +2399,12 @@ def cmd_login(arguments):
             apply_account(file)
             release_locks()
         renewed = f"{account.label} was already here, its login is renewed."
-        if switch:
+        token = backup_in_use(file)
+        if token is not None:
+            print(f"{account.label} was already here, its login is renewed, so the machine leaves "
+                  f"{read_account(token).label}, its backup:")
+            back_from_backup(file, token)
+        elif switch:
             after_adding(file, True, renewed)
         elif auto_on():
             # A renewed login brings back an account automatic switching couldn't take while it was signed out, maybe
@@ -2000,11 +2433,31 @@ def cmd_login(arguments):
     after_adding(file, switch, f"Added {account.label}.")
 
 
+def backup_in_use(file):
+    """The long-lived token the machine is on, when it is kept as the backup of the claude.ai account FILE: it stood in
+    for FILE while FILE couldn't sign in. None otherwise."""
+    token = active_file()
+    return token if token is not None and backs_up(token, file) else None
+
+
+def back_from_backup(file, token):
+    """Puts the machine back on the claude.ai account FILE, signed in again, from TOKEN, its backup in use, with
+    rotation on or off: Remote Control and the connectors of claude.ai take the login of claude.ai, never the token. A
+    hold of the token by hand holds FILE now."""
+    use_group(group_of(file))
+    held = held_file()
+    switch_to(file)
+    if held == token:
+        write_text(HOLD, f"{file.name}\n")
+
+
 def after_adding(file, switch, done):
     """DONE says the account FILE was kept. With SWITCH the machine goes to it now, and nothing holds it there: it's
     no choice by hand, so automatic switching moves the machine on at its next check when another account comes
-    first. Without, the machine stays, and automatic switching, when it is on, ranks the new account with the others
-    at once: the machine goes to it when it comes first."""
+    first. Without, the machine stays, and automatic switching, when it is on in the group the machine is on and the
+    account is of that group, ranks the new account with the others at once: the machine goes to it when it comes
+    first."""
+    use_group(group_of(file))
     if switch:
         print(done)
         lock_store()
@@ -2013,7 +2466,7 @@ def after_adding(file, switch, done):
             HOLD.unlink(missing_ok=True)
             print("Automatic switching is on: at its next check it goes to the best account with room, which may be "
                   "another one.")
-    elif auto_on():
+    elif auto_on() and GROUP == ACTIVE_GROUP:
         print(f"{done} Automatic switching ranks it with the others:")
         lock_store()
         route_and_say()
@@ -2022,13 +2475,16 @@ def after_adding(file, switch, done):
 
 
 def rename_account(file, new):
+    global CHANGED
     new = new.strip()
     problem = name_problem(new, file)
     if problem is not None:
-        die(problem)
-    old = read_account(file).label
+        refuse_name(problem)
+    account = read_account(file)
+    if new != account.name:
+        CHANGED = True
     set_name(file, new)
-    print(f"Renamed {old} to {new}.")
+    print(f"Renamed {account.label} to {new}.")
 
 
 def truncated(dividend, divisor):
@@ -2133,7 +2589,7 @@ def first_line(path):
 def finish_stub(stub):
     """Brings the login claude left in STUB back to its account, or says why not. Only while the account still holds
     the tokens STUB started from: a folder left by a killed run may be older than the store."""
-    global DEAD
+    global DEAD, CHANGED
     if not stub.is_dir():
         return
     try:
@@ -2168,6 +2624,7 @@ def finish_stub(stub):
         if isinstance(oauth, dict) and oauth.get("accountUuid") == dig(data, "oauthAccount", "accountUuid"):
             data["oauthAccount"] = oauth
         save(file, data)
+        CHANGED = True
         left = number(dig(data, "login", "claudeAiOauth", "expiresAt")) - now_ms()
         print(f"{account.label}: refreshed, access token good for {hours(left)}")
     shutil.rmtree(stub, ignore_errors=True)
@@ -2329,8 +2786,8 @@ def tidy_signins():
 def cmd_refresh(arguments):
     """Refreshes the login of every account that is not live, and announces the sign-ins that end soon."""
     first = arguments[0] if arguments else ""
-    if first not in ("", "--force"):
-        die("Usage: claude-switch refresh [--force]")
+    if first not in ("", "--force") or len(arguments) > 1:
+        fail("usage", "Usage: claude-switch refresh [--force]")
     lock_store()
     recover_refreshes()
     tidy_signins()
@@ -2345,6 +2802,12 @@ def cmd_refresh(arguments):
             refresh_account(file, first == "--force")
         check_deadline(file)
         unlock_store()
+    # Another program learns which accounts are signed out from list, and from a note here: the refresh itself went as
+    # it could.
+    if JSON:
+        if DEAD:
+            warn("An account is signed out: claude-switch login start --renew NAME signs it in again.")
+        return 0
     return 1 if DEAD else 0
 
 
@@ -2487,6 +2950,7 @@ def set_auto_order(kinds):
         order.append(kind)
     order += [kind for kind in DEFAULT_ORDER if kind not in order]
     make_store()
+    make_group_dir()
     write_text(ORDER_FILE, " ".join(order) + "\n")
 
 
@@ -2495,12 +2959,12 @@ def window_flag():
     return ["--five-hour"] if FIVE_HOUR_FLAG.exists() else []
 
 
-def saved_names():
-    """The lines of an order of your own that name an account kept here, in its order. A name with a / in it, or on
-    Windows a \\ or a drive, names none. UTF-8, and a last line without its newline, as an editor may leave it, counts
-    too."""
+def saved_names(saved=None):
+    """The lines of an order of your own, the group's or the one in SAVED, that name an account kept here, in its order.
+    A name with a / in it, or on Windows a \\ or a drive, names none. UTF-8, and a last line without its newline, as an
+    editor may leave it, counts too."""
     try:
-        lines = ACCOUNT_ORDER.read_text(encoding="utf-8-sig").splitlines()
+        lines = pathlib.Path(saved or ACCOUNT_ORDER).read_text(encoding="utf-8-sig").splitlines()
     except (OSError, ValueError):
         return []
     return [name for name in lines
@@ -2508,16 +2972,16 @@ def saved_names():
             and (STORE / name).is_file()]
 
 
-def own_order():
-    """True while an order of your own names an account kept here."""
-    return bool(saved_names())
+def own_order(saved=None):
+    """True while an order of your own, the group's or the one in SAVED, names an account kept here."""
+    return bool(saved_names(saved))
 
 
 def ordered_accounts():
-    """The account files in the order automatic switching takes the first with room from, which list and the prompt
-    show: the accounts an order of your own names first, then as usage.py ranks them. Without usage.py, the others
-    follow in the order of their files."""
-    files = accounts()
+    """The account files of the group in the order automatic switching takes the first with room from, which list and
+    the prompt show: the accounts an order of your own names first, then as usage.py ranks them. Without usage.py, the
+    others follow in the order of their files."""
+    files = list(GROUP_FILES)
     if files and helper_command(USAGE_HELPER) is not None:
         active = active_file()
         output = usage_helper("order", *(["--active", active] if active is not None else []), "--order",
@@ -2527,7 +2991,7 @@ def ordered_accounts():
             return ordered
     ordered = []
     for name in saved_names():
-        if STORE / name not in ordered:
+        if STORE / name not in ordered and STORE / name in files:
             ordered.append(STORE / name)
     return ordered + [file for file in files if file not in ordered]
 
@@ -2535,6 +2999,7 @@ def ordered_accounts():
 def save_order(files):
     """Keeps the accounts FILES as an order of your own, by the names of their files."""
     make_store()
+    make_group_dir()
     write_text(ACCOUNT_ORDER, "".join(f"{pathlib.Path(file).name}\n" for file in files))
 
 
@@ -2556,37 +3021,86 @@ def order_names(files):
     return ", then ".join(read_account(file).label for file in files)
 
 
+def order_settings():
+    """What an order of your own and the order of the kinds of the group hold, to tell whether a command changed
+    them."""
+    texts = []
+    for path in (ACCOUNT_ORDER, ORDER_FILE):
+        try:
+            texts.append(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            texts.append(None)
+    return texts
+
+
 def cmd_order(arguments):
-    """Prints the order automatic switching takes the accounts in, or puts the accounts NAME... first, in that order,
-    the others after them in the order they had, and keeps that as an order of your own. [NAME...]"""
-    ordered = ordered_accounts()
-    if not ordered:
-        print("There is no account yet. Add one with: claude-switch login")
-        return
-    if not arguments:
-        if own_order():
-            print(f"Automatic switching takes the first account with room in your order: {order_names(ordered)}.")
+    """Prints the order automatic switching takes the accounts of the group in, or puts the accounts NAME... first, in
+    that order, the others after them in the order they had, and keeps that as an order of your own. With --by-kind,
+    goes back to the order by kind, the kinds KIND... first.
+    [--group GROUP] [NAME...] | [--group GROUP] --by-kind [KIND...]"""
+    global ANSWER, CHANGED
+    usage_text = "Usage: claude-switch order [--group GROUP] [NAME...] or --by-kind [KIND...]"
+    names, by_kind = [], False
+    while arguments:
+        if arguments[0] == "--group":
+            if len(arguments) < 2:
+                fail("usage", usage_text)
+            require_group(arguments[1])
+            use_group(arguments[1])
+            arguments = arguments[2:]
+        elif arguments[0] == "--by-kind":
+            by_kind = True
+            arguments = arguments[1:]
+        elif arguments[0].startswith("-"):
+            fail("usage", usage_text)
         else:
-            print("Automatic switching takes the first account with room in this order, by kind: "
-                  f"{order_names(ordered)}.")
-        return
-    new = []
-    for name in arguments:
-        file = require_account(name.strip())
-        if file in new:
-            die(f"{name} is twice in the order.")
-        new.append(file)
-    new += [file for file in ordered if file not in new]
-    save_order(new)
-    print(f"Automatic switching takes the first account with room in your order now: {order_names(new)}.")
-    if auto_on() and not route():
+            names.append(arguments[0])
+            arguments = arguments[1:]
+    before = order_settings()
+    if by_kind:
+        if len(names) > 3:
+            fail("usage", "Usage: claude-switch order --by-kind [KIND...], a KIND is ultra, max or key.")
+        if names:
+            set_auto_order(names)
+        ACCOUNT_ORDER.unlink(missing_ok=True)
+        CHANGED = CHANGED or order_settings() != before
+        ordered = ordered_accounts()
+        print(f"Automatic switching{in_group()} ranks the accounts by kind, in this order: {order_text()}.")
+    else:
+        ordered = ordered_accounts()
+        if not ordered:
+            print(f"There is no account{in_group()} yet. Add one with: claude-switch login")
+        elif not names:
+            if own_order():
+                print(f"Automatic switching takes the first account with room in your order: {order_names(ordered)}.")
+            else:
+                print("Automatic switching takes the first account with room in this order, by kind: "
+                      f"{order_names(ordered)}.")
+        else:
+            new = []
+            for name in names:
+                file = require_account(name.strip())
+                if group_of(file) != GROUP:
+                    fail("invalid", f"{name} is not an account of the group {GROUP}.")
+                if file in new:
+                    fail("invalid", f"{name} is twice in the order.")
+                new.append(file)
+            new += [file for file in ordered if file not in new]
+            save_order(new)
+            CHANGED = CHANGED or order_settings() != before
+            ordered = new
+            print(f"Automatic switching takes the first account with room in your order now: {order_names(new)}.")
+    if JSON:
+        ANSWER = {"group": group_state(GROUP), "accounts": ids_of(ordered)}
+    if CHANGED and GROUP == ACTIVE_GROUP and auto_on() and not route():
         print("No account has room now.")
 
 
 def five_hour_setting(arguments):
-    """Turns the 5-hour limit on or off for automatic switching, or says how it stands. [on|off]"""
+    """Turns the 5-hour limit on or off for automatic switching in the group, or says how it stands. [on|off]"""
+    global CHANGED
     if len(arguments) > 1:
-        die("Usage: claude-switch auto 5-hour [on|off]")
+        fail("usage", "Usage: claude-switch auto 5-hour [on|off]")
     setting = arguments[0] if arguments else ""
     if setting == "":
         if FIVE_HOUR_FLAG.exists():
@@ -2596,16 +3110,19 @@ def five_hour_setting(arguments):
         return
     if setting == "on":
         make_store()
+        make_group_dir()
+        CHANGED = CHANGED or not FIVE_HOUR_FLAG.exists()
         write_text(FIVE_HOUR_FLAG, "")
         print("The 5-hour limit counts now: an account that used up its 5 hours waits until they reset.")
     elif setting == "off":
+        CHANGED = CHANGED or FIVE_HOUR_FLAG.exists()
         FIVE_HOUR_FLAG.unlink(missing_ok=True)
         print("Only the weekly limit counts now.")
     else:
-        die("Usage: claude-switch auto 5-hour [on|off]")
+        fail("usage", "Usage: claude-switch auto 5-hour [on|off]")
     if not auto_on():
-        print("Automatic switching is off: claude-switch auto on turns it on.")
-    elif not route():
+        print(f"Automatic switching{in_group()} is off: claude-switch auto on turns it on.")
+    elif GROUP == ACTIVE_GROUP and not route():
         print("No account has room now.")
 
 
@@ -2624,11 +3141,35 @@ def watch_enable(on):
 
 
 def cmd_auto(arguments):
-    """Turns automatic switching on or off, says how it stands, sets the order of the kinds, or the 5-hour limit.
-    [on|off|order [KIND...]|5-hour [on|off]]"""
+    """Turns automatic switching on or off in the group, says how it stands, sets the order of the kinds, or the 5-hour
+    limit. With --json it answers where the group stands. [--group GROUP] [on|off|order [KIND...]|5-hour [on|off]]"""
+    global ANSWER, CHANGED
+    usage_text = "Usage: claude-switch auto [--group GROUP] [on|off|order [KIND...]|5-hour [on|off]]"
+    rest = []
+    while arguments:
+        if arguments[0] == "--group":
+            if len(arguments) < 2:
+                fail("usage", usage_text)
+            require_group(arguments[1])
+            use_group(arguments[1])
+            arguments = arguments[2:]
+        else:
+            rest.append(arguments[0])
+            arguments = arguments[1:]
+    arguments = rest
     first = arguments[0] if arguments else ""
     if first not in ("order", "5-hour", "5h") and len(arguments) > 1:
-        die("Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]")
+        fail("usage", usage_text)
+    try:
+        auto_step(first, arguments)
+    finally:
+        if JSON:
+            ANSWER = {"group": group_state(GROUP)}
+
+
+def auto_step(first, arguments):
+    """What cmd_auto does with its arguments once it knows its group."""
+    global CHANGED
     if first == "":
         auto_status()
     elif first == "order":
@@ -2657,9 +3198,11 @@ def cmd_auto(arguments):
         if helper_command(USAGE_HELPER) is None:
             die(f"usage.py is not in ~/.local/share/claude-switch, run {'install.ps1' if WINDOWS else 'install.sh'} "
                 "first.")
+        make_store()
+        make_group_dir()
+        CHANGED = CHANGED or not AUTO_FLAG.exists()
         if not hook_current():
             set_auto_hook(True)
-        make_store()
         write_text(AUTO_FLAG, "")
         HOLD.unlink(missing_ok=True)
         if not watch_enable(True):
@@ -2669,18 +3212,23 @@ def cmd_auto(arguments):
             else:
                 warn(f"{WATCH_TIMER} didn't start, so only a limit a session meets switches. Start it with: "
                      f"systemctl --user enable --now {WATCH_TIMER}")
-        print("Automatic switching is on: the machine goes to the best account with room, every 5 minutes while a "
-              "session is open and as soon as a session meets a limit.")
-        route_and_say()
+        print(f"Automatic switching is on{in_group()}: the machine goes to the best account with room, every 5 minutes "
+              "while a session is open and as soon as a session meets a limit.")
+        # Only the group the machine is on rotates.
+        if GROUP == ACTIVE_GROUP:
+            route_and_say()
     elif first == "off":
-        if hook_in_settings():
-            set_auto_hook(False)
+        CHANGED = CHANGED or AUTO_FLAG.exists()
         AUTO_FLAG.unlink(missing_ok=True)
         HOLD.unlink(missing_ok=True)
-        watch_enable(False)
-        print("Automatic switching is off.")
+        # The hook and the watch stay while another group rotates.
+        if not any_auto():
+            if hook_in_settings():
+                set_auto_hook(False)
+            watch_enable(False)
+        print(f"Automatic switching{in_group()} is off.")
     else:
-        die("Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]")
+        fail("usage", "Usage: claude-switch auto [on|off|order [KIND...]|5-hour [on|off]]")
 
 
 def usage_helper(*arguments):
@@ -2727,10 +3275,10 @@ def auto_status():
     if held is not None:
         print(f"{read_account(held).label} was chosen by hand, it stays until it runs out.")
     renew_live()
-    files = accounts()
+    files = list(GROUP_FILES)
     usage_helper("read", "--timeout", "5", *window_flag(), *files)
     active = active_file()
-    best = best_of(files, active=active)
+    best = best_of(files, active=active) if files else None
     if best is not None:
         print(f"The best account with room now is {read_account(best).label}.")
         waiting = remote_holds(best, active) if best != active else None
@@ -2743,7 +3291,7 @@ def auto_status():
 
 def nothing_left():
     """Once a day at most: every account is out."""
-    status, first = usage_helper("first", *window_flag(), *accounts())
+    status, first = usage_helper("first", *window_flag(), *GROUP_FILES)
     first = first.strip() if status == 0 else ""
     notify_once("nothing", "No Claude account has room", f"The first to have room again: {first}." if first else "")
 
@@ -2821,11 +3369,15 @@ def route():
     global AUTO, DESKTOP_KEPT, ROUTED_TO, ROUTED_WHY, ROUTED_HELD, ROUTED_BUSY
     ROUTED_TO = ROUTED_WHY = ROUTED_HELD = ROUTED_BUSY = ""
     DESKTOP_KEPT = False
+    # A group without an account has nothing to go to, and nothing to say about it.
+    files = list(GROUP_FILES)
+    if not files:
+        return False
     renew_live()
     active = active_file()
-    files = accounts()
     # Younger than the 5 minutes between two runs of the task, so each run reads.
     usage_helper("read", "--max-age", "240", "--timeout", "10", *window_flag(), *files)
+    drop_wrong_backups()
     hold = held_file()
     if FIVE_HOUR_FLAG.exists():
         # A hold from before the 5-hour limit counted goes, so it doesn't come back if the limit stops counting.
@@ -2834,9 +3386,13 @@ def route():
     if best is None:
         nothing_left()
         return False
-    # A hold ends with its account's room.
+    # A hold ends with its account's room. One on a backup goes to the account it backs up once that one can take
+    # requests again, see usage.py best: the choice of that subscription by hand stays.
     if hold is not None and best != hold:
-        HOLD.unlink(missing_ok=True)
+        if backs_up(hold, best):
+            write_text(HOLD, f"{best.name}\n")
+        else:
+            HOLD.unlink(missing_ok=True)
     if best == active:
         return True
     # A Code session of Claude Desktop in the middle of a turn would be cut by the restart: the better account waits
@@ -2897,9 +3453,11 @@ def route_and_say():
 
 
 def cmd_watch(arguments):
-    """The task runs this every 5 minutes. Without automatic switching or an open session it never gets here."""
-    if arguments:
-        die("Usage: claude-switch watch")
+    """The task runs this every 5 minutes. Without automatic switching or an open session it never gets here, and its
+    options are checked before the store is held. Another run may have moved the machine to a group where it's off
+    while this one waited for the store."""
+    if not auto_on():
+        return
     trim_log()
     route()
 
@@ -3066,12 +3624,13 @@ def start_hook_log():
 
 
 def read_left():
-    """Brings the readings up to date and fills LEFT_OF with what each account has left."""
+    """Brings the readings of the accounts of the group up to date and fills LEFT_OF with what each has left."""
     LEFT_OF.clear()
-    if helper_command(USAGE_HELPER) is None:
+    files = list(GROUP_FILES)
+    if helper_command(USAGE_HELPER) is None or not files:
         return
-    files = accounts()
     usage_helper("read", "--timeout", "5", *window_flag(), *files)
+    drop_wrong_backups()
     for line in usage_helper("left", *window_flag(), *files)[1].splitlines():
         file, tab, text = line.partition("\t")
         if tab:
@@ -3085,8 +3644,16 @@ def cmd_list():
     for file in ordered_accounts():
         account = read_account(file)
         marker = "*" if file == live else " "
-        print(f"{marker} {account.label:<28} {account.email:<36} {account.plan:<6} {account.ends:<11} "
+        # A long-lived token kept as a backup names the account it backs up in place of its kind.
+        backed = backed_label(file) if account.plan == "token" else None
+        email = f"backup of {backed}" if backed is not None else account.email
+        print(f"{marker} {account.label:<28} {email:<36} {account.plan:<6} {account.ends:<11} "
               f"{LEFT_OF.get(file) or '-'}")
+    # The accounts of the other group, which the list doesn't show.
+    for group in existing_groups():
+        count = len(group_files(group))
+        if group != ACTIVE_GROUP and count:
+            print(f"The group {group} keeps {count} accounts too: claude-switch group use {group} goes there.")
     say_unreadable()
     remind_unkept_key()
     if live is not None:
@@ -3156,10 +3723,53 @@ def prompt_signin(file, switch=False):
     run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), *command])
 
 
-def prompt_add():
+def ask_login(files, title, question, zero=False):
+    """Asks for one of the claude.ai accounts among FILES, those of the list, after TITLE, by the number it shows each
+    with, with QUESTION. Answers the status and the file picked: 0 and the file, None for Enter, or none for 0 when ZERO
+    is set; 1 when the answer is no number it showed, which it says, or none came; 2, asking nothing, when FILES hold no
+    claude.ai account."""
+    logins = [file for file in files if not is_key(file)]
+    if not logins:
+        return 2, None
+    print(f"\n{title}")
+    for number, file in enumerate(logins, 1):
+        print(f"   {number}) {read_account(file).label}")
+    print()
+    try:
+        answer = input(question).strip()
+    except EOFError:
+        return 1, None
+    if not answer:
+        return 0, None
+    if zero and answer == "0":
+        return 0, "none"
+    if re.fullmatch(r"[0-9]+", answer) and 1 <= int(answer) <= len(logins):
+        return 0, logins[int(answer) - 1]
+    print("Type a number of the list.")
+    return 1, None
+
+
+def prompt_backup(file, files):
+    """Asks which claude.ai account among FILES the long-lived token FILE is the backup of, 0 for none, Enter to keep it
+    as it is, and keeps that as claude-switch backup does, as a claude-switch of its own."""
+    token = read_account(file).label
+    status, picked = ask_login(files, f"The claude.ai account {token} backs up, the one of its subscription:",
+                               "Its number (Enter to keep it as it is, 0 for none): ", zero=True)
+    ident = alt(dig(load_or_none(file), "id"), "")
+    if status == 2:
+        print(f"There is no claude.ai account here for {token} to back up.")
+    elif status == 0 and picked == "none":
+        run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "backup", ident, "--none"])
+    elif status == 0 and picked is not None:
+        run([sys.executable, "-I", str(pathlib.Path(__file__).resolve()), "backup", ident, "--of",
+             alt(dig(load_or_none(picked), "id"), "")])
+
+
+def prompt_add(files=()):
     """Asks whether the new account is a subscription or a key, and whether the machine goes to it once it's in, then
     signs it in or keeps the key. Each runs as a claude-switch of its own, so a refusal ends that run and not the
-    prompt."""
+    prompt. A long-lived token can be kept as the backup of a claude.ai account among FILES, those of the list, at
+    once."""
     print("\n   s) A subscription, signed in with the browser\n   k) An API key or a gateway key\n"
           "   t) A long-lived token of a subscription, from claude setup-token\n")
     try:
@@ -3175,6 +3785,12 @@ def prompt_add():
                 print(problem)
                 return
             command = ["key", "add", name, "--token"]
+            status, picked = ask_login(files, "The claude.ai account it backs up, the one of its subscription, whose "
+                                       "place it takes while that one can't sign in:", "Its number (Enter for none): ")
+            if status == 1:
+                return
+            if picked is not None:
+                command += ["--backup-of", alt(dig(load_or_none(picked), "id"), "")]
         elif kind in ("k", "K"):
             name = input("Name of the key: ").strip()
             if not name:
@@ -3412,8 +4028,11 @@ def menu_rows(menu):
     cells = []
     for file in menu.files:
         account = read_account(file)
-        if account.plan in ("key", "token"):
+        # A long-lived token is valid until a day, which a token kept by an older claude-switch doesn't have.
+        if account.plan == "key" or (account.plan == "token" and account.ends == "-"):
             until = ""
+        elif account.plan == "token":
+            until = f"until {account.ends}"
         elif account.ends == "signed out" or signin_over(file):
             until = "signed out"
         else:
@@ -3424,8 +4043,12 @@ def menu_rows(menu):
             mark = "active, chosen by hand"
         else:
             mark = "active"
-        cells.append([account.label, "" if account.label == account.email else account.email, account.plan, until,
-                      LEFT_OF.get(file) or "-", mark])
+        backed = backed_label(file) if account.plan == "token" else None
+        if backed is not None:
+            second = f"backup of {backed}"
+        else:
+            second = "" if account.label == account.email else account.email
+        cells.append([account.label, second, account.plan, until, LEFT_OF.get(file) or "-", mark])
     widths = [max((len(row[column]) for row in cells), default=0) for column in range(6)]
     # A terminal narrower than the rows: the email or URL is cut, then left out, then until when the sign-in lasts, then
     # the plan, so the name, what is left and the active mark stay. What still doesn't fit is cut when it's drawn.
@@ -3468,6 +4091,9 @@ def menu_refresh(menu):
     keep_unkept_key()
     keep_live_token()
     unlock_store()
+    # An account added, deleted or kept since, by a command of the prompt or another run, and the group the machine went
+    # to.
+    use_group(ACTIVE_GROUP)
     menu.live = active_file()
     read_left()
     menu.files = ordered_accounts()
@@ -3518,8 +4144,13 @@ def menu_draw(menu):
         file = menu.files[menu.selected]
         again = "l: new key" if is_key(file) else "l: sign in again"
         enter = "Enter: sign in again" if signin_over(file) else "Enter: switch to it"
-        lines += [f"   {enter}    Up/Down: choose    Shift+Up/Down or +/-: move it",
-                  f"   a: add an account    {again}    r: rename it    d: delete it    q: quit"]
+        lines.append(f"   {enter}    Up/Down: choose    Shift+Up/Down or +/-: move it")
+        if is_token(file):
+            # b says which claude.ai account a long-lived token backs up: one line more, so each stays in 80 columns.
+            lines += [f"   a: add an account    {again}    r: rename it    b: backs up",
+                      "   d: delete it    q: quit"]
+        else:
+            lines.append(f"   a: add an account    {again}    r: rename it    d: delete it    q: quit")
     elif menu.selected == count + 2:
         lines += ["   Enter: release it, and switch to the first account with room    Up/Down: choose",
                   "   a: add an account    q: quit"]
@@ -3596,7 +4227,8 @@ def cmd_prompt():
     """The prompt: the accounts in the order automatic switching takes them, and a checkbox for it and one for the
     5-hour limit. Up and Down choose, and so does a number. Enter switches to the account chosen, which ends the prompt,
     or turns a checkbox on or off, as Space does. Shift, Alt or Ctrl with Up or Down, or + and -, move the account in
-    the order. a adds an account, r renames the one chosen and d deletes it. q, Esc or Ctrl+D end it. While an account
+    the order. a adds an account, r renames the one chosen, b on a long-lived token says which claude.ai account it backs
+    up, and d deletes it. q, Esc or Ctrl+D end it. While an account
     chosen by hand holds, a row below the checkboxes releases it, and Enter there switches to the first account with
     room. On Windows the keys come from the console and its virtual terminal processing draws the block, where TERM is
     seldom set."""
@@ -3676,7 +4308,14 @@ def cmd_prompt():
             menu_leave(menu)
             if menu.selected < count:
                 menu.chosen = menu.files[menu.selected]
-            prompt_add()
+            prompt_add(menu.files)
+            refresh = True
+        elif key in ("b", "B"):
+            if menu.selected >= count or not is_token(menu.files[menu.selected]):
+                continue
+            menu_leave(menu)
+            menu.chosen = menu.files[menu.selected]
+            prompt_backup(menu.chosen, menu.files)
             refresh = True
         elif key in ("r", "R"):
             if menu.selected >= count:
@@ -3712,31 +4351,863 @@ def cmd_prompt():
         route_and_say()
 
 
+# The protocol other programs drive claude-switch with, see docs/protocol.md. Each command answers with --json.
+
+
+def kind_of_account(file):
+    """The kind of the account FILE in the answers: claude-ai, long-lived-token, api-key or gateway-key."""
+    try:
+        found = json.loads(usage_helper("accounts", file)[1] or "[]")
+        return found[0]["kind"] if isinstance(found, list) and found and isinstance(found[0], dict) else "claude-ai"
+    except (ValueError, KeyError):
+        return "claude-ai"
+
+
+def same_file(path, other):
+    """True when PATH, a path as usage.py names it, is the account file OTHER."""
+    return path is not None and other is not None and pathlib.Path(path) == pathlib.Path(other)
+
+
+def entries_of(files):
+    """What list --json says of the account files FILES of the group, in that order, which is the group's: what usage.py
+    reads of each from the readings kept, and whether the machine is on it or a switch by hand holds it."""
+    if not files or helper_command(USAGE_HELPER) is None:
+        return []
+    active = active_file()
+    held = held_file() if auto_on() else None
+    try:
+        found = json.loads(usage_helper("accounts", *window_flag(), *files)[1] or "[]")
+    except ValueError:
+        found = []
+    entries = []
+    for index, entry in enumerate(found if isinstance(found, list) else []):
+        file = entry.pop("file", None)
+        entry.update(position=index + 1, active=same_file(file, active), held=same_file(file, held),
+                     removable=not same_file(file, active), renamable=True)
+        entries.append(entry)
+    return entries
+
+
+def entry_of(file):
+    """The entry of list --json of the account FILE, in its group."""
+    use_group(group_of(file))
+    ident = dig(load_or_none(file), "id")
+    return next((entry for entry in entries_of(ordered_accounts()) if entry.get("id") == ident), None)
+
+
+def installed_version():
+    """The commit install.ps1 or install.sh installed from, -dirty when that checkout had changes, unknown when nothing
+    says."""
+    try:
+        version = VERSION_FILE.read_text(encoding="utf-8-sig").splitlines()[0].strip()
+    except (OSError, IndexError, ValueError):
+        version = ""
+    return version or "unknown"
+
+
+def cmd_protocol(arguments):
+    """The versions of the protocol, what claude-switch is and does, the kinds of its accounts and the ways to add one.
+    It answers where claude isn't installed, and while another run holds the store."""
+    global ANSWER
+    if arguments:
+        fail("usage", "Usage: claude-switch protocol")
+    version = installed_version()
+    print(f"claude-switch {version} speaks version {PROTOCOL} of the protocol.")
+
+    def secret(text, start="", example=""):
+        return {"id": "secret", "label": text, "type": "secret", **({"prefix": start, "placeholder": example}
+                                                                      if start else {})}
+
+    models = [name for name in KEY_ENV if name not in PROXY_ENV and name != "CLAUDE_CODE_OAUTH_TOKEN"]
+    ANSWER = {
+        "versions": [PROTOCOL], "tool": {"name": "claude-switch", "version": version, "harness": "claude"},
+        "capabilities": ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order", "rename",
+                         "refresh", "last", "watch-open", "backup"],
+        "groups": list(GROUP_NAMES),
+        "kinds": [{"id": "claude-ai", "label": "Claude subscription"}, {"id": "long-lived-token", "label": "Long-lived token"},
+                  {"id": "api-key", "label": "Anthropic API key"}, {"id": "gateway-key", "label": "Gateway key"}],
+        "methods": [
+            {"id": "claude-ai", "kind": "claude-ai", "label": "Claude subscription",
+             "hint": "Sign in on claude.ai: a link to open, then the code it shows", "flow": "code", "groups": ["own"],
+             "fields": []},
+            {"id": "long-lived-token", "kind": "long-lived-token", "label": "Long-lived token",
+             "hint": "The token claude setup-token prints, good for a year", "flow": "secret", "groups": ["own"],
+             "fields": [secret("Token", TOKEN_PREFIX, f"sk-ant-oat01-{ELLIPSIS}")]},
+            {"id": "api-key", "kind": "api-key", "label": "Anthropic API key", "hint": "Billed by use", "flow": "secret",
+             "groups": ["own"], "fields": [secret("API key", API_KEY_PREFIX, f"sk-ant-api03-{ELLIPSIS}")]},
+            {"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key", "hint": "An LLM gateway such as LiteLLM",
+             "flow": "secret", "groups": ["own", "proxy"],
+             "fields": [secret("Key"), {"id": "base_url", "label": "Gateway URL", "type": "url"},
+                        {"id": "auth", "label": "Sent as", "type": "choice", "choices": ["bearer", "x-api-key"],
+                         "optional": True},
+                        {"id": "custom_headers", "label": "Headers", "type": "text", "optional": True}]
+                       + [{"id": name.removeprefix("ANTHROPIC_").lower(), "label": name, "type": "text", "optional": True,
+                           "groups": ["own"]} for name in models]}]}
+
+
+def cmd_list_json(arguments):
+    """The accounts of the group the machine is on, or of GROUP, or of every group, with what they have left as the
+    readings kept say, and the groups. --refresh reads them again first, those whose reading is older than the switch's
+    own rule. [--group GROUP | --all-groups] [--refresh]"""
+    global ANSWER
+    usage_text = "Usage: claude-switch list --json [--group GROUP | --all-groups] [--refresh]"
+    groups, refresh = [], False
+    while arguments:
+        if arguments[0] == "--group":
+            if len(arguments) < 2:
+                fail("usage", usage_text)
+            require_group(arguments[1])
+            groups = [arguments[1]]
+            arguments = arguments[2:]
+        elif arguments[0] == "--all-groups":
+            groups = existing_groups()
+            arguments = arguments[1:]
+        elif arguments[0] == "--refresh":
+            refresh = True
+            arguments = arguments[1:]
+        else:
+            fail("usage", usage_text)
+    groups = groups or [ACTIVE_GROUP]
+    if helper_command(USAGE_HELPER) is None:
+        die(f"usage.py is not in ~/.local/share/claude-switch, run {'install.ps1' if WINDOWS else 'install.sh'} first.")
+    entries = []
+    for group in groups:
+        use_group(group)
+        if refresh and GROUP_FILES:
+            usage_helper("read", "--timeout", "10", *window_flag(), *GROUP_FILES)
+            drop_wrong_backups()
+        entries += entries_of(ordered_accounts())
+    states = [group_state(group) for group in existing_groups()]
+    active = active_file()
+    use_group(ACTIVE_GROUP)
+    held = held_file() if auto_on() else None
+    ANSWER = {"group": groups[0], "read_at": int(time.time()), "groups": states,
+              "active": alt(dig(load_or_none(active), "id"), None) if active is not None else None,
+              "held": alt(dig(load_or_none(held), "id"), None) if held is not None else None, "accounts": entries}
+    print(f"{len(entries)} accounts.")
+
+
+def cmd_use(arguments):
+    """Switches the machine to the account NAME, a name, an email or an id, in its group, which becomes the group the
+    machine is on. NAME"""
+    global ANSWER
+    if len(arguments) != 1:
+        fail("usage", "Usage: claude-switch use NAME")
+    file = require_account(arguments[0])
+    switch_to(file)
+    use_group(group_of(file))
+    hold_account(file)
+    remind_signins()
+    if JSON:
+        ANSWER = {"account": entry_of(file)}
+
+
+def cmd_add(arguments):
+    """Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
+    The fields of the method go as --field ID=VALUE. With --last it ranks after the other accounts of GROUP, a fallback
+    another program adds, until an order of your own names it. With --backup-of a long-lived token is the backup of that
+    claude.ai account, see cmd_backup. --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch]
+    [--last] [--backup-of ACCOUNT]"""
+    global ANSWER, CHANGED, ERROR_ACCOUNT
+    usage_text = ("Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch] "
+                  "[--last] [--backup-of ACCOUNT]")
+    method = name = backup_of = ""
+    group = ACTIVE_GROUP
+    switch = last = False
+    base, auth, headers, extra = "", "bearer", "", {}
+    models = [entry for entry in KEY_ENV if entry not in PROXY_ENV and entry != "CLAUDE_CODE_OAUTH_TOKEN"]
+    while arguments:
+        option = arguments[0]
+        if option in ("--switch", "--last"):
+            switch, last = (True, last) if option == "--switch" else (switch, True)
+            arguments = arguments[1:]
+            continue
+        if option not in ("--method", "--name", "--group", "--field", "--backup-of") or len(arguments) < 2:
+            fail("usage", usage_text)
+        value = arguments[1]
+        if option == "--backup-of":
+            backup_of = value
+        elif option == "--method":
+            method = value
+        elif option == "--name":
+            name = value.strip()
+        elif option == "--group":
+            group = value
+        else:
+            field, equals, setting = value.partition("=")
+            if not equals:
+                fail("usage", "--field takes ID=VALUE.")
+            if field == "secret":
+                fail("usage", "The secret comes on the standard input, never on the command line.")
+            elif field == "base_url":
+                base = setting
+            elif field == "auth":
+                auth = setting
+            elif field == "custom_headers":
+                headers = setting
+            else:
+                var = field.upper()
+                var = var if var == "CLAUDE_CODE_AUTO_MODE_MODEL" else f"ANTHROPIC_{var}"
+                if var not in models:
+                    fail("invalid", f"{field} is not a field of a key: base_url, auth, custom_headers or a model name.")
+                extra[var] = setting
+        arguments = arguments[2:]
+    if not method or not name:
+        fail("usage", usage_text)
+    require_group(group)
+    if method == "claude-ai":
+        fail("usage", "A claude.ai account signs in: claude-switch login start --method claude-ai")
+    elif method in ("long-lived-token", "api-key"):
+        if group != "own":
+            fail("invalid", f"The group {group} keeps gateway keys only.")
+        if base or headers or extra or auth != "bearer":
+            fail("invalid", f"A {method} takes no field but its secret.")
+    elif method == "gateway-key":
+        if not re.match(r"https?://.", base, re.IGNORECASE):
+            fail("invalid", "A gateway key needs its URL, which starts with https:// or http://: --field base_url=URL")
+        if auth not in ("bearer", "x-api-key"):
+            fail("invalid", "auth is bearer or x-api-key.")
+        if group != "own" and extra:
+            fail("invalid", f"The group {group} keeps no model name: another program writes them.")
+    else:
+        fail("not-found", f"There is no method {method}: claude-ai, long-lived-token, api-key or gateway-key.")
+    backed, backed_account = "", None
+    if backup_of:
+        if method != "long-lived-token":
+            fail("invalid", "Only a long-lived token backs up a claude.ai account.")
+        backed_account = require_account(backup_of)
+        if is_key(backed_account):
+            fail("invalid", f"{backup_of} is no claude.ai account: a long-lived token backs up the sign-in of its "
+                 "subscription.")
+        backed = alt(dig(load(backed_account), "id"), "")
+    problem = name_problem(name)
+    if problem is not None:
+        refuse_name(problem)
+    file = key_file(name)
+    if file.exists():
+        fail("exists", f"Another account is kept as {file.name}, choose another name.")
+    if sys.stdin is None or sys.stdin.isatty():
+        fail("usage", "add reads the secret on its standard input, one line: claude-switch key add asks for it.")
+    secret = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace").strip()
+    if not secret:
+        fail("invalid", "No secret on the standard input, nothing changed.")
+    if method == "long-lived-token" and not secret.startswith(TOKEN_PREFIX):
+        fail("invalid", f"A long-lived token starts with {TOKEN_PREFIX}.")
+    if method == "api-key" and not secret.startswith(API_KEY_PREFIX):
+        fail("invalid", f"An Anthropic API key starts with {API_KEY_PREFIX}.")
+    if method == "gateway-key" and secret.startswith(TOKEN_PREFIX):
+        fail("invalid", "That is a long-lived token: --method long-lived-token")
+    # The same credential twice in a group could never be told apart: the one that keeps it is named, to be used. The
+    # other group keeps the same key as an account of its own.
+    for other in accounts():
+        data = load_or_none(other)
+        if dig(data, "kind") == "key" and group_of(other) == group \
+                and key_credential(key_set(dig(data, "env"))) == secret:
+            ERROR_ACCOUNT = alt(dig(data, "id"), "")
+            fail("exists", f"The same key is kept already as {read_account(other).label}, in the group {group}, "
+                 "nothing changed.")
+    if method == "long-lived-token":
+        env = {"CLAUDE_CODE_OAUTH_TOKEN": secret}
+    elif method == "api-key":
+        env = {"ANTHROPIC_API_KEY": secret}
+    else:
+        env = {("ANTHROPIC_API_KEY" if auth == "x-api-key" else "ANTHROPIC_AUTH_TOKEN"): secret, "ANTHROPIC_BASE_URL": base,
+               **({"ANTHROPIC_CUSTOM_HEADERS": headers} if headers else {}), **extra}
+    make_store()
+    save(file, token_dated({"kind": "key", "name": name, "id": new_id(), **({} if group == "own" else {"group": group}),
+                            **({"last": True} if last else {}), **({"backup_of": backed} if backed else {}), "env": env}))
+    CHANGED = True
+    if backed_account is not None:
+        check_backup_owner(file, backed_account, drop=True)
+    use_group(group)
+    if group != "own":
+        make_group_dir()
+    dialog_off()
+    label = read_account(file).label
+    if switch:
+        print(f"Kept {label}.")
+        switch_to(file)
+        use_group(group)
+        if auto_on():
+            HOLD.unlink(missing_ok=True)
+            print("Automatic switching is on: at its next check it goes to the best account with room, which may be "
+                  "another one.")
+    elif auto_on() and group == ACTIVE_GROUP:
+        print(f"Kept {label}. Automatic switching ranks it with the others:")
+        route_and_say()
+    else:
+        print(f"Kept {label}.")
+    if JSON:
+        ANSWER = {"account": entry_of(file)}
+
+
+def cmd_renew(arguments):
+    """Gives the key or the long-lived token NAME the new secret the standard input gives, its other entries kept.
+    NAME"""
+    global ANSWER
+    if len(arguments) != 1:
+        fail("usage", "Usage: claude-switch renew NAME, the new secret on the standard input")
+    if JSON and sys.stdin is not None and sys.stdin.isatty():
+        fail("usage", "renew reads the new secret on its standard input, not a terminal.")
+    file = require_account(arguments[0])
+    if not is_key(file):
+        fail("invalid", f"{arguments[0]} is a claude.ai account: claude-switch login start --renew {arguments[0]} signs "
+             "it in again.")
+    key_renew(arguments[0])
+    if JSON:
+        ANSWER = {"account": entry_of(file)}
+
+
+def cmd_group(arguments):
+    """The groups, or GROUP made the one the machine is on, or the account NAME moved to GROUP.
+    [use GROUP | move NAME GROUP]"""
+    global ANSWER
+    first = arguments[0] if arguments else ""
+    if first == "" and not arguments:
+        states = []
+        for group in existing_groups():
+            states.append(group_state(group))
+            where = ", the machine is on it" if group == ACTIVE_GROUP else ""
+            print(f"{group}{where}: {len(group_files(group))} accounts.")
+        if JSON:
+            ANSWER = {"active": ACTIVE_GROUP, "groups": states}
+    elif first == "use":
+        if len(arguments) != 2:
+            fail("usage", "Usage: claude-switch group use GROUP")
+        group_use(arguments[1])
+    elif first == "move":
+        if len(arguments) != 3:
+            fail("usage", "Usage: claude-switch group move NAME GROUP")
+        group_move(arguments[1], arguments[2])
+    else:
+        fail("usage", "Usage: claude-switch group [use GROUP | move NAME GROUP]")
+
+
+def group_use(group):
+    """Puts the machine on an account of GROUP: with automatic switching on there, the best with room; else the one it
+    was on when it left the group, else the first of the group's order. An empty group is refused: the machine would
+    stay on an account of the other group, whose entries the next switch would save."""
+    global ANSWER
+    require_group(group)
+    use_group(group)
+    if not GROUP_FILES:
+        fail("empty", f"The group {group} has no account, nothing changed. Add one to it first.")
+    active = active_file()
+    if ACTIVE_GROUP == group and active is not None and group_of(active) == group:
+        print(f"The machine is on {read_account(active).label}, of the group {group}, already.")
+    else:
+        target = None
+        if auto_on() and helper_command(USAGE_HELPER) is not None:
+            usage_helper("read", "--max-age", "240", "--timeout", "10", *window_flag(), *GROUP_FILES)
+            status, output = usage_helper("best", "--order", ",".join(auto_order()), "--saved", ACCOUNT_ORDER,
+                                          *window_flag(), *GROUP_FILES)
+            lines = output.splitlines()
+            target = pathlib.Path(lines[0]) if status == 0 and lines else None
+        if target is None:
+            with contextlib.suppress(OSError, IndexError, ValueError):
+                last = (GROUP_DIR / LAST).read_text(encoding="utf-8").splitlines()[0].strip()
+                if last and pathlib.Path(last).name == last and (STORE / last).is_file() \
+                        and group_of(STORE / last) == group:
+                    target = STORE / last
+        if target is None:
+            target = ordered_accounts()[0]
+        switch_to(target)
+        use_group(group)
+    active = active_file()
+    if JSON:
+        ANSWER = {"group": group_state(group), "account": entry_of(active) if active is not None else None}
+
+
+def group_move(who, group):
+    """Moves the account WHO to GROUP, with its readings: only a gateway key goes to proxy, which keeps of it only the
+    entries proxy owns. A group keeps a key once: one that keeps the same key already refuses it. Nothing in
+    settings.json changes, even for the account the machine is on: group use does that. The group the machine is on
+    keeps that key again then, since the key in use is always one of its accounts."""
+    global ANSWER, CHANGED, ERROR_ACCOUNT
+    file = require_account(who)
+    require_group(group)
+    current = group_of(file)
+    label = read_account(file).label
+    if current == group:
+        print(f"{label} is in the group {group} already.")
+    else:
+        if group != "own" and kind_of_account(file) != "gateway-key":
+            fail("invalid", f"{label} is not a gateway key: only the group own keeps it.")
+        data = load(file)
+        credential = key_credential(key_set(dig(data, "env")))
+        for other in accounts():
+            found = load_or_none(other)
+            if other != file and dig(found, "kind") == "key" and group_of(other) == group \
+                    and key_credential(key_set(dig(found, "env"))) == credential:
+                ERROR_ACCOUNT = alt(dig(found, "id"), "")
+                fail("exists", f"The group {group} keeps the same key already, as {read_account(other).label}, nothing "
+                     "changed.")
+        active = active_file()
+        if group == "own":
+            data.pop("group", None)
+        else:
+            data["group"] = group
+        if isinstance(data.get("env"), dict):
+            data["env"] = owned_set(data["env"], group)
+        save(file, data)
+        forget_in_group(current, file.name)
+        use_group(group)
+        make_group_dir()
+        CHANGED = True
+        print(f"Moved {label} to the group {group}.")
+        if file == active:
+            keep_unkept_key(quiet=True)
+            if KEPT is not None:
+                warn(f"The machine is on that key in the group {ACTIVE_GROUP}, which keeps it as "
+                     f"{read_account(KEPT).label} too: claude-switch group use {group} puts the machine on the group "
+                     f"{group}.")
+    if JSON:
+        ANSWER = {"account": entry_of(file)}
+
+
+# The sign-ins login start leads. Each is a file in FLOWS: where it stands, which login state reads, with the code
+# login input gives beside it until the sign-in typed it.
+
+FINAL_STATES = ("done", "failed", "cancelled", "expired")
+
+
+def flow_file(flow):
+    return FLOWS / f"{flow}.json"
+
+
+def flow_data(flow):
+    """What the file of the sign-in FLOW holds, None when it's gone. On Windows a file another process is renaming into
+    place can't be opened for a moment, so it tries again."""
+    for _ in range(40):
+        data = load_or_none(flow_file(flow))
+        if isinstance(data, dict) or not flow_file(flow).exists():
+            return data if isinstance(data, dict) else None
+        time.sleep(0.05)
+    return None
+
+
+def flow_set(flow, **fields):
+    """Writes FIELDS into the sign-in FLOW, unless it ended already: a cancel wins over what was about to be said."""
+    data = flow_data(flow)
+    if not isinstance(data, dict) or data.get("state") in FINAL_STATES:
+        return
+    data.update(fields)
+    write_text(flow_file(flow), json.dumps(data))
+
+
+def flow_answer(flow):
+    """The sign-in FLOW as answers give it."""
+    data = flow_data(flow) or {}
+    return {"flow": {key: data.get(key) for key in ("id", "method", "state", "url", "code", "expires_at", "words",
+                                                     "account")}}
+
+
+def process_started(pid):
+    """When the process PID started, as the system says it, None when no process runs with that pid: the start time
+    /proc gives it on Linux, the creation time of the process on Windows. As usage.py's started_at."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return None
+    if not WINDOWS:
+        try:
+            fields = pathlib.Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        except OSError:
+            return None
+        return fields[19] if len(fields) > 19 else ""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        # PROCESS_QUERY_LIMITED_INFORMATION, which the processes of this user give without more rights.
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None
+        try:
+            code = wintypes.DWORD()
+            times = [wintypes.FILETIME() for _ in range(4)]
+            # A process that ended can still be opened while something holds it: STILL_ACTIVE says it runs.
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
+                return None
+            if not kernel.GetProcessTimes(handle, *(ctypes.byref(entry) for entry in times)):
+                return None
+            return str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+        finally:
+            kernel.CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def flow_running(flow):
+    """True while the worker of the sign-in FLOW runs: the process its file names, started when it says, which on Linux
+    is a login worker of that sign-in too."""
+    data = flow_data(flow) or {}
+    pid = data.get("pid")
+    started = process_started(pid)
+    if started is None or (data.get("pid_start") is not None and started != data.get("pid_start")):
+        return False
+    if WINDOWS:
+        return True
+    try:
+        return f"login worker {flow}" in pathlib.Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(
+            "utf-8", "replace")
+    except OSError:
+        return False
+
+
+def tidy_flows():
+    """Ends the sign-ins whose worker is gone or that outlived their time, and forgets those that ended an hour ago."""
+    now = time.time()
+    for file in sorted(FLOWS.glob("*.json")):
+        data = load_or_none(file)
+        if not isinstance(data, dict):
+            continue
+        flow = file.stem
+        if data.get("state") in FINAL_STATES:
+            with contextlib.suppress(OSError):
+                if now - file.stat().st_mtime > 3600:
+                    file.unlink(missing_ok=True)
+                    (FLOWS / f"{flow}.code").unlink(missing_ok=True)
+        elif not flow_running(flow) and now - number(data.get("started_at")) > 30:
+            flow_set(flow, state="failed", words="The sign-in stopped.")
+            (FLOWS / f"{flow}.code").unlink(missing_ok=True)
+
+
+def running_flow():
+    """The sign-in under way, None when there is none."""
+    for file in sorted(FLOWS.glob("*.json")):
+        state = dig(load_or_none(file), "state")
+        if state is not None and state not in FINAL_STATES:
+            return file.stem
+    return None
+
+
+def require_flow(flow):
+    """Refuses a sign-in this doesn't have."""
+    if not re.fullmatch(r"[0-9a-f]{16}", flow) or not flow_file(flow).is_file():
+        fail("not-found", f"There is no sign-in {flow}.")
+
+
+def start_worker(flow):
+    """Starts the worker of the sign-in FLOW out of this run, which answers at once: a process of its own, with no
+    console on Windows, out of the job of the caller when that job lets it go, so it outlives the call. True when it
+    started."""
+    command = [sys.executable, "-I", str(SELF), "login", "worker", flow]
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if WINDOWS:
+        detached = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+        for flags in (detached | subprocess.CREATE_BREAKAWAY_FROM_JOB, detached):
+            with contextlib.suppress(OSError):
+                subprocess.Popen(command, creationflags=flags, **quiet)
+                return True
+        return False
+    try:
+        subprocess.Popen(command, start_new_session=True, **quiet)
+    except OSError:
+        return False
+    return True
+
+
+def cmd_login_start(arguments):
+    """Starts a sign-in of a new claude.ai account, or of the account ID again, and answers at once: a worker of its own
+    leads Claude Code's own sign-in, in a folder of its own beside the store, so the login in use is never touched.
+    --method claude-ai [--name NAME] [--group own] [--switch] | --renew ID"""
+    global ANSWER, CHANGED
+    usage_text = ("Usage: claude-switch login start --method claude-ai [--name NAME] [--group own] [--switch] or "
+                  "--renew NAME")
+    method = name = renew = email = ""
+    group = "own"
+    switch = False
+    while arguments:
+        if arguments[0] == "--switch":
+            switch = True
+            arguments = arguments[1:]
+            continue
+        if arguments[0] not in ("--method", "--name", "--group", "--renew") or len(arguments) < 2:
+            fail("usage", usage_text)
+        option, value = arguments[:2]
+        if option == "--method":
+            method = value
+        elif option == "--name":
+            name = value.strip()
+        elif option == "--group":
+            group = value
+        else:
+            renew = value
+        arguments = arguments[2:]
+    if renew and not method:
+        method = "claude-ai"
+    if not method:
+        fail("usage", usage_text)
+    if method != "claude-ai":
+        fail("not-found", f"There is no sign-in for {method}: claude-ai is the one.")
+    require_group(group)
+    if group != "own":
+        fail("invalid", "A claude.ai account goes in the group own only.")
+    if renew:
+        wanted = require_account(renew)
+        if is_key(wanted):
+            fail("invalid", f"{renew} is a {key_noun(wanted)}: claude-switch renew gives it a new one.")
+        email = alt(dig(load(wanted), "oauthAccount", "emailAddress"), "")
+        renew = alt(dig(load(wanted), "id"), "")
+    if name:
+        problem = name_problem(name)
+        if problem is not None:
+            refuse_name(problem)
+    if helper_command(SIGNIN_HELPER) is None:
+        die(f"signin.py is not in ~/.local/share/claude-switch, run {'install.ps1' if WINDOWS else 'install.sh'} first.")
+    FLOWS.mkdir(parents=True, exist_ok=True)
+    if not WINDOWS:
+        FLOWS.chmod(0o700)
+    tidy_flows()
+    running = running_flow()
+    if running is not None:
+        fail("in-progress", f"A sign-in is under way already: claude-switch login cancel {running} ends it.")
+    flow = os.urandom(8).hex()
+    now = int(time.time())
+    write_text(flow_file(flow), json.dumps({
+        "id": flow, "method": "claude-ai", "state": "starting", "url": None, "code": None,
+        "expires_at": now + SIGNIN_TIMEOUT, "words": "Starting the sign-in.", "account": None, "started_at": now,
+        "name": name, "switch": switch, "renew": renew, "email": email, "pid": None}))
+    CHANGED = True
+    if not start_worker(flow):
+        fail("internal", "The sign-in could not start.")
+    # Answered once Claude Code shows its link, or once the sign-in ended first.
+    for _ in range(150):
+        if dig(flow_data(flow), "state") != "starting":
+            break
+        time.sleep(0.1)
+    data = flow_data(flow) or {}
+    if data.get("state") == "enter-code":
+        print(f"Open {data.get('url')}, sign in, and give the code it shows to: claude-switch login input {flow}")
+    ANSWER = flow_answer(flow)
+
+
+def cmd_login_state(arguments):
+    """Where the sign-in FLOW stands. FLOW"""
+    global ANSWER
+    if len(arguments) != 1:
+        fail("usage", "Usage: claude-switch login state FLOW")
+    require_flow(arguments[0])
+    tidy_flows()
+    print(f"The sign-in {arguments[0]} is {dig(flow_data(arguments[0]), 'state')}.")
+    ANSWER = flow_answer(arguments[0])
+
+
+def cmd_login_input(arguments):
+    """Gives the sign-in FLOW the code its page showed, which the standard input gives, one line. The code goes in a
+    file only this user can read, which the sign-in takes away as it types it. FLOW"""
+    global ANSWER, CHANGED
+    if len(arguments) != 1:
+        fail("usage", "Usage: claude-switch login input FLOW, the code on the standard input")
+    flow = arguments[0]
+    require_flow(flow)
+    state = dig(flow_data(flow), "state")
+    if state != "enter-code":
+        fail("invalid", f"The sign-in {flow} waits for no code: it is {state}.")
+    code = ""
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            if JSON:
+                fail("usage", "login input reads the code on its standard input, not a terminal.")
+            code = input("Code: ")
+        elif sys.stdin is not None:
+            code = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace")
+    except EOFError:
+        pass
+    code = code.strip()
+    if not code:
+        fail("invalid", "No code given, nothing changed.")
+    aside = FLOWS / f"{flow}.code.tmp"
+    write_private(aside, f"{code}\n")
+    replace(aside, FLOWS / f"{flow}.code")
+    CHANGED = True
+    # Claude Code tries the code at once: the answer says how it went when it says so within half a minute.
+    for _ in range(300):
+        if dig(flow_data(flow), "state") not in ("enter-code", "working"):
+            break
+        time.sleep(0.1)
+    print(f"The sign-in {flow} is {dig(flow_data(flow), 'state')}.")
+    ANSWER = flow_answer(flow)
+
+
+def end_worker(pid):
+    """Ends the worker PID and what it runs: its process group on Linux, its process tree on Windows."""
+    if WINDOWS:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30,
+                           creationflags=NO_WINDOW)
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+
+
+def cmd_login_cancel(arguments):
+    """Ends the sign-in FLOW. On Windows, where no signal ends a process with its cleanup, the worker sees the sign-in
+    cancelled and ends Claude Code and itself, and one that didn't within 10 seconds is ended with its tree. FLOW"""
+    global ANSWER, CHANGED
+    if len(arguments) != 1:
+        fail("usage", "Usage: claude-switch login cancel FLOW")
+    flow = arguments[0]
+    require_flow(flow)
+    if dig(flow_data(flow), "state") not in FINAL_STATES:
+        pid = dig(flow_data(flow), "pid")
+        flow_set(flow, state="cancelled", words="The sign-in was cancelled.")
+        if flow_running(flow):
+            if WINDOWS:
+                deadline = time.monotonic() + 10
+                while flow_running(flow) and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                if flow_running(flow):
+                    end_worker(pid)
+            else:
+                end_worker(pid)
+        (FLOWS / f"{flow}.code").unlink(missing_ok=True)
+        CHANGED = True
+    print(f"The sign-in {flow} is {dig(flow_data(flow), 'state')}.")
+    ANSWER = flow_answer(flow)
+
+
+def cmd_login_worker(flow):
+    """The worker of the sign-in FLOW, which login start runs apart: signin.py leads Claude Code's own sign-in on a
+    pseudo console, or a pseudo-terminal elsewhere, with a browser that opens nothing, and the account it signs in is kept
+    as login keeps it, then switched to or ranked when asked."""
+    global SIGNIN, WEB_AWAY, AUTO
+    file = flow_file(flow)
+    if not file.is_file():
+        return 1
+    flow_set(flow, pid=os.getpid(), pid_start=process_started(os.getpid()))
+    data = load_or_none(file) or {}
+    email, renew, name = (alt(data.get(key), "") for key in ("email", "renew", "name"))
+    switch = data.get("switch") is True
+    make_store()
+    SIGNIN = pathlib.Path(tempfile.mkdtemp(prefix=".signin.", dir=STORE))
+    wanted = find_account(renew) if renew else []
+    if len(wanted) == 1:
+        # The sign-in page uses the claude.ai session of the browser, so that session goes first, and comes back.
+        WEB_AWAY = True
+        web_switch(wanted[0])
+    # Claude Code opens the link with $BROWSER when it's set, else rundll32 url,OpenURL on Windows (read in the 2.1.302
+    # binary), and a Linux one without a display shows it only: true opens nothing, as on Linux.
+    env = dict(claude_env(), CLAUDE_CONFIG_DIR=str(SIGNIN), DISABLE_AUTOUPDATER="1", BROWSER="true")
+    for name_of_display in ("DISPLAY", "WAYLAND_DISPLAY"):
+        env.pop(name_of_display, None)
+    command = helper_command(SIGNIN_HELPER) + [str(file), str(FLOWS / f"{flow}.code"), str(data.get("expires_at")),
+                                                "--", claude(), "auth", "login", *(["--email", email] if email else [])]
+    try:
+        status = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW).returncode
+    except OSError:
+        status = 127
+        flow_set(flow, state="failed", words="The sign-in could not start Claude Code.")
+    (FLOWS / f"{flow}.code").unlink(missing_ok=True)
+    # signin.py said why it ended otherwise.
+    if status != 0:
+        return 0
+    account = account_file(SIGNIN / ".claude.json") if signed_in(load_or_none(SIGNIN / ".credentials.json")) else None
+    if account is None:
+        flow_set(flow, state="failed", words="The sign-in ended, but it left no Claude login.")
+        return 0
+    lock_store()
+    known = account.is_file()
+    store_account(SIGNIN / ".credentials.json", SIGNIN / ".claude.json", account)
+    forget_refusal(account)
+    if not known and name and name_problem(name, account) is None:
+        set_name(account, name)
+    label = read_account(account).label
+    words = f"{label} was already here, its login is renewed." if known else f"Kept {label}."
+    if WEB_AWAY:
+        web_back()
+    elif not known and not switch:
+        web_restore()
+    if known and account == live_file():
+        lock_live()
+        apply_account(account)
+        release_locks()
+    # As login: back from the backup in use, the switch asked for, else the ranking of automatic switching. Desktop
+    # restarts without a question.
+    AUTO = True
+    try:
+        token = backup_in_use(account)
+        if token is not None:
+            backup = read_account(token).label
+            try:
+                back_from_backup(account, token)
+                words += f" The machine leaves {backup}, its backup, for it."
+            except SystemExit:
+                words += f" The switch to it failed: claude-switch use {alt(dig(load_or_none(account), 'id'), '')}"
+        elif switch:
+            try:
+                switch_to(account)
+            except SystemExit:
+                words += f" The switch to it failed: claude-switch use {alt(dig(load_or_none(account), 'id'), '')}"
+        else:
+            use_group("own")
+            if auto_on() and ACTIVE_GROUP == "own":
+                with contextlib.suppress(SystemExit):
+                    route()
+    finally:
+        AUTO = False
+    flow_set(flow, state="done", account=alt(dig(load_or_none(account), "id"), ""), words=words)
+    return 0
+
+
 def main(arguments):
+    global ACTIVE_GROUP, ANSWER
     first = arguments[0] if arguments else ""
     if first in ("help", "-h", "--help"):
         print(USAGE, end="")
         return 0
     if first.startswith("-"):
+        if JSON:
+            fail("usage", f"claude-switch has no option {first}.")
         print(USAGE, end="", file=sys.stderr)
         return 2
+    # Its settings alone: the accounts are read under the lock, below.
+    ACTIVE_GROUP = read_active_group()
+    group_settings(ACTIVE_GROUP)
+    if first == "protocol":
+        cmd_protocol(arguments[1:])
+        return 0
     if not shutil.which("claude"):
-        die("claude is not in the PATH.")
+        fail("not-installed", "claude is not in the PATH.")
     if first == "watch":
-        # The task runs this every 5 minutes: nothing to do without automatic switching or an open session.
-        if not auto_on() or usage_helper("sessions")[0] != 0:
+        # The task runs this every 5 minutes: nothing to do without automatic switching or an open session. With --open
+        # the caller says one is open that this user can't see: a session another user runs for it.
+        if arguments[1:] not in ([], ["--open"]):
+            fail("usage", "Usage: claude-switch watch [--open]")
+        if not auto_on() or helper_command(USAGE_HELPER) is None \
+                or (arguments[1:] != ["--open"] and usage_helper("sessions")[0] != 0):
             return 0
     elif first == "hook":
         start_hook_log()
     elif first == "remote":
         # It waits for the sessions for minutes, so it doesn't lock the store.
         return cmd_remote(arguments[1:])
+    elif first == "login" and arguments[1:2] in (["state"], ["input"], ["cancel"]):
+        # A sign-in under way is read, given its code or ended without the store: a switch can hold it for a minute.
+        {"state": cmd_login_state, "input": cmd_login_input, "cancel": cmd_login_cancel}[arguments[1]](arguments[2:])
+        return 0
+    elif first == "login" and arguments[1:2] == ["worker"]:
+        if len(arguments) != 3:
+            fail("usage", "Usage: claude-switch login worker FLOW")
+        return cmd_login_worker(arguments[2])
     lock_store()
     if credential_manager():
         if first != "list":
-            die(f"{CREDMAN} Nothing changed.")
+            fail("unsupported", f"{CREDMAN} Nothing changed.")
         warn(CREDMAN)
-        cmd_list()
+        use_group(ACTIVE_GROUP)
+        if JSON:
+            cmd_list_json(arguments[1:])
+        else:
+            cmd_list()
         return 0
     # What a switch killed on the way left aside. No other run writes there while the store is locked.
     for path in (f"{CREDENTIALS}.switch", f"{CONFIG}.switch", f"{settings_target()}.switch"):
@@ -3751,17 +5222,31 @@ def main(arguments):
     if arguments[:2] != ["key", "import"]:
         keep_unkept_key()
     keep_live_token()
+    # An account kept just now counts.
+    use_group(ACTIVE_GROUP)
     if first == "":
+        if JSON:
+            fail("usage", "Usage: claude-switch COMMAND --json, see claude-switch help")
         if terminal():
             unlock_store()
             cmd_prompt()
         else:
             cmd_list()
     elif first == "list":
-        cmd_list()
+        if JSON:
+            cmd_list_json(arguments[1:])
+        else:
+            if len(arguments) != 1:
+                fail("usage", "Usage: claude-switch list")
+            cmd_list()
     elif first == "login":
-        unlock_store()
-        cmd_login(arguments[1:])
+        if arguments[1:2] == ["start"]:
+            cmd_login_start(arguments[2:])
+        else:
+            if JSON:
+                fail("usage", "With --json a sign-in goes through login start, state, input and cancel.")
+            unlock_store()
+            cmd_login(arguments[1:])
     elif first == "refresh":
         unlock_store()
         return cmd_refresh(arguments[1:])
@@ -3769,12 +5254,19 @@ def main(arguments):
         cmd_key(arguments[1:])
     elif first == "rename":
         if len(arguments) != 3:
-            die("Usage: claude-switch rename NAME NEW_NAME")
-        rename_account(require_account(arguments[1]), arguments[2])
+            fail("usage", "Usage: claude-switch rename NAME NEW_NAME")
+        file = require_account(arguments[1])
+        rename_account(file, arguments[2])
+        if JSON:
+            ANSWER = {"account": entry_of(file)}
     elif first == "delete":
         if len(arguments) != 2:
-            die("Usage: claude-switch delete NAME")
-        delete_account(require_account(arguments[1]))
+            fail("usage", "Usage: claude-switch delete NAME")
+        file = require_account(arguments[1])
+        ident = alt(dig(load_or_none(file), "id"), "")
+        delete_account(file)
+        if JSON:
+            ANSWER = {"account": ident}
     elif first == "backup":
         cmd_backup(arguments[1:])
     elif first == "order":
@@ -3785,13 +5277,24 @@ def main(arguments):
         cmd_watch(arguments[1:])
     elif first == "hook":
         return cmd_hook(arguments[1:])
+    elif first == "use":
+        cmd_use(arguments[1:])
+    elif first == "add":
+        cmd_add(arguments[1:])
+    elif first == "renew":
+        cmd_renew(arguments[1:])
+    elif first == "group":
+        cmd_group(arguments[1:])
     else:
         if len(arguments) != 1:
-            die("Usage: claude-switch NAME")
+            fail("usage", "Usage: claude-switch NAME")
         file = require_account(first)
         switch_to(file)
+        use_group(group_of(file))
         hold_account(file)
         remind_signins()
+        if JSON:
+            ANSWER = {"account": entry_of(file)}
     return 0
 
 
@@ -3839,6 +5342,62 @@ def setup_output():
         stream.reconfigure(line_buffering=True, errors="replace")
 
 
+def json_start(arguments):
+    """--json, anywhere among ARGUMENTS, asks for the answer of the protocol: from then on what claude-switch and its
+    helpers say to people goes to the file WORDS, which the answer carries as its message, and the answer alone goes to
+    the standard output, kept as ANSWER_FD, which no helper inherits. ARGUMENTS without --json."""
+    global JSON, JSON_DIR, WORDS, ANSWER_FD
+    if "--json" not in arguments:
+        return arguments
+    JSON = True
+    JSON_DIR = pathlib.Path(tempfile.mkdtemp(prefix="claude-switch."))
+    sys.stdout.flush()
+    ANSWER_FD = os.dup(1)
+    WORDS = open(JSON_DIR / "words", "a", encoding="utf-8", errors="replace", buffering=1)
+    # What a helper prints goes there too, as the standard output it inherits.
+    with contextlib.suppress(OSError):
+        os.dup2(WORDS.fileno(), 1)
+    sys.stdout = WORDS
+    return [argument for argument in arguments if argument != "--json"]
+
+
+def json_finish(status):
+    """The one JSON object a command with --json answers, on one line of the standard output it had: ANSWER in the
+    envelope of the protocol when it ends well, the refusal it ended on otherwise, or a stop it didn't foresee, which
+    exits 1 as any refusal. Its words for people go to the standard error. The exit status to end with."""
+    with contextlib.suppress(Exception):
+        WORDS.flush()
+    try:
+        words = (JSON_DIR / "words").read_text(encoding="utf-8", errors="replace").rstrip("\n")
+    except OSError:
+        words = ""
+    if words:
+        print(words, file=sys.stderr)
+    line = None
+    if status == 0:
+        try:
+            line = json.dumps({"protocol": PROTOCOL, "ok": True, "changed": bool(CHANGED), "message": words,
+                               "notes": [note for note in NOTES if note], **(ANSWER or {})},
+                              ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            error, status = {"code": "internal", "message": "claude-switch could not write its answer."}, 1
+    elif isinstance(ERROR, dict) and isinstance(ERROR.get("code"), str):
+        error = ERROR
+    else:
+        error = {"code": "internal", "message": f"claude-switch stopped before it answered, exit status {status}."}
+        # The protocol knows 1, 2 and 75: a stop it didn't foresee is a refusal it says no more of.
+        status = 1
+    if line is None:
+        line = json.dumps({"protocol": PROTOCOL, "ok": False, "error": error}, ensure_ascii=False,
+                          separators=(",", ":"))
+    with contextlib.suppress(OSError):
+        os.write(ANSWER_FD, (line + "\n").encode("utf-8"))
+    with contextlib.suppress(Exception):
+        WORDS.close()
+    shutil.rmtree(JSON_DIR, ignore_errors=True)
+    return status
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     setup_output()
@@ -3846,10 +5405,22 @@ if __name__ == "__main__":
         signal.signal(stop_signal, stop)
     status = 1
     try:
-        status = main(sys.argv[1:])
+        try:
+            given = json_start(sys.argv[1:])
+        except OSError:
+            print('{"protocol":1,"ok":false,"error":{"code":"internal","message":"No temporary folder."}}')
+            sys.exit(1)
+        status = main(given)
+    except SystemExit as stopped:
+        status = stopped.code if isinstance(stopped.code, int) else 0 if stopped.code is None else 1
     except (OSError, ValueError) as error:
         # Where a file can't be read or written, nothing changed: the live files are only ever renamed into place.
         print(f"claude-switch: {error}", file=sys.stderr)
+        if JSON and ERROR is None:
+            ERROR = {"code": "internal", "message": str(error)}
+        status = 1
     finally:
         cleanup()
+    if JSON:
+        status = json_finish(status)
     sys.exit(status)

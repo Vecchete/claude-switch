@@ -9,10 +9,22 @@ Claude Code too. Without a console to ask in, the code is read as a line of the 
 on a pseudo-terminal for Linux; Windows has the pseudo console since Windows 10 1809.
 
     signin.py -- COMMAND...
+
+With FLOW, CODE and DEADLINE first it leads the sign-in for claude-switch login start instead, as share/signin.py does,
+so another program can drive it. It keeps where the sign-in stands in FLOW, a JSON file claude-switch login state reads:
+enter-code with the link once Claude Code shows it, working once the code is typed, failed with Claude Code's own words,
+or expired. The code comes in CODE, a file claude-switch login input writes and this takes away as it types it. It ends
+with Claude Code's exit status, 0 once it signed in, or 124 when DEADLINE, in seconds since the epoch, passed first.
+claude-switch login cancel marks FLOW cancelled, which ends Claude Code and this, since no signal ends a process of
+Windows with its cleanup. Nothing here keeps or shows the code.
+
+    signin.py FLOW CODE DEADLINE -- COMMAND...
 """
 import contextlib
 import ctypes
+import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -253,9 +265,90 @@ def ask_code(pseudo):
         sys.stdout.flush()
 
 
+FINAL = ("done", "failed", "cancelled", "expired")
+
+
+def state_of(flow, tries=1):
+    """What FLOW holds, {} when it can't be read in TRIES tries: another run may be renaming it into place."""
+    for attempt in range(tries):
+        try:
+            state = json.loads(flow.read_text(encoding="utf-8"))
+            return state if isinstance(state, dict) else {}
+        except (OSError, ValueError):
+            if attempt + 1 < tries:
+                time.sleep(0.05)
+    return {}
+
+
+def update(flow, **fields):
+    """Writes FIELDS into FLOW, unless the sign-in ended already: a cancel wins over what this was about to say."""
+    state = state_of(flow, tries=40)
+    if not state or state.get("state") in FINAL:
+        return
+    state.update(fields)
+    temporary = flow.with_name(f"{flow.name}.{os.getpid()}")
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(state))
+    for _ in range(50):
+        try:
+            os.replace(temporary, flow)
+            return
+        except PermissionError:
+            # A reader has FLOW open for a moment.
+            time.sleep(0.1)
+    os.replace(temporary, flow)
+
+
+def lead(flow, code_file, deadline, command):
+    """Leads the sign-in for claude-switch login start: see the help of this file. Claude Code's exit status."""
+    try:
+        pseudo = Pseudo(command)
+    except (OSError, AttributeError) as error:
+        update(flow, state="failed", words=f"The sign-in can't run on a pseudo console here: {error}")
+        return 1
+    typed, url, code, before = False, None, "", 0
+    try:
+        while (status := pseudo.status()) is None:
+            if time.time() > deadline:
+                pseudo.end()
+                update(flow, state="expired", words="The sign-in took too long: start another one.")
+                return 124
+            if state_of(flow).get("state") in FINAL:
+                # Cancelled, or ended by another run: Claude Code ends with it.
+                pseudo.end()
+                return 130
+            if url is None:
+                url = link_in(pseudo.shown())
+                if url is not None:
+                    update(flow, state="enter-code", url=url, words="Open the link, sign in, then give the code it shows.")
+            elif not typed and code_file.exists():
+                try:
+                    code = code_file.read_text(encoding="utf-8").strip()
+                finally:
+                    code_file.unlink(missing_ok=True)
+                if code:
+                    before = len(pseudo.shown())
+                    pseudo.type(code + "\r")
+                    typed = True
+                    update(flow, state="working", words="Signing in.")
+            time.sleep(0.1)
+        # What Claude Code drew last, its words when it failed, comes through the reader a moment later.
+        time.sleep(0.3)
+        if status != 0:
+            text = pseudo.shown()[before:] if typed else pseudo.shown()
+            update(flow, state="failed", words=last_words(text, code) or "The sign-in failed.")
+        return status
+    finally:
+        pseudo.end()
+        pseudo.close()
+
+
 def main(argv):
+    if len(argv) >= 5 and argv[3] == "--":
+        return lead(pathlib.Path(argv[0]), pathlib.Path(argv[1]), float(argv[2]), argv[4:])
     if len(argv) < 2 or argv[0] != "--":
         print(__doc__.strip().splitlines()[-1].strip(), file=sys.stderr)
+        print("    signin.py -- COMMAND...", file=sys.stderr)
         return 2
     command = argv[1:]
     try:

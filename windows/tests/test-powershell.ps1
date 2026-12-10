@@ -46,6 +46,34 @@ $Root = $Repo
 . ([scriptblock]::Create($function.Extent.Text))
 Check 'extension id: the one Chrome gives the extension' ((Get-ExtensionId) -eq 'klclebpiaondgkoelekdoimhcboaenal')
 
+# The version install.ps1 records, from its own function: the commit of this checkout, -dirty when it has changes, as
+# git says it, else what share\version of an archive holds, else unknown.
+$function = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-Version'
+    }, $true)
+. ([scriptblock]::Create($function.Extent.Text))
+$expected = $null
+if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+    $expected = (& git -C $Repo rev-parse HEAD)
+    if (& git -C $Repo status --porcelain) {
+        $expected = "$expected-dirty"
+    }
+}
+Check 'version: the commit of the checkout, as git says it' ((-not $expected) -or ((Get-Version) -eq $expected))
+$archive = Join-Path ([System.IO.Path]::GetTempPath()) ("claude-switch-archive." + [System.IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Force -Path (Join-Path $archive 'share') | Out-Null
+try {
+    $Root = $archive
+    [System.IO.File]::WriteAllText((Join-Path $archive 'share\version'), "0123456789abcdef0123456789abcdef01234567`n")
+    Check 'version: an archive without .git, its share\version' ((Get-Version) -eq '0123456789abcdef0123456789abcdef01234567')
+    [System.IO.File]::WriteAllText((Join-Path $archive 'share\version'), "`$Format:%H`$`n")
+    Check 'version: a share\version git never filled, unknown' ((Get-Version) -eq 'unknown')
+} finally {
+    $Root = $Repo
+    Remove-Item -LiteralPath $archive -Recurse -Force
+}
+
 # The completion, on the accounts of a scratch profile.
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("claude-switch-completion." + [System.IO.Path]::GetRandomFileName())
 $store = Join-Path $scratch '.claude-accounts'
@@ -140,7 +168,20 @@ try {
     Check 'backup NAME --none: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch backup tk --none ')))
     Check 'key renew: a long-lived token too' (((Complete 'claude-switch key renew ') -join ',') -eq 'gw,tk')
     Check 'key add --like: no long-lived token' (((Complete 'claude-switch key add new --like ') -join ',') -eq 'gw')
+    $of = Complete 'claude-switch key add new --token --backup-of '
+    Check 'key add --backup-of: the claude.ai accounts only' (($of -contains 'work') -and
+        ($of -contains 'lucas@example.com') -and -not ($of -contains 'gw') -and -not ($of -contains 'tk'))
     Remove-Item -LiteralPath (Join-Path $store 'key_tk.json')
+    # use and group, the commands of the protocol a person types too.
+    Check 'first word: use and group' (((Complete 'claude-switch ') -contains 'use') -and
+        ((Complete 'claude-switch ') -contains 'group'))
+    Check 'use: every account' (((Complete 'claude-switch use ') -contains 'work') -and
+        ((Complete 'claude-switch use ') -contains 'gw'))
+    Check 'group: use and move' (((Complete 'claude-switch group ') -join ',') -eq 'use,move')
+    Check 'group use: the groups' (((Complete 'claude-switch group use ') -join ',') -eq 'own,proxy')
+    Check 'group move: the accounts, then the groups' (((Complete 'claude-switch group move ') -contains 'gw') -and
+        (((Complete 'claude-switch group move gw ') -join ',') -eq 'own,proxy'))
+    Check 'group use own: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch group use own ')))
     # A profile may turn on Set-StrictMode, where reading a property an object lacks throws.
     Set-StrictMode -Version Latest
     try {
