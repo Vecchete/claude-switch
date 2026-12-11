@@ -13,6 +13,9 @@
 #                                 the account there, and runs as root to do it
 #   sudo ./install.sh --remove-root
 #                                 take that service out again
+#   ./install.sh --check-root     say whether that service is installed as this checkout has it and runs, with strace
+#                                 where apt-get can add it, change nothing: exit 0 when it is, 1 when --root is due,
+#                                 3 where no systemd runs, so it can't
 #
 # The accounts, the saved sessions and every login stay in ~/.claude-accounts, never in this checkout.
 set -euo pipefail
@@ -48,15 +51,15 @@ CHECK="" ROOT_STEP="" NO_PACKAGES=""
 for argument in "$@"; do
     case $argument in
         --check) [ -z "$CHECK$ROOT_STEP" ] && CHECK=yes ;;
-        --root|--remove-root) [ -z "$CHECK$ROOT_STEP" ] && ROOT_STEP=$argument ;;
+        --root|--remove-root|--check-root) [ -z "$CHECK$ROOT_STEP" ] && ROOT_STEP=$argument ;;
         --no-packages) NO_PACKAGES=yes ;;
         *) false ;;
     esac || {
-        printf 'Usage: %s [--no-packages] [--check | --root | --remove-root]\n' "$0" >&2
+        printf 'Usage: %s [--no-packages] [--check | --root | --remove-root | --check-root]\n' "$0" >&2
         exit 2
     }
 done
-if [ -n "$ROOT_STEP" ] && [ "$(id -u)" -ne 0 ] && [ -z "$SYSTEM" ]; then
+if [ -n "$ROOT_STEP" ] && [ "$ROOT_STEP" != --check-root ] && [ "$(id -u)" -ne 0 ] && [ -z "$SYSTEM" ]; then
     printf '%s needs root: sudo %s %s\n' "$ROOT_STEP" "$0" "$ROOT_STEP" >&2
     exit 1
 fi
@@ -179,6 +182,38 @@ running_hosts() {
         fi
     done
 }
+
+# Whether the service of root is installed as this checkout has it and runs, for a program that installs claude-switch
+# and runs --root when it isn't. It needs no root. strace counts only where apt-get can add it, as --root does.
+if [ "$ROOT_STEP" = --check-root ]; then
+    if ! systemctl show-environment >/dev/null 2>&1; then
+        printf "No systemd runs on this machine, so the claude-switch-remote service can't.\n"
+        exit 3
+    fi
+    state=0
+    for index in "${!ROOT_SOURCES[@]}"; do
+        target=${ROOT_TARGETS[index]}
+        if [ ! -e "$target" ]; then
+            printf 'missing: %s\n' "$target"
+            state=1
+        elif ! cmp -s "${ROOT_SOURCES[index]}" "$target" || [ "$(stat -c %a "$target")" != "${ROOT_MODES[index]}" ]; then
+            printf 'differs: %s\n' "$target"
+            state=1
+        fi
+    done
+    if command -v apt-get >/dev/null 2>&1; then
+        for package in $(missing "${ROOT_NEEDED[@]}"); do
+            printf 'missing: %s\n' "$package"
+            state=1
+        done
+    fi
+    if [ "$state" = 0 ] && ! { systemctl is-enabled --quiet claude-switch-remote.socket \
+            && systemctl is-active --quiet claude-switch-remote.socket; }; then
+        printf 'stopped: claude-switch-remote.socket\n'
+        state=1
+    fi
+    exit "$state"
+fi
 
 # The service of root, and nothing else: it presses the keys that run /remote-control and /after-switch in a session
 # outside tmux, which only root can.

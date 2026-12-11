@@ -184,7 +184,12 @@ installs it from the checkout:
 ```bash
 sudo ./install.sh --root          # install or update it
 sudo ./install.sh --remove-root   # take it out
+./install.sh --check-root         # whether --root is due, without root
 ```
+
+`--check-root` changes nothing. It exits 0 when the service is installed as the checkout has it and its socket
+runs, with `strace` where apt-get can add it, 1 when `--root` is due, naming what is missing, differs or stopped,
+and 3 where no systemd runs, for a program that installs claude-switch and its service.
 
 It's a socket of systemd, `/run/claude-switch-remote.sock`, which starts the service for each request.
 Any user may ask, and only for a session of their own. It presses `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then

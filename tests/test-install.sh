@@ -340,5 +340,30 @@ check "the service where no systemd runs: how WSL starts it, said, nothing insta
     '[ "$rc" -eq 1 ] && grep -q "^No systemd runs on this machine" "$T/out" && grep -q "/etc/wsl.conf" "$T/out" \
     && [ ! -e "$T/nosystemd" ]'
 
+# --check-root, for a program that installs claude-switch and its service: no root, nothing changed. 0 when the
+# service is installed as this checkout has it and runs, 1 when sudo ./install.sh --root is due, 3 without systemd.
+CHECKED_SERVICE=$T/checked/usr/local/libexec/claude-switch/remote-keys.py
+CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: a service not installed is due, and nothing is installed" \
+    '[ "$rc" -eq 1 ] && grep -qx "missing: $CHECKED_SERVICE" "$T/out" && [ ! -e "$T/checked" ]'
+CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --root > /dev/null 2>&1
+CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: the service as installed, and nothing said" '[ "$rc" -eq 0 ] && [ ! -s "$T/out" ]'
+printf '# an edit\n' >> "$CHECKED_SERVICE"
+CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: an edited service is due" '[ "$rc" -eq 1 ] && grep -qx "differs: $CHECKED_SERVICE" "$T/out"'
+CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --root > /dev/null 2>&1
+FAKE_SYSTEMCTL_STOPPED=1 CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: a socket that doesn't run is due" \
+    '[ "$rc" -eq 1 ] && grep -qx "stopped: claude-switch-remote.socket" "$T/out"'
+CLAUDE_SWITCH_SYSTEM=$T/checked PATH=$T/tools:$NOSTRACE "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: strace missing where apt-get adds it is due" '[ "$rc" -eq 1 ] && grep -qx "missing: strace" "$T/out"'
+CLAUDE_SWITCH_SYSTEM=$T/checked PATH=$T/plain:$NOSTRACE "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: strace missing where nothing adds it is not due" '[ "$rc" -eq 0 ]'
+FAKE_SYSTEMCTL_FAIL=1 CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --check-root > "$T/out" 2>&1; rc=$?
+check "check-root: where no systemd runs it can't be" '[ "$rc" -eq 3 ] && grep -q "^No systemd runs on this machine" "$T/out"'
+"$INSTALL" --check-root --root > "$T/out" 2>&1; rc=$?
+check "--check-root and --root together: usage" '[ "$rc" -eq 2 ]'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]
