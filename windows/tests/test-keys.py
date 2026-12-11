@@ -487,7 +487,8 @@ try:
     fresh("empty")
     P.settings.write_text("", encoding="utf-8")
     run("b@example.com")
-    check("empty settings: a login switch leaves it alone", live_access() == "B-access" and P.settings.stat().st_size == 0)
+    check("empty settings: a login switch puts no gateway entry there",
+          live_access() == "B-access" and list(read(P.settings).get("env", {})) == ["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"])
     run("gw2")
     check("empty settings: a key switch fills it", env_of("ANTHROPIC_AUTH_TOKEN") == "G2-secret")
     check("empty settings: then marked", marked("gw2"))
@@ -549,7 +550,8 @@ try:
     # A gateway that takes its key in headers.
     fresh("headers")
     write(P.settings, {"env": {"ANTHROPIC_BASE_URL": "https://hdr.example",
-                               "ANTHROPIC_CUSTOM_HEADERS": "x-portkey-api-key: H-secret", "ENABLE_TOOL_SEARCH": "true"}})
+                               "ANTHROPIC_CUSTOM_HEADERS": "x-portkey-api-key: H-secret", "ENABLE_TOOL_SEARCH": "true",
+                               "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG": "1"}})
     before = P.settings.read_bytes()
     run("b@example.com")
     check("headers no account keeps: no refusal", live_access() == "B-access")
