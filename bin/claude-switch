@@ -337,6 +337,8 @@ A switch to a gateway key puts its entries in the env of ~/.claude/settings.json
 claude.ai account empties them again, which running sessions follow too. The model of
 settings.json new sessions start on follows the claude.ai account then: a model of the gateway
 there becomes the claude.ai one of its family, opus, fable, sonnet or haiku as its name says. A
+running session on a model of the gateway moves to its family too, at its empty prompt: claude-switch
+types /model there in its tmux pane, or has the claude-switch-remote service do it outside tmux. A
 switch to an Anthropic API key also approves it for Claude Code, as Use custom API key in /config
 does. claude.ai in Chrome and Claude Desktop stay on their account. A gateway key settings.json
 holds that no account keeps is kept as an account named after its gateway, which key import NAME
@@ -1207,7 +1209,8 @@ set_key_env() {
         "$account")
     # Back once: a key that comes some other way later never brings back values older than yours then.
     [ -n "${1:-}" ] || rm -f "$OWN_ENV"
-    if [ -n "$model" ] && [ "$model" != "$new_model" ]; then
+    # On a login, claude-switch remote moves such a session to the login's model (follow_model).
+    if [ -n "${1:-}" ] && [ -n "$model" ] && [ "$model" != "$new_model" ]; then
         warn "A running session that started on the model $model keeps it: /model in it picks another."
     fi
     # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
@@ -1244,22 +1247,31 @@ login_model() {
 # The model of settings.json, the one new sessions start on, once the machine is on a claude.ai login or a
 # long-lived token: a model name only a gateway serves, the one /model picked there for instance, becomes the model
 # of the same family the login serves (login_model), or goes when its name tells no family, for the account's
-# default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too.
+# default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too. The
+# running sessions follow at their prompt (model_follow).
 follow_model() {
-    local target model new
+    local target model="" new
     target=$(settings_target)
-    [ -s "$target" ] && [ -w "${target%/*}" ] || return 0
-    model=$(jq -r '.model // empty | strings' "$target" 2>/dev/null) || return 0
-    [ -n "$model" ] || return 0
-    new=$(login_model "$model") || return 0
-    # A running session on the model of the gateway keeps it, even with settings.json changed (Claude Code 2.1.345).
-    if [ -n "$new" ]; then
-        write_settings '.model = $new' --arg new "$new"
-        warn "New sessions start on $new, the claude.ai model of the gateway's $model. A running session on it keeps it: /model in it picks another."
-    else
-        write_settings 'del(.model)'
-        warn "New sessions start on the account's default model, as the gateway's $model names no family of Claude. A running session on it keeps it: /model in it picks another."
+    [ ! -s "$target" ] || model=$(jq -r '.model // empty | strings' "$target" 2>/dev/null) || model=""
+    if [ -n "$model" ] && [ -w "${target%/*}" ] && new=$(login_model "$model"); then
+        if [ -n "$new" ]; then
+            write_settings '.model = $new' --arg new "$new"
+            warn "New sessions start on $new, the claude.ai model of the gateway's $model."
+        else
+            write_settings 'del(.model)'
+            warn "New sessions start on the account's default model, as the gateway's $model names no family of Claude."
+        fi
     fi
+    model_follow "$model"
+}
+
+# A running session keeps its model whatever settings.json says (Claude Code 2.1.345): claude-switch remote moves each
+# one on a model only the gateway served to the claude.ai model of its family, at its prompt, by /model (usage.py remote
+# restore). BEFORE is the model of settings.json before the switch, the one of a session that sent nothing yet. BEFORE
+model_follow() {
+    [ -x "$USAGE_HELPER" ] || return 0
+    "$USAGE_HELPER" remote save --model="$1" 9>&- 2>/dev/null || return 0
+    remote_follow
 }
 
 # FILE PREVIOUS
@@ -1908,15 +1920,20 @@ remote_follow() {
 # Runs /remote-control in each session remote_save remembered with it, once it dropped Remote Control, at its prompt
 # or mid-turn, and /after-switch in every one, then says where Remote Control is back and where it isn't.
 cmd_remote() {
-    local outcome name back=0 lost=() names
+    local outcome name back=0 lost=() stuck=() names
     [ $# -eq 0 ] || die "Usage: claude-switch remote"
     [ -x "$USAGE_HELPER" ] || return 0
     while IFS=$'\t' read -r outcome name; do
         case $outcome in
             back) back=$((back + 1)) ;;
             lost) lost+=("$name") ;;
+            stuck) stuck+=("$name") ;;
         esac
     done < <("$USAGE_HELPER" remote restore 2>/dev/null || true)
+    if [ "${#stuck[@]}" -gt 0 ]; then
+        names=$(printf '%s, ' "${stuck[@]}")
+        notify "The gateway's model stays in ${names%, }" "Run /model in the session to pick a model of this account."
+    fi
     if [ "${#lost[@]}" -gt 0 ]; then
         names=$(printf '%s, ' "${lost[@]}")
         notify "Remote Control is off in ${names%, }" "Run /remote-control in the session to bring it back on this account."

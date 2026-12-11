@@ -285,6 +285,10 @@ MUTANTS = [
     ("model-of-the-login-moved", "switch", "keys",
      '    if name in ("default", "best", "opusplan", "opus", "fable", "sonnet", "haiku") or name.startswith("claude-"):\n',
      '    if name in ("default", "best", "opusplan"):\n'),
+    # A running session follows too, at its prompt, by claude-switch remote (usage.py, shared with the shell script).
+    ("model-sessions-left-behind", "switch", "keys", "    model_follow(model)\n", ""),
+    ("model-followed-without-before", "switch", "keys", 'usage_helper("remote", "save", f"--model={before}")',
+     'usage_helper("remote", "save", "--model=")'),
     ("key-half-switch-on-read-only", "switch", "keys", "    if key is not None:\n        require_writable_settings()\n", ""),
     ("key-unkept-overwritten-by-key", "switch", "keys",
      "def switch_to_key(file, account):\n    require_kept_key()\n", "def switch_to_key(file, account):\n"),

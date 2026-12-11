@@ -15,11 +15,19 @@ exits Claude Code. Continue, and don't ask again opens its confirmation, Go Back
 closes the question and the held message goes, and Enter on Go Back comes back to the rows. What was exited, picked
 or sent astray stays in the pane.
 
+A pane with model takes /model as Claude Code 2.1.345 does: text typed goes at the cursor, in place of the hint the
+prompt shows when hint is true, Backspace takes back the letter before the cursor, and Enter on /model ALIAS sets the
+model, or first opens the dialog that asks whether to switch while the conversation is cached when warm is true, where
+Enter takes Yes. Setting it writes /model and what it said in the transcript, and the model in settings.json, the
+value of writes in place of ALIAS when there is one, none for default.
+
 panes.json: {"%1": {"pane_pid": PID, "x": 2, "y": 10, "mode": "0", "line": "the cursor line", "screen": "what the pane
 shows, its cursor line when it's not there", "record": "PATH", "reconnects": true, "listens": true, "off_at": SECONDS,
 "asks": "the screen of another dialog", "stubborn": false, "bridge": "the bridgeSessionId a reconnect sets",
-"question": {"open": true, "started": "EMAIL", "logged": "EMAIL", "rows": [...], "chosen": 0}}, ...}
+"question": {"open": true, "started": "EMAIL", "logged": "EMAIL", "rows": [...], "chosen": 0}, "hint": false,
+"model": {"transcript": "PATH", "settings": "PATH", "warm": false, "writes": "MODEL"}}, ...}
 """
+import datetime
 import json
 import os
 import pathlib
@@ -102,6 +110,66 @@ def ask(pane, session, key):
         pane.setdefault("astray", []).append(key)
 
 
+def set_model(pane, session, alias):
+    """/model ALIAS takes: what Claude Code writes in the transcript and settings.json, and the prompt empty again."""
+    model = pane["model"]
+    stamp = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    with open(model["transcript"], "a") as transcript:
+        for content in ("<command-name>/model</command-name>\n            <command-message>model</command-message>\n"
+                        f"            <command-args>{alias}</command-args>",
+                        "<local-command-stdout>Set model to `Opus 5.5` and saved as your default for new sessions"
+                        "</local-command-stdout>"):
+            transcript.write(json.dumps({"type": "user", "timestamp": stamp, "isSidechain": False,
+                                         "message": {"role": "user", "content": content}}) + "\n")
+    settings = json.loads(pathlib.Path(model["settings"]).read_text())
+    written = model.get("writes", alias)
+    if written == "default":
+        settings.pop("model", None)
+    else:
+        settings["model"] = written
+    pathlib.Path(model["settings"]).write_text(json.dumps(settings))
+    pane.pop("screen", None)
+    pane["line"], pane["x"] = MARK + chr(0xA0), 2
+    pane["models"] = pane.get("models", []) + [alias]
+    session.update(status="idle", statusUpdatedAt=int(time.time() * 1000))
+    session.pop("waitingFor", None)
+
+
+def model_keys(pane, session, keys):
+    """KEYS at the prompt of a pane with model, as Claude Code 2.1.345 takes them. True when it took them."""
+    content = "" if pane.get("hint") else pane["line"].replace(chr(0xA0), " ")[2:]
+    position = pane["x"] - 2
+    if keys[:1] == ["-l"]:
+        pane["line"] = f"{MARK} {content[:position]}{keys[1]}{content[position:]}"
+        pane["x"] += len(keys[1])
+        pane.pop("hint", None)
+        return True
+    if keys and all(key == "BSpace" for key in keys):
+        for _ in keys:
+            if position > 0:
+                content, position = content[:position - 1] + content[position:], position - 1
+        pane["line"], pane["x"] = (f"{MARK} {content}" if content else MARK + chr(0xA0)), position + 2
+        return True
+    if keys == ["Enter"] and pane.get("switching"):
+        set_model(pane, session, pane.pop("switching"))
+        return True
+    if keys == ["Enter"] and content.startswith("/model "):
+        alias = content[len("/model "):]
+        if not pane["model"].get("warm"):
+            set_model(pane, session, alias)
+            return True
+        pane["switching"] = alias
+        pane["screen"] = "\n".join([
+            f"{MARK} first question", "", "  Switch model?", "  Your next response will be slower and use more tokens", "",
+            "  This conversation is cached for the current model. Switching to Opus 5.5 means the full history gets"
+            " re-read.", "", f"  {MARK} 1. Yes, switch to Opus 5.5", "    2. No, go back", "",
+            "  enter to confirm · esc to cancel"])
+        pane["line"], pane["x"] = f"  {MARK} 1. Yes, switch to Opus 5.5", 4
+        session.update(status="waiting", waitingFor="dialog open", statusUpdatedAt=int(time.time() * 1000))
+        return True
+    return False
+
+
 def open_question(pane, session):
     """The question opens: Remote Control goes off and the session waits on it."""
     pane["question"].update(open=True, chosen=0, confirm=None)
@@ -137,7 +205,10 @@ elif arguments[0] == "send-keys" and record is not None:
     key = arguments[-1]
     session = json.loads(record.read_text())
     before = (json.dumps(session), json.dumps(pane))
-    if pane.get("question", {}).get("open"):
+    if pane.get("model") is not None and not pane.get("question", {}).get("open") and "closed" not in pane \
+            and model_keys(pane, session, arguments[arguments.index("-t") + 2:]):
+        pass
+    elif pane.get("question", {}).get("open"):
         # The question takes the keys.
         ask(pane, session, key)
     elif "closed" in pane:

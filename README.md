@@ -139,8 +139,8 @@ Nothing more to do. When Claude Desktop is installed, it follows the switch.
 After a switch to another claude.ai account, claude-switch brings Remote Control back in the sessions that
 run in tmux, and asks each of them for its last reply again, which the Claude app may miss. For those in
 another terminal, over SSH or in the terminal of VS Code, install the claude-switch-remote service, which
-runs as root to press the keys there, and answers Claude Code's question about the account there with
-`strace`, as in tmux:
+runs as root to press the keys there, answers Claude Code's question about the account there with `strace`,
+and types `/model` there after a switch that leaves a gateway key, as in tmux:
 
 ```bash
 sudo ./install.sh --root
@@ -296,7 +296,9 @@ A switch to a key puts its entries in `settings.json`, and a switch to a claude.
 again. Running sessions follow both ways. On a claude.ai account, the `model` of `settings.json` that new
 sessions start on follows too: a model of the gateway, `vertex_ai/claude-opus-5-5[1m]` for instance, becomes
 the claude.ai one of its family, `opus[1m]`, by the first of `opus`, `fable`, `sonnet` and `haiku` its name
-holds, and one whose name holds none goes, for the account's default. A switch to an Anthropic API key also
+holds, and one whose name holds none goes, for the account's default. A running session on a model of the
+gateway moves the same way at its empty prompt, where claude-switch types `/model` and the alias, in tmux and
+through the claude-switch-remote service outside it. A switch to an Anthropic API key also
 approves it for Claude Code, as **Use custom API key** in `/config` does, since an interactive session uses no
 key it hasn't approved.
 While a key is among the accounts, claude-switch also sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in that
@@ -418,6 +420,11 @@ report a problem.
   changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
   turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change
   its words or turn it off.
+- After a switch that leaves a gateway key, each running session it can reach on a model only the gateway
+  serves gets `/model` and the claude.ai model of its family typed at its empty prompt, which also saves that
+  model for new sessions, so claude-switch puts back the `model` of `settings.json` after it. A session with
+  text left at its prompt, or outside tmux without the service, keeps the gateway's model, and a notification
+  names it.
 - What a subscription has left comes from an endpoint Anthropic doesn't document. When it changes, `list`
   shows `-` and automatic switching moves on only when a session meets a limit.
 - Automatic switching wakes a session through a `StopFailure` hook with `asyncRewake`, checked with Claude

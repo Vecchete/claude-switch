@@ -155,6 +155,16 @@ the Claude app shows the last reply, and a session a usage limit stopped carries
 it asks in `~/.claude/skills/after-switch/SKILL.md`, or turn it off: bind `ctrl+x ctrl+r` to `null` in the `Chat`
 context of `~/.claude/keybindings.json`. See [switch.md](switch.md#the-last-reply-again).
 
+### `The gateway's model stays in NAMES`
+
+After a switch that left a gateway key, the notification names the sessions `claude-switch remote` couldn't
+move to the claude.ai model of their family: one outside tmux without the claude-switch-remote service, one of
+Desktop or of an IDE, one with text left at its prompt or a dialog open for 15 minutes, or one where `/model`
+didn't take 3 times. Their next request asks for the model of the gateway, which the account doesn't serve, and
+fails with `There's an issue with the selected model`. Run `/model` in a session it names to pick a model of the
+account. Outside tmux, `journalctl -u 'claude-switch-remote@*'` says what the service typed and what it refused,
+and why. See [switch.md](switch.md#the-model-of-a-gateway).
+
 ### A session that met its usage limit doesn't carry on after the switch
 
 At the limit, Claude Code lets the turn wrap up, and the session ends it with what's done and what's left.

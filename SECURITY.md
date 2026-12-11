@@ -51,10 +51,18 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   runs `/after-switch`, a skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there,
   and one Claude never runs on its own. In tmux it does so only at the prompt of the session's own pane,
   out of copy mode.
+- After a switch that leaves a gateway for a claude.ai account or a long-lived token, it moves each running
+  session on a model only the gateway serves to the claude.ai model of its family: at its prompt, with nothing
+  typed there, it types `/model` and `opus`, `fable`, `sonnet`, `haiku` or `default`, letters alone, then Enter,
+  and Enter again only in the dialog that asks whether to switch while the conversation is cached, with its
+  `Yes, switch to ...` chosen. Where the prompt held text it takes back what it typed with Backspace and sends
+  nothing. `/model` also saves the model for new sessions, so it puts back the `model` of `settings.json` the
+  switch gave it, behind its link, with its mode, owner and group, unless another program changed it since.
 - Outside tmux, the optional claude-switch-remote service presses those keys. It runs as root, since only
   root can put a key in a terminal that isn't one's own, and anyone on the machine can ask it. It presses
   `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then `Ctrl+R`, or answers Claude Code's question about the account
-  with `Ctrl+N`, `Ctrl+P` and Enter, and nothing else, only when all of these hold:
+  with `Ctrl+N`, `Ctrl+P` and Enter, or types `/model`, a space and one of `opus`, `fable`, `sonnet`, `haiku`
+  and `default`, Enter and Backspace as below, and nothing else, only when all of these hold:
   - the session runs as the user who asks, read from the socket, is called `claude`, and started when
     the request says, so a pid used again is never taken for it,
   - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode,
@@ -68,6 +76,11 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   row names two of the accounts claude-switch keeps, then on `Continue` beside `Go Back`, and only once the
   screen stayed as it was read. In another dialog it takes its one key back with `Ctrl+P`. It never presses
   Esc, and what it reads goes nowhere but into the choice of the next key.
+
+  For `/model` it reads the same way. `/model` must show at the start of an empty prompt, with `/model` chosen
+  in the list of commands Claude Code shows, and the alias right after it, or every letter it typed is taken
+  back with Backspace and nothing is sent. Enter goes once the screen stayed as it was read, and a second
+  Enter only on `Yes, switch to ...` in the dialog that asks whether to switch, beside `No, go back`.
 
   systemd runs it with no capability but `CAP_SYS_ADMIN`, `CAP_SYS_PTRACE` and `CAP_DAC_OVERRIDE`, no
   network, no home folders, a read-only system and pseudo-terminals as its only devices. Every press, every

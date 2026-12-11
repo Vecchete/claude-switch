@@ -40,11 +40,15 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           what list --json says of each account, from the readings kept, as a JSON
                                           array: its kind, what a person reads of it, whether it has room and why
                                           not, its limits or its budget, when it was read, never a secret
-    usage.py remote save                  remember the running sessions before a switch to another claude.ai
+    usage.py remote save [--model BEFORE] remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
                                           /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
-                                          skill of Claude Code, when it isn't there or is an earlier version's
+                                          skill of Claude Code, when it isn't there or is an earlier version's.
+                                          With --model, once the machine left a gateway for a claude.ai login or a
+                                          long-lived token, remember every running session for restore to move off
+                                          the gateway's model, with BEFORE, the model of settings.json before the
+                                          switch, and the one settings.json has now
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
                                           Remote Control there and turned it off, and the session takes keys: at its
                                           prompt, idle or with a command of its own running in the background, or
@@ -55,13 +59,21 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           close with Escape the dialog of Remote Control the key opened anyway.
                                           Elsewhere rename a session that was given a name on claude.ai once Remote
                                           Control is back, with the login of the account the machine is on.
+                                          After a switch that left a gateway, move each session on a model only the
+                                          gateway serves to the alias of its family a login serves, opus, fable,
+                                          sonnet or haiku, or default: type /model and the alias at its empty prompt
+                                          in its tmux pane, Yes in the dialog Claude Code opens first while the
+                                          conversation is cached, or have the service do it outside tmux, then put
+                                          back the model of settings.json, which /model changes too.
                                           Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
                                           shows its last reply again, or carries on with the work a usage limit
-                                          stopped. Answer Claude Code's question about the account, when it names
+                                          stopped, and after a switch that only left a gateway in a session an error
+                                          stopped since. Answer Claude Code's question about the account, when it names
                                           two accounts kept here, as the user would: Continue, and don't ask again,
                                           then Continue, in tmux on what the pane shows, outside tmux through the
                                           service, which reads what the session draws. Prints back, lost or told, a
-                                          tab and the name of each session, exit 1 when another restore runs
+                                          tab and the name of each session, and stuck where the gateway's model
+                                          stays, exit 1 when another restore runs
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
                                           a long-lived token. One name a line, exit 1 when there are none
@@ -195,6 +207,24 @@ to repeat yet, say so in one line.
 EARLIER_MESSAGES = {"25d2d7ee3973259294e9cbaa9d8698e1f42c55cc5c0e9edad87374dcadea8ec6"}
 # The claude-switch-remote service, which runs as root: only root can press a key in a session outside tmux.
 REMOTE_SOCKET = os.environ.get("CLAUDE_SWITCH_REMOTE_SOCKET") or "/run/claude-switch-remote.sock"
+# Once the machine left a gateway for a claude.ai login or a long-lived token, a running session on a model only the
+# gateway serves moves to the model of its family the login serves, as the model of settings.json does: /model and its
+# alias, typed at the session's prompt. Claude Code keeps a session's model whatever settings.json says (2.1.345). The
+# aliases it resolves itself stay, and so do Anthropic's claude- models. The alias goes without [1m]: Opus 5.5 and
+# Sonnet 5.5 have the longer context of their own, and what is typed stays letters, which no dialog takes for an answer.
+FAMILIES = ("opus", "fable", "sonnet", "haiku")
+ALIASES = ("default", "best", "opusplan") + FAMILIES
+SETTINGS = HOME / ".claude" / "settings.json"
+PROJECTS = HOME / ".claude" / "projects"
+SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+# How much of the end of a transcript is read for the last request of its conversation.
+TRANSCRIPT_TAIL = 4 * 1024 * 1024
+# What Claude Code 2.1.337 and later say once /model switched, in the session and its transcript, and the dialog it opens
+# first while the conversation is cached for the model it leaves: its title, and its first row, chosen, which goes on.
+MODEL_SET = "Set model to"
+MODEL_QUESTION = "Switch model?"
+MODEL_YES = re.compile(r"(?:\d+\. )?Yes, switch to \S")
 
 
 def now_ms():
@@ -1480,6 +1510,230 @@ def tell(entry):
     return prompt_of(pane, entry.get("pid")) is not None and press_chord(pane, "C-r")
 
 
+def login_alias(model):
+    """The alias of /model that takes the place of MODEL, a model only a gateway serves, on a claude.ai login: the first
+    family of opus, fable, sonnet and haiku its name holds, or default for a name that holds none. None for an alias
+    Claude Code resolves itself and for a claude- model of Anthropic's, which stay, and for no model."""
+    if not isinstance(model, str) or not model.strip():
+        return None
+    name = model.strip()
+    if name.endswith("[1m]"):
+        name = name[:-len("[1m]")]
+    if name in ALIASES or name.startswith("claude-"):
+        return None
+    return next((family for family in FAMILIES if family in name.lower()), "default")
+
+
+def transcript_of(session):
+    """The transcript of the conversation SESSION is on, None while it has none."""
+    identifier = session.get("sessionId")
+    if not isinstance(identifier, str) or not SESSION_ID.fullmatch(identifier):
+        return None
+    return next(iter(sorted(PROJECTS.glob(f"*/{identifier}.jsonl"))), None)
+
+
+def last_entries(path):
+    """The entries at the end of the transcript PATH, the last first."""
+    try:
+        with open(path, "rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(size - TRANSCRIPT_TAIL, 0))
+            lines = handle.read().split(b"\n")
+    except (OSError, TypeError):
+        return
+    # The first line read can be cut.
+    for line in reversed(lines[1:] if size > TRANSCRIPT_TAIL else lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            yield entry
+
+
+def local_command(entry):
+    """The text of ENTRY when it is a command run in the session, as /model, or what such a command said."""
+    content = (entry.get("message") or {}).get("content") if entry.get("type") == "user" else None
+    if not isinstance(content, str) or entry.get("isSidechain"):
+        return None
+    return content if content.startswith(("<command-name>", "<local-command-")) else None
+
+
+def started_with(pid):
+    """The model the process PID was started with, by --model, None without one."""
+    try:
+        arguments = pathlib.Path(f"/proc/{int(pid)}/cmdline").read_bytes().decode(errors="replace").split("\0")
+    except (OSError, TypeError, ValueError):
+        return None
+    for index, argument in enumerate(arguments):
+        if argument == "--model" and index + 1 < len(arguments):
+            return arguments[index + 1] or None
+        if argument.startswith("--model="):
+            return argument.partition("=")[2] or None
+    return None
+
+
+def running_model(session, before=None):
+    """The model SESSION runs on: the model of the last request of its conversation, or the one a /model run since set,
+    as its transcript has them. A session that sent none yet runs on the model it was started with, else BEFORE, the
+    model of settings.json before the switch. None when nothing tells, as after a row picked in the list of /model,
+    which the transcript names as a person reads it."""
+    path = transcript_of(session)
+    taken = False
+    for entry in last_entries(path) if path else ():
+        kind = entry.get("type")
+        if kind == "api-request" and entry.get("querySource") == "repl_main_thread":
+            model = (entry.get("params") or {}).get("model")
+            return model if isinstance(model, str) and model else None
+        # A transcript of before the requests were written: the model the reply was asked of.
+        if kind == "assistant" and not entry.get("isSidechain") and isinstance(entry.get("requestedModel"), str):
+            return entry["requestedModel"] or None
+        command = local_command(entry)
+        if command is None:
+            continue
+        if command.startswith("<local-command-stdout>") and MODEL_SET in command:
+            taken = True
+        elif "<command-name>/model</command-name>" in command and taken:
+            found = COMMAND_ARGS.search(command)
+            return (found.group(1).strip() or None) if found else None
+    return started_with(session.get("pid")) or before
+
+
+def model_set(session, alias, since):
+    """True once the transcript of SESSION says /model ALIAS set its model, run at the time SINCE, in milliseconds, or
+    later."""
+    path = transcript_of(session)
+    taken = False
+    for entry in last_entries(path) if path else ():
+        when = epoch_ms(entry.get("timestamp"))
+        if when is not None and when < since - 2000:
+            return False
+        command = local_command(entry)
+        if command is None:
+            continue
+        if command.startswith("<local-command-stdout>") and MODEL_SET in command:
+            taken = True
+        elif "<command-name>/model</command-name>" in command:
+            found = COMMAND_ARGS.search(command)
+            return taken and found is not None and found.group(1).strip() == alias
+    return False
+
+
+def stopped_since(session, since):
+    """True when the last turn of SESSION ended on an error of the API at the time SINCE, in milliseconds, or later: the
+    model of the gateway it went on asking for, refused by the login, or a limit."""
+    path = transcript_of(session)
+    for entry in last_entries(path) if path else ():
+        if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or local_command(entry):
+            continue
+        when = epoch_ms(entry.get("timestamp"))
+        return entry.get("type") == "assistant" and entry.get("isApiErrorMessage") is True \
+            and when is not None and when >= since - 2000
+    return False
+
+
+def settings_model():
+    """The model of settings.json, the one new sessions start on: None without one, False when it can't be read."""
+    data = load(os.path.realpath(SETTINGS))
+    if data is None:
+        return False
+    model = data.get("model")
+    return model if isinstance(model, str) and model else None
+
+
+def put_back_model(typed, target):
+    """/model TYPED also saved TYPED as the model new sessions start on: settings.json gets back TARGET, the model the
+    switch gave it, None for none, unless another program or the user changed it since. It's written behind its link,
+    with its mode, owner and group, under the lock of the accounts, as claude-switch writes it. False while a switch
+    holds the accounts, for a try later."""
+    if target is False or (target is not None and not isinstance(target, str)):
+        return True
+    path = pathlib.Path(os.path.realpath(SETTINGS))
+    with remote_lock(".lock") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        data = load(path)
+        current = data.get("model") if data is not None else False
+        if current != (None if typed == "default" else typed) or current == target:
+            return True
+        if target is None:
+            data.pop("model", None)
+        else:
+            data["model"] = target
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        try:
+            info = os.stat(path)
+            with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.chmod(temporary, stat.S_IMODE(info.st_mode))
+            try:
+                os.chown(temporary, info.st_uid, info.st_gid)
+            except OSError:
+                pass
+            os.replace(temporary, path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+    return True
+
+
+def pane_line(pane, row):
+    """The text of the row ROW of PANE, None when tmux can't say."""
+    line = tmux("capture-pane", "-p", "-t", pane, "-S", str(row), "-E", str(row))
+    return None if line is None else line.rstrip("\n").replace(chr(0xA0), " ").rstrip()
+
+
+def type_model(pane, pid, alias):
+    """Types /model ALIAS in PANE, which runs the Claude Code of PID, where its cursor waits at the start of the prompt,
+    nothing typed there, a hint of Claude Code's aside, then Enter: True once sent. Where it finds the prompt was not
+    empty, it takes back what it typed and sends nothing."""
+    cursor = cursor_of(pane, pid)
+    line = pane_line(pane, cursor[1]) if cursor else None
+    prompt = next((mark for mark in PROMPTS if line is not None and (line == mark or line.startswith(f"{mark} "))),
+                  None)
+    if prompt is None or cursor[0] != len(prompt) + 1:
+        return False
+    text = f"/model {alias}"
+    if tmux("send-keys", "-t", pane, "-l", text) is None:
+        return False
+    # Text and Enter that arrive together read as a paste, which Claude Code doesn't send.
+    time.sleep(0.5)
+    cursor = cursor_of(pane, pid)
+    if cursor is None or pane_line(pane, cursor[1]) != f"{prompt} {text}" or cursor[0] != len(prompt) + 1 + len(text):
+        tmux("send-keys", "-t", pane, *["BSpace"] * len(text))
+        return False
+    return tmux("send-keys", "-t", pane, "Enter") is not None
+
+
+def model_question(pane, pid):
+    """True when PANE shows the dialog /model opens while the conversation is cached for the model it leaves, its Yes
+    chosen, while it runs the Claude Code of PID, out of copy mode."""
+    screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    lines = [line.replace(chr(0xA0), " ").strip() for line in (screen or "").splitlines()]
+    if MODEL_QUESTION not in lines:
+        return False
+    below = lines[len(lines) - 1 - lines[::-1].index(MODEL_QUESTION):]
+    chosen = next((line[2:] for line in below if line.startswith(f"{PROMPTS[0]} ")), "")
+    return MODEL_YES.match(chosen) is not None
+
+
+def model_from_root(pid, start, alias):
+    """Has the claude-switch-remote service run /model ALIAS in the session PID that started at START, outside tmux:
+    True once it says the model is set. It types at the prompt only where nothing was typed, and says Yes in the dialog
+    of /model, on what the session draws."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            # It waits for what the session draws after each key.
+            connection.settimeout(60)
+            connection.connect(REMOTE_SOCKET)
+            connection.sendall(f"{int(pid)} {int(start)} m {alias}\n".encode())
+            answer = connection.makefile("rb").readline()
+    except (OSError, TypeError, ValueError):
+        return False
+    return answer.strip() == b"switched"
+
+
 def remote_lock(name):
     STORE.mkdir(mode=0o700, parents=True, exist_ok=True)
     return open(os.open(STORE / name, os.O_WRONLY | os.O_CREAT, 0o600), "w")
@@ -1490,18 +1744,27 @@ def command_remote_save(arguments):
     whether it has Remote Control on, which the switch takes from it. A session still waiting from a switch before
     stays as it was, unless it has Remote Control on again. Binds the keys that bring Remote Control back and run
     /after-switch, and writes /after-switch when it isn't there: Claude Code reads both before the sessions are idle
-    again."""
+    again. With --model, once the machine left a gateway for a login, each running session is remembered to move off
+    the model of the gateway, with the model settings.json had before, BEFORE, and the one the switch gave it: a
+    session the switch didn't otherwise remember gets /after-switch only once an error stopped its turn since."""
     now = now_ms()
+    following = arguments.model is not None
+    target = settings_model() if following else False
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = {entry.get("pid"): entry for entry in (load(REMOTE) or {}).get("sessions", []) if isinstance(entry, dict)}
         for session in running_sessions():
             remote = isinstance(session.get("bridgeSessionId"), str)
             waiting = kept.get(session.get("pid"))
-            if remote or waiting is None or waiting.get("start") != session.get("procStart"):
+            fresh = waiting is None or waiting.get("start") != session.get("procStart")
+            if fresh or (remote and not following):
                 kept[session.get("pid")] = {"pid": session.get("pid"), "start": session.get("procStart"),
                                             "pane": pane_of(session), "name": name_of(session), "since": now,
-                                            "remote": remote, "off": False, "typed": None, "tries": 0}
+                                            "remote": remote and not following, "off": False, "typed": None,
+                                            "tries": 0, "tell": not following}
+            if following:
+                kept[session.get("pid")].update(model="due", before=arguments.model or None, target=target,
+                                                model_since=now, alias=None, model_typed=None, model_tries=0)
         write_private(REMOTE, {"sessions": list(kept.values())})
     if kept and key_bindings(write=True)[TELL] == "bound":
         write_message()
@@ -1519,21 +1782,80 @@ def command_remote_held(arguments):
 
 
 def remote_step(entry, now):
-    """Moves one remembered session on: Remote Control first where the switch took it, then /after-switch. Returns
-    back, lost, told or gone once it's done with, None while it waits."""
+    """Moves one remembered session on: Remote Control first where the switch took it, then off the model of the
+    gateway the machine left, then /after-switch. Returns back, lost, told or gone once it's done with, None while it
+    waits."""
     session = live_session(SESSIONS / f"{entry.get('pid')}.json")
     if session is None or session.get("procStart") != entry.get("start"):
         return "gone"
     if answer_question(entry, session, now):
         return None
-    if entry.get("remote", True) and entry.get("back") is None:
+    if entry.get("remote", True) and entry.get("back") is None and entry.get("ended") is None:
         outcome = remote_control_step(entry, session, now)
-        if outcome != "back":
+        if outcome == "back":
+            entry["back"] = now
+            rename(entry, session)
+            return None
+        if outcome is None or entry.get("model") != "due":
             return outcome
-        entry["back"] = now
-        rename(entry, session)
-        return None
+        # Said once the model followed too.
+        entry["ended"] = outcome
+    if entry.get("model") == "due":
+        outcome = model_step(entry, session, now)
+        if outcome is None:
+            return None
+        entry["model"] = outcome
+        if outcome == "moved":
+            entry["model_moved"] = now
+    if entry.get("ended") is not None:
+        return entry["ended"]
     return tell_step(entry, session, now)
+
+
+def model_step(entry, session, now):
+    """Moves the session of ENTRY off the model of the gateway the machine left, once it waits at its prompt: /model and
+    the alias of its family the login serves (login_alias), typed in its tmux pane where nothing is typed at its prompt,
+    or by the claude-switch-remote service outside tmux, and Yes in the dialog Claude Code opens first while the
+    conversation is cached for the model it leaves. Then settings.json gets back the model the switch gave it, which
+    /model changes too. Returns moved, kept or lost once done with, None while it waits."""
+    pane, alias, typed = entry.get("pane"), entry.get("alias"), entry.get("model_typed")
+    if typed is not None:
+        if model_set(session, alias, typed):
+            return "moved" if put_back_model(alias, entry.get("target", False)) else None
+        if pane and session.get("status") == "waiting" and session.get("waitingFor") == OPEN_DIALOG \
+                and (entry.get("model_yes") or 0) < REMOTE_TRIES and model_question(pane, entry.get("pid")):
+            # The dialog of /model opens on Yes.
+            tmux("send-keys", "-t", pane, "Enter")
+            entry["model_yes"] = (entry.get("model_yes") or 0) + 1
+            return None
+        if now - typed <= REMOTE_BACK * 1000:
+            return None
+    elif alias is None or entry.get("model_seen") != session.get("statusUpdatedAt"):
+        # What the session runs on, read again whenever its status changed: a turn may have moved it meanwhile.
+        alias = login_alias(running_model(session, entry.get("before")))
+        entry.update(alias=alias, model_seen=session.get("statusUpdatedAt"))
+    if alias is None:
+        return "kept"
+    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:
+        # It waits on you, for as long as you're away maybe: the wait starts again once you answered.
+        entry["model_asked"] = now
+    if now - max(entry.get("model_since") or now, entry.get("model_asked") or 0) > REMOTE_WAIT * 1000 \
+            or (entry.get("model_tries") or 0) >= REMOTE_TRIES:
+        return "lost"
+    if session.get("status") not in AT_PROMPT or now - (entry.get("model_tried") or 0) < REMOTE_BACK * 1000:
+        return None
+    if pane:
+        sent = type_model(pane, entry.get("pid"), alias)
+    elif root_service() and own_terminal(session.get("pid")):
+        sent = model_from_root(entry.get("pid"), entry.get("start"), alias)
+    else:
+        return "lost"
+    # Text typed at the prompt is waited out, a command that didn't take counts.
+    entry["model_tried"] = now_ms()
+    if sent:
+        entry["model_typed"] = entry["model_tried"]
+        entry["model_tries"] = (entry.get("model_tries") or 0) + 1
+    return None
 
 
 def remote_control_step(entry, session, now):
@@ -1580,11 +1902,15 @@ def remote_control_step(entry, session, now):
 
 def tell_step(entry, session, now):
     """Runs /after-switch in the session of ENTRY once it waits at its prompt, a few seconds after Remote Control came
-    back, or after the switch where it wasn't on. Nothing goes to a session used meanwhile: what it does shows as it
-    happens. Returns back for a session that had Remote Control, told or gone for another, once it's done with, None
+    back and its model moved, or after the switch where neither was due. Nothing goes to a session used meanwhile: what
+    it does shows as it happens. Returns back for a session that had Remote Control, told or gone for another, once it's done with, None
     while it waits."""
     done = "back" if entry.get("back") is not None else "gone"
     told = entry.get("told")
+    # After a switch that left the account as it was, only a session that an error stopped since the switch goes on.
+    if told is None and not entry.get("tell", True) \
+            and not stopped_since(session, entry.get("model_since") or entry.get("since", now)):
+        return done
     if told is not None and ((session.get("statusUpdatedAt") or 0) >= told
                              or session.get("status") not in AT_PROMPT):
         # It took: the session started a turn since.
@@ -1596,7 +1922,8 @@ def tell_step(entry, session, now):
     # Outside tmux only the root service can press the key, in a session on a terminal of its own.
     if not entry.get("pane") and not (root_service() and own_terminal(session.get("pid"))):
         return done
-    ready = entry["back"] if entry.get("back") is not None else entry.get("since", now)
+    moments = [moment for moment in (entry.get("back"), entry.get("model_moved")) if moment is not None]
+    ready = max(moments) if moments else entry.get("since", now)
     tells = entry.get("tells") or 0
     if told is not None and now - told <= REMOTE_BACK * 1000:
         return None
@@ -1630,7 +1957,10 @@ def command_remote_restore(arguments):
                     outcome = remote_step(entry, now_ms())
                     if outcome is None:
                         waiting.append(entry)
-                    elif outcome != "gone":
+                        continue
+                    if entry.get("model") == "lost":
+                        print(f"stuck\t{entry.get('name')}", flush=True)
+                    if outcome != "gone":
                         print(f"{outcome}\t{entry.get('name')}", flush=True)
                 if waiting:
                     write_private(REMOTE, {"sessions": waiting})
@@ -1673,6 +2003,7 @@ def main(argv):
     remote = commands.add_parser("remote")
     remote.add_argument("step", choices=("save", "restore", "held"))
     remote.add_argument("--all", action="store_true")
+    remote.add_argument("--model")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
         return {"save": command_remote_save, "restore": command_remote_restore,

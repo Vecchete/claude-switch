@@ -173,6 +173,39 @@ words of an earlier version, which a switch replaces. Those words, from 23/11/20
 that wrapped up at its usage limit send its wrap-up again instead of carrying on. To turn `/after-switch` off, bind
 `ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`.
 
+### The model of a gateway
+
+A switch that leaves a [gateway key](gateway-keys.md) for a claude.ai account or a long-lived token gives the
+`model` of `settings.json` the claude.ai model of its family. A running session keeps the model it runs on,
+whatever `settings.json` says, and its next request on a model only the gateway serves fails with `There's an
+issue with the selected model`. So `claude-switch remote` moves the running sessions too, after that switch, after
+the removal of the key in use, and after a switch between two claude.ai accounts.
+
+It reads the model each session runs on in its transcript: the model of the last request of the conversation, or
+the one a `/model` there set since. For a session that sent nothing yet, the model it was started with, or the one
+`settings.json` had before the switch. A model only a gateway serves takes the alias of its family, the first of
+`opus`, `fable`, `sonnet` and `haiku` its name holds, or `default` when it holds none:
+`vertex_ai/claude-opus-5-5` becomes `opus`, `router/auto` becomes `default`. An alias of Claude Code and a `claude-`
+model of Anthropic's stay as they are, so a switch between two claude.ai accounts changes no session's model.
+
+Once the session waits at its prompt, with nothing typed there, claude-switch types `/model` and the alias, then
+Enter, and says Yes in the dialog Claude Code opens first while the conversation is cached for the model it leaves.
+The alias goes without `[1m]`: Opus 5.5 and Sonnet 5.5 have the longer context of their own, and what is typed
+stays letters, which no dialog takes for an answer.
+
+- In tmux, it types in the pane of the session. When the prompt holds text, not a hint of Claude Code's, it takes
+  back what it typed, sends nothing, and tries again a little later.
+- Outside tmux, the [claude-switch-remote service](#the-claude-switch-remote-service) does it, on what the
+  session draws: `/model` must show at the start of an empty prompt, with `/model` chosen in the list of
+  commands, and the alias right after it, before Enter goes.
+
+`/model` also saves the alias as the model new sessions start on, so claude-switch puts back the `model` the
+switch gave `settings.json`, unless something else changed it since. A session whose turn an error stopped after
+the switch, the request with the gateway's model for one, then gets [`/after-switch`](#the-last-reply-again) and
+carries on. After a switch to another claude.ai account every session gets it, after its model. A notification
+names the sessions whose model claude-switch couldn't change, outside tmux without the service, or with text left
+at the prompt for 15 minutes: `/model` in them picks one of the account.
+
 ### The claude-switch-remote service
 
 On Linux, putting a key in a terminal that isn't your own takes root: the `TIOCSTI` call needs
@@ -193,14 +226,16 @@ and 3 where no systemd runs, for a program that installs claude-switch and its s
 
 It's a socket of systemd, `/run/claude-switch-remote.sock`, which starts the service for each request.
 Any user may ask, and only for a session of their own. It presses `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then
-`Ctrl+R`, or answers Claude Code's question about the account with `Ctrl+N`, `Ctrl+P` and Enter as above,
-never anything else, and only in a Claude Code session of the user who asks, in the foreground of a terminal
-of that user that waits for keys, and only when no program of another user runs on that terminal. The
-question takes `strace`, which `sudo ./install.sh --root` installs with apt-get when it's missing: without
-it, the question waits on you. The service runs under systemd, which WSL starts once `systemd=true` is under
-`[boot]` in `/etc/wsl.conf`, after `wsl --shutdown` in Windows. A service installed before `/after-switch`
-presses `Ctrl+Q` only, and one installed before 08/12/2026 doesn't answer the question: update it with the
-same `sudo ./install.sh --root`.
+`Ctrl+R`, or answers Claude Code's question about the account with `Ctrl+N`, `Ctrl+P` and Enter as above, or
+types `/model` and an alias at an empty prompt, as [above](#the-model-of-a-gateway), with Enter, and Backspace
+for what it typed where the prompt held text, never anything else, and only in a Claude Code session of the
+user who asks, in the foreground of a terminal of that user that waits for keys, and only when no program of
+another user runs on that terminal. The question and `/model` take `strace`, which `sudo ./install.sh --root`
+installs with apt-get when it's missing: without it, the question waits on you, and a session keeps the
+gateway's model. The service runs under systemd, which WSL starts once `systemd=true` is under `[boot]` in
+`/etc/wsl.conf`, after `wsl --shutdown` in Windows. A service installed before `/after-switch` presses
+`Ctrl+Q` only, one installed before 08/12/2026 doesn't answer the question, and one installed before
+12/12/2026 doesn't run `/model`: update it with the same `sudo ./install.sh --root`.
 [SECURITY.md](../SECURITY.md) lists every check. What it pressed, answered and refused goes to the journal:
 
 ```bash

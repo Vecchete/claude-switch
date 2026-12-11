@@ -3,15 +3,16 @@
 session belongs to, or answers Claude Code's question about the account there. claude-switch binds Ctrl+X Ctrl+Q to
 /remote-control and Ctrl+X Ctrl+R to /after-switch, and has them pressed in a session outside tmux once it switched to
 another claude.ai account: the first where the switch took Remote Control, then the second. Claude Code 2.1.337 and
-later can then ask, in a session that started on another account, whether it goes on with this one. Only
-CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), and only CAP_SYS_PTRACE can read what a
-program of another user draws there, so this runs as root: systemd starts it for each connection to the
+later can then ask, in a session that started on another account, whether it goes on with this one. Once a switch
+left a gateway, it runs /model and an alias of claude.ai's models there, for a session on a model only the gateway
+serves. Only CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), and only CAP_SYS_PTRACE can
+read what a program of another user draws there, so this runs as root: systemd starts it for each connection to the
 claude-switch-remote socket, with the connection as its standard input and output.
 
 The request is one line, PID, START and a letter: the pid of the session, its start time, field 22 of /proc/PID/stat,
-and r for Ctrl+R, nothing or q for Ctrl+Q, or a and the emails of the accounts kept, separated by commas, for the
-question. The answer is one line: pressed, answered, or refused and why. It presses those keys and nothing else, and
-only when
+and r for Ctrl+R, nothing or q for Ctrl+Q, a and the emails of the accounts kept, separated by commas, for the
+question, or m and opus, fable, sonnet, haiku or default for /model. The answer is one line: pressed, answered,
+switched, or refused and why. It presses those keys and nothing else, and only when
 - the process runs as the user who asks, read from the socket, is called claude and started at START,
 - its controlling terminal is a pseudo-terminal of that user, where it is the foreground,
 - the terminal is in raw mode, as Claude Code keeps it while it reads keys,
@@ -26,7 +27,15 @@ one before drew: Ctrl+N down the list, which wraps around, until it marks the ro
 Enter there, Ctrl+P in the confirmation that row opens until it marks Continue beside Go Back, and Enter there. An
 Enter goes only once the screen stayed as it was read. The first Ctrl+N shows which dialog is open: in another one,
 Ctrl+P puts its choice back, and nothing more goes. It never presses Escape, which exits Claude Code.
+
+/model goes the same way, as Claude Code 2.1.345 draws it: /model typed, which must show at the start of an empty
+prompt with /model chosen in the list of commands, then a space and the alias, which must follow it there, then Enter
+once the screen stayed as it was read. Where the prompt held text, what was typed is taken back, one Backspace a
+letter, and nothing is sent. Claude Code then says it set the model, or first asks whether to switch, while the
+conversation is cached for the model it leaves, on a list whose Yes is chosen, where Enter goes once that is what it
+drew.
 """
+import contextlib
 import fcntl
 import os
 import re
@@ -53,6 +62,17 @@ STATE = os.environ.get("RUNTIME_DIRECTORY") or "/run/claude-switch-remote"
 REQUEST = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20})(?: ([qr]))?\n?")
 # The question, answered for a move between two of the emails the request ends with, the accounts kept.
 QUESTION = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20}) a ([!-~]{1,4000})\n?")
+# /model and the alias of claude.ai's model a session moves to off a gateway's: letters alone, which no dialog takes
+# for an answer.
+MODEL = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20}) m (opus|fable|sonnet|haiku|default)\n?")
+# Where the text of an empty prompt starts, after its mark and a space, what Claude Code says once /model set the
+# model, and the dialog it opens first: its title, its row that goes on, chosen, and the one that goes back.
+PROMPT_TEXT = 2
+MODEL_SET = "Set model to"
+MODEL_QUESTION = "Switch model?"
+MODEL_YES = re.compile(r"(?:\d+\. )?Yes, switch to \S")
+MODEL_NO = re.compile(r"(?:\d+\. )?No, go back")
+BACKSPACE = b"\x7f"
 LONGEST = 4096
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w", re.ASCII)
 # Claude Code's question when a session goes on with another account than the one it started on, 2.1.337 and later,
@@ -191,9 +211,10 @@ def press(fd, terminal, session, uid, pid, start, second):
         os.close(fd)
 
 
-def cells(data):
+def cells(data, cursor=None):
     """What DATA writes on a terminal: for each row it writes on, the character it leaves in each column it writes. The
-    rows and the columns count from where the cursor was, until DATA puts it at a place of its own."""
+    rows and the columns count from where the cursor was, until DATA puts it at a place of its own. CURSOR, a list,
+    gets where DATA leaves the cursor, row and column."""
     text = data.decode("utf-8", "replace")
     rows, row, column, saved, position = {}, 0, 0, (0, 0), 0
     while position < len(text):
@@ -246,6 +267,8 @@ def cells(data):
             rows.setdefault(row, {})[column] = character
             column += 2 if unicodedata.east_asian_width(character) in "WF" else 1
         position += 1
+    if cursor is not None:
+        cursor[:] = [row, column]
     return rows
 
 
@@ -368,6 +391,22 @@ class Screen:
             raise Refused("kernel") from None
         return self.drawn(DRAWN)
 
+    def type(self, keys):
+        """Puts KEYS in the session one byte after the other, as they come when typed fast, while it is the process that
+        started at START, the foreground of its terminal, with no process of another user there: what it drew then.
+        Raises Refused."""
+        self.drawn(0.05)
+        if not same(self.pid, self.start, self.terminal):
+            raise Refused("foreground")
+        if users_on(self.terminal, self.session) != {self.uid}:
+            raise Refused("others")
+        for key in keys:
+            try:
+                fcntl.ioctl(self.fd, termios.TIOCSTI, bytes((key,)))
+            except OSError:
+                raise Refused("kernel") from None
+        return self.drawn(DRAWN)
+
     def close(self):
         if self.tracer is not None and self.tracer.poll() is None:
             self.tracer.send_signal(signal.SIGINT)
@@ -417,16 +456,83 @@ def answer_question(fd, terminal, session, uid, pid, start, kept):
         screen.close()
 
 
+def written(data):
+    """The text DATA writes, its rows one after the other, each run of spaces one space."""
+    rows = cells(data)
+    return " ".join(" ".join("".join(line.get(place, " ") for place in range(max(line) + 1)).split())
+                    for _, line in sorted(rows.items()) if line)
+
+
+def model_asked(data):
+    """True when DATA draws the dialog /model opens while the conversation is cached for the model it leaves: its title,
+    its Yes marked, alone, and its No. Its rows are read each on its own: the row below the one marked can be written
+    from past the column of the mark."""
+    rows = cells(data)
+    marks = [(row, column) for row, line in rows.items() for column, character in line.items() if character == MARK]
+    if len(marks) != 1:
+        return False
+    row, column = marks[0]
+
+    def text(line, start=0):
+        return " ".join("".join(line.get(place, " ") for place in range(start, max(line) + 1)).split()) if line else ""
+
+    others = [text(line) for place, line in rows.items() if place != row]
+    return MODEL_YES.match(text(rows[row], column + 1)) is not None and MODEL_QUESTION in others \
+        and any(MODEL_NO.fullmatch(line) for line in others)
+
+
+def typed_at(data, text, start):
+    """True when DATA shows TEXT typed at the column START of the row it leaves the cursor on, right before it."""
+    cursor = []
+    rows = cells(data, cursor)
+    row, column = cursor
+    line = rows.get(row, {})
+    return column == start + len(text) and "".join(line.get(start + index, "") for index in range(len(text))) == text
+
+
+def switch_model(fd, terminal, session, uid, pid, start, alias):
+    """Runs /model ALIAS in the session, on the terminal terminal_of opened, the terminal of SESSION, at its empty prompt:
+    what it types must show there, then Enter, and Yes in the dialog of /model when it asks first. Where the prompt held
+    text, what it typed is taken back. Raises Refused."""
+    screen = Screen(fd, terminal, session, uid, pid, start)
+    typed = 0
+    try:
+        drawing = screen.type(b"/model")
+        typed = len("/model")
+        chosen, _ = marked(drawing)
+        if not typed_at(drawing, "/model", PROMPT_TEXT) or not re.match(r"/model(\s|$)", chosen or ""):
+            raise Refused("prompt")
+        drawing = screen.type(f" {alias}".encode())
+        typed += len(f" {alias}")
+        if not typed_at(drawing, f" {alias}", PROMPT_TEXT + len("/model")):
+            raise Refused("prompt")
+        drawing = screen.press(ENTER, steady=True)
+        typed = 0
+        if model_asked(drawing):
+            drawing = screen.press(ENTER, steady=True)
+        if MODEL_SET not in written(drawing):
+            raise Refused("screen")
+    except Refused:
+        if typed:
+            # Nothing was sent: what was typed goes, the text the prompt held stays.
+            with contextlib.suppress(Refused):
+                screen.type(BACKSPACE * typed)
+        raise
+    finally:
+        screen.close()
+
+
 def answer(uid, request):
     match = REQUEST.fullmatch(request)
     question = None if match else QUESTION.fullmatch(request)
+    model = None if match or question else MODEL.fullmatch(request)
     kept = set(question.group(3).decode().split(",")) if question else set()
-    if (match or question) is None or not all(EMAIL.fullmatch(email) for email in kept):
+    if (match or question or model) is None or not all(EMAIL.fullmatch(email) for email in kept):
         print(f"refused (request) for uid {uid}", file=sys.stderr)
         return "refused request"
-    found = match or question
+    found = match or question or model
     pid, start = int(found.group(1)), found.group(2).decode()
-    letter = "a" if question else (match.group(3) or b"q").decode()
+    letter = "a" if question else "m" if model else (match.group(3) or b"q").decode()
     os.makedirs(STATE, mode=0o700, exist_ok=True)
     with open(os.path.join(STATE, "lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -446,6 +552,8 @@ def answer(uid, request):
             try:
                 if question:
                     answer_question(fd, terminal, session, uid, pid, start, kept)
+                elif model:
+                    switch_model(fd, terminal, session, uid, pid, start, model.group(3).decode())
                 else:
                     press(fd, terminal, session, uid, pid, start, SECOND[letter])
             finally:
@@ -456,6 +564,9 @@ def answer(uid, request):
     if question:
         print(f"answered the question about the account for uid {uid}, pid {pid}", file=sys.stderr)
         return "answered"
+    if model:
+        print(f"ran /model {model.group(3).decode()} for uid {uid}, pid {pid}", file=sys.stderr)
+        return "switched"
     print(f"pressed Ctrl+X Ctrl+{letter.upper()} for uid {uid}, pid {pid}", file=sys.stderr)
     return "pressed"
 

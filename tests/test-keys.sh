@@ -278,11 +278,13 @@ check "a moved URL: the switch goes on" 'grep -q "Switched to gw2" "$T/out"'
 "$SCRIPT" gw1 >/dev/null 2>&1
 check "a moved URL: kept by its key" '[ "$(env_of ANTHROPIC_BASE_URL)" = https://gw1-moved.example ]'
 
-# A running session keeps the ANTHROPIC_MODEL it started on.
+# A running session keeps the ANTHROPIC_MODEL it started on: at a switch to another key the switch says so, and on a
+# login claude-switch remote moves it to the login's model.
 fresh model
 set_env '.env.ANTHROPIC_MODEL = "vertex/main" | .env.ANTHROPIC_DEFAULT_OPUS_MODEL = "vertex/opus[1m]"'
 "$SCRIPT" a@example.com > "$T/out" 2>&1
-check "a key's ANTHROPIC_MODEL: a switch says running sessions keep it" 'grep -q "started on the model vertex/main keeps it" "$T/out"'
+check "a key's ANTHROPIC_MODEL: nothing said at a switch to a login, where running sessions follow" \
+    '! grep -q "started on the model vertex/main keeps it" "$T/out"'
 # claude --resume and --continue bring back the model of the conversation, without the [1m].
 check "a gateway's model names: a switch says resumed conversations keep theirs" \
     'grep -qF "A conversation resumed with claude --resume or --continue keeps the model it used, vertex/main, vertex/opus, vertex/sonnet: /model in it picks another." "$T/out"'
@@ -299,8 +301,8 @@ set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
 chmod 640 "$SETTINGS"
 "$SCRIPT" a@example.com > "$T/out" 2>&1
 check "a gateway's model: the login's of its family, its [1m] kept" '[ "$(jq -r .model "$SETTINGS")" = "opus[1m]" ]'
-check "a gateway's model: said, with what a running session on it does" \
-    'grep -qF "New sessions start on opus[1m], the claude.ai model of the gateway'"'"'s vertex_ai/claude-opus-5-5[1m]. A running session on it keeps it: /model in it picks another." "$T/out"'
+check "a gateway's model: said" \
+    'grep -qxF "claude-switch: New sessions start on opus[1m], the claude.ai model of the gateway'"'"'s vertex_ai/claude-opus-5-5[1m]." "$T/out"'
 check "a gateway's model: the rest of settings.json stays, and its mode" \
     '[ "$(jq -r .env.ENABLE_TOOL_SEARCH "$SETTINGS")" = true ] && [ "$(stat -c %a "$SETTINGS")" = 640 ]'
 "$SCRIPT" a@example.com > "$T/out" 2>&1
@@ -335,6 +337,31 @@ done
 set_env '.model = "vertex_ai/claude-opus-5-5"'
 "$SCRIPT" key remove gw1 > "$T/out" 2>&1
 check "the key in use removed: the login's opus" '[ "$(jq -r .model "$SETTINGS")" = opus ]'
+
+# Running sessions follow too, at their prompt (Lucas, 2026-12-11): each switch that leaves a key for a login or a
+# long-lived token, or moves between logins, has the usage helper remember them with the model settings.json had before,
+# for claude-switch remote to move each one off the gateway's model, and starts it. A switch to a key leaves them alone.
+# A stand-in of the helper logs what it's asked.
+fresh model-follow
+mkdir -p "$HOME/.local/share/claude-switch"
+printf '#!/bin/sh\necho "$*" >> %q\n' "$T/helper" > "$HOME/.local/share/claude-switch/usage.py"
+chmod +x "$HOME/.local/share/claude-switch/usage.py"
+asked() { grep -c -xF -- "$1" "$T/helper" 2>/dev/null || true; }
+set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
+"$SCRIPT" a@example.com >/dev/null 2>&1
+check "a key left for the login: the sessions remembered to follow, with the model before" \
+    '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m]")" = 1 ]'
+: > "$T/helper"
+"$SCRIPT" b@example.com >/dev/null 2>&1
+check "between two logins: remembered too, here with the model of a login" \
+    '[ "$(asked "remote save --model=opus[1m]")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
+: > "$T/helper"
+"$SCRIPT" gw1 >/dev/null 2>&1
+check "to a key: nothing to follow" '! grep -q -- --model "$T/helper"'
+set_env 'del(.model)'
+"$SCRIPT" key remove gw1 >/dev/null 2>&1
+check "the key in use removed: remembered, with no model before" '[ "$(asked "remote save --model=")" = 1 ]'
+rm -f "$HOME/.local/share/claude-switch/usage.py"
 
 # Every model name Claude Code reads belongs to the key: kept with it, emptied when the machine leaves it.
 fresh every-model

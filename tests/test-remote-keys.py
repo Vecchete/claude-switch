@@ -161,6 +161,89 @@ with open(log, "ab", buffering=0) as keys:
             else:
                 events.write(f"astray {byte:02x}\n")
 '''
+# Claude Code's prompt as 2.1.345 draws it in a terminal of 44 rows, for /model: what is typed goes at the cursor and
+# shows from the column after the mark of the prompt, the cursor put after it, with the list of commands above while
+# it is the start of one, the first marked, and Backspace takes back the letter before the cursor. Enter on /model and
+# an alias says the model is set. ARGV[2] says what else it does: draft holds abc at the prompt, the cursor after it,
+# and start the same, the cursor before it; warm asks first whether to switch, its Yes chosen; other opens another
+# dialog instead; refusing says the model is not found; shifted shows what is typed further right, as another layout
+# would; doubled takes a space for two. It logs each read of its terminal, and in ARGV[1].events what each key did.
+MODEL_STANDIN = r'''
+import os, sys, tty
+log, mode = sys.argv[1:3]
+tty.setraw(0)
+MARK = chr(0x276F)
+ROW = 37
+COMMANDS = ["/model", "/auto-mode-setup", "/effort", "/update-config", "/code-review"]
+buffer = "abc" if mode in ("draft", "start") else ""
+cursor = 0 if mode == "start" else len(buffer)
+START = 4 if mode == "shifted" else 2
+screen = "prompt"
+events = open(log + ".events", "a", buffering=1)
+
+
+def at(row, column, text):
+    return f"\x1b[{row + 1};{column + 1}H{text}"
+
+
+def prompt():
+    shown = [name for name in COMMANDS if name.startswith(buffer)] if buffer.startswith("/") and " " not in buffer else []
+    text = at(ROW, START, buffer + "\x1b[7m \x1b[27m") + "\x1b[K"
+    for index in range(5):
+        line = f"{MARK if index == 0 else ' '} {shown[index]:<28}A command" if index < len(shown) else ""
+        text += at(ROW - 6 + index, 2, line) + "\x1b[K"
+    return text + at(ROW, START + cursor, "")
+
+
+def set_model(alias):
+    events.write(f"set {alias}\n")
+    os.write(1, (at(20, 0, f"{MARK} /model {alias}") + at(21, 2, "⎿  Set  model to Opus 5.5 and saved as your "
+                 "default for new sessions")).encode())
+
+
+with open(log, "ab", buffering=0) as keys:
+    keys.write(f"ready {os.getpid()}\n".encode())
+    while True:
+        data = os.read(0, 64)
+        if not data:
+            break
+        keys.write(f"{data.hex()}\n".encode())
+        for byte in data:
+            if screen == "dialog" and byte == 0x0D:
+                set_model(alias)
+                screen = "prompt"
+            elif screen != "prompt":
+                events.write(f"astray {byte:02x}\n")
+            elif byte == 0x7F:
+                if cursor:
+                    buffer, cursor = buffer[:cursor - 1] + buffer[cursor:], cursor - 1
+                events.write("backspace\n")
+            elif byte == 0x0D:
+                events.write(f"enter {buffer}\n")
+                if not buffer.startswith("/model "):
+                    continue
+                alias, buffer, cursor = buffer[len("/model "):], "", 0
+                if mode == "warm":
+                    screen = "dialog"
+                    # The row below the one marked is written from past the column of the mark, as 2.1.345 does.
+                    os.write(1, (at(30, 2, "Switch model?") + at(31, 2, "Your next response will be slower")
+                                 + at(35, 2, f"{MARK} 1. Yes, switch to Opus 5.5") + at(36, 4, "2. No, go back")
+                                 + at(38, 2, "enter to confirm")).encode())
+                elif mode == "other":
+                    screen = "other"
+                    os.write(1, (at(35, 2, f"{MARK} 1. Use usage credits") + at(36, 2, "  2. Switch to default")).encode())
+                elif mode == "refusing":
+                    os.write(1, at(21, 2, f"Model {alias} not found").encode())
+                else:
+                    set_model(alias)
+            elif 0x20 <= byte < 0x7F:
+                typed = "  " if mode == "doubled" and byte == 0x20 else chr(byte)
+                buffer, cursor = buffer[:cursor] + typed + buffer[cursor:], cursor + len(typed)
+            else:
+                events.write(f"astray {byte:02x}\n")
+        if screen == "prompt":
+            os.write(1, prompt().encode())
+'''
 # A process of the user ARGV[2] whose controlling terminal has the number ARGV[1], in a devpts of its own mounted at
 # /dev/pts, as a container has. It writes its pid to ARGV[3] once it's there.
 FOREIGN = '''
@@ -226,7 +309,8 @@ class Bench:
         self.masters = []
 
     def program(self, name, source=STANDIN):
-        folder = self.root / ("question" if source is QUESTION_STANDIN else "plain")
+        folder = self.root / ("question" if source is QUESTION_STANDIN else "model" if source is MODEL_STANDIN
+                              else "plain")
         folder.mkdir(exist_ok=True)
         os.chmod(folder, 0o755)
         path = folder / name
@@ -377,6 +461,7 @@ def main():
         try:
             run(bench)
             run_question(bench)
+            run_model(bench)
         finally:
             bench.close()
     if not CAPABLE:
@@ -577,6 +662,63 @@ def run_question(bench):
     bench.ask(f"{pid} {start} a {kept}\n")
     answer, _ = bench.ask(f"{pid} {start} a {kept}\n")
     check("the question again at once: refused", answer == "refused again")
+
+
+def run_model(bench):
+    """/model and the alias of claude.ai's model, once a switch left a gateway: typed at an empty prompt only, each part
+    on what the one before drew, taken back where the prompt held text, and Yes where Claude Code asks first."""
+    for alias in ("opus[1m]", "vertex_ai/claude-opus-5-5", "Opus", "opus haiku"):
+        answer, _ = bench.ask(f"{os.getpid()} 1 m {alias}\n")
+        check(f"/model {alias}: refused, letters of an alias of claude.ai alone", answer == "refused request")
+
+    def ask(mode, alias="opus"):
+        pid, start, log = bench.session(mode=mode, source=MODEL_STANDIN)
+        answer, said = bench.ask(f"{pid} {start} m {alias}\n")
+        return answer, said, bytes.fromhex("".join(keys(log))), events(log), pid
+
+    if not TRACEABLE:
+        answer, _, typed, _, _ = ask("empty")
+        check("/model: refused before a key where strace can't read the session",
+              answer in ("refused trace", "refused kernel", "refused strace") and typed == b"")
+        return
+    seen = []
+    answer, said, typed, done, pid = ask("empty")
+    seen += done
+    check("/model: set at an empty prompt", answer == "switched" and typed == b"/model opus\r"
+          and done[-1:] == ["set opus"])
+    check("/model: the journal says where it ran", f"ran /model opus for uid {USER}, pid {pid}" in said)
+    answer, _, typed, done, _ = ask("warm", "default")
+    seen += done
+    check("/model: Yes where Claude Code asks first, while the conversation is cached",
+          answer == "switched" and typed == b"/model default\r\r" and done[-1:] == ["set default"])
+    answer, _, typed, done, _ = ask("draft")
+    seen += done
+    check("/model: over text at the prompt, what it typed taken back, nothing sent",
+          answer == "refused prompt" and typed == b"/model" + b"\x7f" * 6 and not any("enter" in e for e in done))
+    answer, _, typed, done, _ = ask("start")
+    seen += done
+    check("/model: before text at the prompt, what it typed taken back, nothing sent",
+          answer == "refused prompt" and typed == b"/model" + b"\x7f" * 6 and not any("enter" in e for e in done))
+    answer, _, typed, done, _ = ask("shifted")
+    seen += done
+    check("/model: where it doesn't show at the start of the prompt, taken back, nothing sent",
+          answer == "refused prompt" and typed == b"/model" + b"\x7f" * 6 and not any("enter" in e for e in done))
+    answer, _, typed, done, _ = ask("doubled")
+    seen += done
+    check("/model: where the alias doesn't show right after it, taken back, nothing sent",
+          answer == "refused prompt" and typed == b"/model opus" + b"\x7f" * 11
+          and not any("enter" in e for e in done))
+    answer, _, typed, done, _ = ask("other")
+    seen += done
+    check("/model: no Enter into another dialog it opened", answer == "refused screen" and typed == b"/model opus\r")
+    answer, _, typed, done, _ = ask("refusing")
+    seen += done
+    check("/model that doesn't take: refused", answer == "refused screen" and typed == b"/model opus\r")
+    check("/model: nothing astray", not [event for event in seen if event.startswith("astray")])
+    pid, start, log = bench.session(mode="empty", source=MODEL_STANDIN)
+    bench.ask(f"{pid} {start} m opus\n")
+    answer, _ = bench.ask(f"{pid} {start} m opus\n")
+    check("/model again at once: refused", answer == "refused again")
 
 
 if __name__ == "__main__":

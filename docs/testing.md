@@ -24,7 +24,7 @@ tests/run.sh switch keys     # some of them
 | `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status`, and `~/.claude.json` and the login behind symbolic links, shared in a group |
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
 | `test-keys.sh` | `keys` | Gateway keys and long-lived tokens: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
-| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions |
+| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions, and the running sessions after a switch: Remote Control, `/after-switch`, and `/model` off a gateway's model, in stand-in tmux panes that take `/model` as 2.1.345 does |
 | `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
 | `test-protocol.py` | `protocol` | The protocol other programs drive claude-switch with: every answer of a command with `--json` against `docs/protocol.schema.json`, its exit status and its code, `add` and its refusals, the groups `own` and `proxy` and the entries of `settings.json` each owns both ways of a mode switch and back, ids, a store another run holds, a store of an earlier version, and the sign-in `login start` leads, with a stand-in `claude auth login` on a pseudo-terminal |
 | `test-prompt.sh` | `prompt` | The list `claude-switch` opens in a terminal, driven by its keys through `script`: choosing, switching, moving the accounts and keeping their order, the checkboxes, `a`, `r` and `d`, Esc, Ctrl+D and Ctrl+C, how it draws over itself, in a narrow terminal and with `TERM=dumb` |
@@ -35,7 +35,7 @@ tests/run.sh switch keys     # some of them
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
 | `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs, a stand-in `apt-get` and `sudo` for the packages it installs where they're missing, and the service of root under a scratch root |
-| `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, the keys themselves, and Claude Code's question about the account answered on what a stand-in of it draws, as 2.1.339 draws it |
+| `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, the keys themselves, Claude Code's question about the account answered on what a stand-in of it draws, as 2.1.339 draws it, and `/model` typed at the prompt of a stand-in that draws it as 2.1.345 does |
 
 ## Running them in a container
 
@@ -147,6 +147,19 @@ real services and apps:
   the `model` `vertex_ai/claude-opus-5-5[1m]` of `settings.json` goes on asking for `vertex_ai/claude-opus-5-5`
   once that `model` is `opus[1m]` and the gateway's names are `""`. One started on `opus` moves to
   `claude-opus-5-5`.
+- Claude Code 2.1.345, the same way: its transcript writes an `api-request` with `querySource`
+  `repl_main_thread` and the model of the request before each request of the conversation, a failed one too,
+  whose `There's an issue with the selected model` leaves the hint `Once fixed, resend your message` at the
+  prompt, the cursor at its start. `/model opus` typed there, then Enter, first opened `Switch model?`, with
+  `1. Yes, switch to Opus 5.5` chosen above `2. No, go back`, while the conversation was cached for the model it
+  left, and Enter there said `Set model to Opus 5.5 and saved as your default for new sessions`, wrote `opus` as
+  the `model` of `settings.json`, kept its `env` as it was, and wrote the command and what it said in the
+  transcript. The next request asked for `claude-opus-5-5`. `/model default` took the `model` out of
+  `settings.json`. `usage.py remote restore` moved such a session in a tmux pane, put back `opus[1m]`, sent
+  `/after-switch`, left one on `opus` alone, and took back what it typed in front of text at another prompt.
+  The claude-switch-remote service did the same outside tmux, the next request on `claude-opus-5-5`, and over
+  text at the prompt took back what it typed and sent nothing. Each move along the prompt draws from the column
+  it changes, the row below the one marked in the dialog from past the column of its mark.
 - Claude Code 2.1.333: `claude auth status` says `api_key` for an `ANTHROPIC_API_KEY` approved, declined or never
   asked about, so the suites read the approval in `~/.claude.json` itself.
 - Claude Code 2.1.329 keeps its last reading of the usage of the account it's on in

@@ -204,6 +204,8 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.questions = set()
         self.unkept = set()
         self.emails = []
+        # m and an alias run /model in the sessions of MOVERS, which writes in their transcript what Claude Code does.
+        self.movers = {}
         super().__init__(str(path), RootRequest)
 
 
@@ -218,6 +220,20 @@ class RootRequest(socketserver.StreamRequestHandler):
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
+        if letter == "m":
+            self.server.emails.append((int(pid), emails))
+            transcript = self.server.movers.get(int(pid))
+            if transcript is None:
+                self.wfile.write(b"refused prompt\n")
+                return
+            with open(transcript, "a") as handle:
+                for content in (f"<command-name>/model</command-name>\n<command-args>{emails}</command-args>",
+                                "<local-command-stdout>Set model to `Opus 5.5` and saved as your default for new "
+                                "sessions</local-command-stdout>"):
+                    handle.write(json.dumps({"type": "user", "timestamp": iso(now_ms()),
+                                             "message": {"role": "user", "content": content}}) + "\n")
+            self.wfile.write(b"switched\n")
+            return
         if letter == "a":
             self.server.emails.append((int(pid), emails))
             if int(pid) not in self.server.questions:
@@ -867,6 +883,237 @@ def remote_checks(m, sessions):
         service.server_close()
 
 
+def model_checks(m, sessions):
+    """After a switch that left a gateway for a claude.ai login (Lucas, 2026-12-11: "take the current model running and
+    make the best effort conversion and then change the model in runtime ... if the model didn't change, in case of
+    Anthropic -> Anthropic then it simply doesn't change it"): each running session on a model only the gateway serves
+    gets /model and the alias of its family at its empty prompt, Yes where Claude Code asks first, and settings.json
+    gets back the model the switch gave it. One on an alias or on a model of Anthropic's is left as it is."""
+    fake = m.home.parent / "tmux-model"
+    fake.mkdir()
+    bin_folder = m.home.parent / "bin-model"
+    bin_folder.mkdir()
+    (bin_folder / "tmux").write_text((pathlib.Path(__file__).parent / "fake-tmux.py").read_text())
+    (bin_folder / "tmux").chmod(0o755)
+    service = RootService(m.home.parent / "remote-model.sock", sessions)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    env = {**m.env, "PATH": f"{bin_folder}:{m.env['PATH']}", "FAKE_TMUX": str(fake), "CLAUDE_SWITCH_REMOTE_DROP": "3",
+           "CLAUDE_SWITCH_REMOTE_BACK": "2", "CLAUDE_SWITCH_REMOTE_WAIT": "12", "CLAUDE_SWITCH_REMOTE_SETTLE": "1",
+           "CLAUDE_SWITCH_REMOTE_OFF": "1", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote-model.sock")}
+    settings = m.home / ".claude" / "settings.json"
+    keybindings = m.home / ".claude" / "keybindings.json"
+    keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {
+        "ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}}]}))
+    project = m.home / ".claude" / "projects" / "-work"
+    project.mkdir(parents=True)
+    told = [["C-x"], ["C-r"]]
+    names = ("fixed", "anthropic", "drafting", "cornered", "routed", "busy", "nowhere", "older", "fresh", "switched",
+             "changed")
+    processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
+    pids = {name: process.pid for name, process in processes.items()}
+    outside = ("elsewhere",)
+    masters = []
+    for name in outside:
+        pid, master = pty.fork()
+        if pid == 0:
+            try:
+                os.execvp("sleep", ["sleep", "300"])
+            finally:
+                os._exit(127)
+        pids[name] = pid
+        masters.append(master)
+    records, panes, transcripts = {}, {}, {}
+    empty = chr(0x276F) + chr(0xA0)
+    hint = chr(0x276F) + " Once fixed, resend your message"
+
+    def entry(kind, at, **fields):
+        return {"type": kind, "timestamp": iso(at), **fields}
+
+    def request(model, at):
+        return entry("api-request", at, querySource="repl_main_thread", params={"model": model})
+
+    def failed(at):
+        return entry("assistant", at, isApiErrorMessage=True, isSidechain=False,
+                     message={"model": "<synthetic>", "content": [{"type": "text", "text": "There's an issue"}]})
+
+    def session(name, model, pane=None, status="idle", line=empty, x=2, warm=False, writes=None, entries=None):
+        pid = pids[name]
+        identifier = f"{pid:08d}-0000-4000-8000-{name.encode().hex()[:12].ljust(12, '0')}"
+        transcripts[name] = project / f"{identifier}.jsonl"
+        at = now_ms() - 60000
+        lines = entries if entries is not None else [request(model, at), entry("assistant", at + 10, isSidechain=False,
+                                                                               requestedModel=model)]
+        transcripts[name].write_text("".join(json.dumps(item) + "\n" for item in lines))
+        record = {"pid": pid, "procStart": start_of(pid), "kind": "interactive", "status": status, "name": name,
+                  "sessionId": identifier, "statusUpdatedAt": now_ms()}
+        if pane:
+            record["tmux"] = f"claude-{name}:@1.{pane}"
+            panes[pane] = {"pane_pid": pid, "x": x, "y": 40, "mode": "0", "line": line, "hint": line == hint,
+                           "record": str(sessions / f"{pid}.json"), "listens": True,
+                           "model": {"transcript": str(transcripts[name]), "settings": str(settings), "warm": warm,
+                                     **({"writes": writes} if writes else {})}}
+        records[name] = sessions / f"{pid}.json"
+        records[name].write_text(json.dumps(record))
+
+    def update(name, **fields):
+        record = json.loads(records[name].read_text())
+        record.update(fields)
+        records[name].write_text(json.dumps(record))
+
+    def run(*arguments):
+        result = subprocess.run([sys.executable, "-I", str(HELPER), "remote", *arguments], env=env,
+                                capture_output=True, text=True, timeout=90)
+        return result.returncode, result.stdout
+
+    def restore(busy_until=None):
+        later = subprocess.Popen([sys.executable, "-I", str(HELPER), "remote", "restore"], env=env,
+                                 stdout=subprocess.PIPE, text=True)
+        if busy_until is not None:
+            time.sleep(busy_until)
+            update("busy", status="idle", statusUpdatedAt=now_ms())
+        out, _ = later.communicate(timeout=120)
+        return out, {}, [line.split("\t") for line in out.splitlines()]
+
+    def sent():
+        log = [json.loads(line) for line in (fake / "log").read_text().splitlines()] if (fake / "log").exists() else []
+        keys, statuses = {}, {}
+        for item in log:
+            if item["args"][0] == "send-keys":
+                keys.setdefault(item["args"][2], []).append(item["args"][3:])
+                statuses.setdefault(item["args"][2], []).append(item["status"])
+        return keys, statuses
+
+    def model_of():
+        return json.loads(settings.read_text()).get("model", "none")
+
+    typed = [["-l", "/model opus"], ["Enter"]]
+    try:
+        # The switch left the gateway: settings.json has the model of its family already, as the switch gives it.
+        settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": ""}, "model": "opus[1m]"}))
+        # On the gateway's model, where the request after the switch failed: the hint Claude Code shows then at its
+        # prompt, and the dialog it opens first while the conversation is cached.
+        session("fixed", "vertex_ai/claude-opus-5-5", "%41", line=hint, warm=True)
+        # Remote Control stays on through a switch that leaves the account as it was.
+        session("anthropic", "claude-opus-5-5", "%42")
+        update("anthropic", bridgeSessionId="session_live")
+        session("drafting", "vertex_ai/claude-opus-5-5", "%43", line=chr(0x276F) + " fix the tests", x=17)
+        session("cornered", "vertex_ai/claude-opus-5-5", "%44", line=chr(0x276F) + " abc")
+        session("routed", "router/auto", "%45")
+        session("busy", "vertex_ai/claude-sonnet-5-5", "%46", status="busy")
+        session("nowhere", "vertex_ai/claude-opus-5-5")
+        session("elsewhere", "vertex_ai/claude-haiku-5-5")
+        service.movers[pids["elsewhere"]] = transcripts["elsewhere"]
+        # Its last turn stopped on an error before the switch, a limit of the gateway say.
+        session("older", "vertex_ai/claude-opus-5-5", "%48",
+                entries=[request("vertex_ai/claude-opus-5-5", now_ms() - 60000), failed(now_ms() - 30000)])
+        # It sent nothing yet: the model settings.json had before the switch is its own.
+        session("fresh", None, "%49", entries=[])
+        # /model picked another model there since its last request.
+        session("switched", None, "%50", entries=[
+            request("vertex_ai/claude-opus-5-5", now_ms() - 60000),
+            entry("user", now_ms() - 50000, message={"content": "<command-name>/model</command-name>\n"
+                                                                "<command-args>sonnet</command-args>"}),
+            entry("user", now_ms() - 50000, message={"content": "<local-command-stdout>Set model to `Sonnet 5.5` and "
+                                                                "saved as your default</local-command-stdout>"})])
+        (fake / "panes.json").write_text(json.dumps(panes))
+        rc, _ = run("save", "--model=vertex_ai/claude-opus-5-5[1m]")
+        state = {item["name"]: item for item in json.loads((m.store / ".remote.json").read_text())["sessions"]}
+        check("remote save --model: every running session, to follow, with the model before and the one now",
+              rc == 0 and sorted(state) == sorted(records)
+              and all(item["model"] == "due" and item["before"] == "vertex_ai/claude-opus-5-5[1m]"
+                      and item["target"] == "opus[1m]" for item in state.values()))
+        check("remote save --model: no Remote Control to bring back, and /after-switch only after an error",
+              all(item["remote"] is False and item["tell"] is False for item in state.values()))
+        # The request the hook woke the session for went out after the switch, with the gateway's model.
+        with open(transcripts["fixed"], "a") as handle:
+            handle.write(json.dumps(request("vertex_ai/claude-opus-5-5", now_ms())) + "\n")
+            handle.write(json.dumps(failed(now_ms())) + "\n")
+        out, _, lines = restore(busy_until=4)
+        keys, statuses = sent()
+        shown = json.loads((fake / "panes.json").read_text())
+        check("remote restore: /model and its family at the empty prompt, Yes where Claude Code asks first",
+              keys.get("%41", [])[:3] == typed + [["Enter"]] and shown["%41"].get("models") == ["opus"])
+        check("remote restore: /after-switch once the model moved, where an error stopped the turn after the switch",
+              keys.get("%41", [])[3:] == told)
+        check("remote restore: settings.json gets back the model the switch gave it, which /model changed",
+              model_of() == "opus[1m]")
+        check("remote restore: nothing in a session on a model of Anthropic's", "%42" not in keys)
+        check("remote restore: nothing over text typed at the prompt", "%43" not in keys
+              and shown["%43"]["line"] == chr(0x276F) + " fix the tests")
+        check("remote restore: what it typed before text at the prompt taken back, and never sent",
+              keys.get("%44", [])[:2] == [["-l", "/model opus"], ["BSpace"] * len("/model opus")]
+              and ["Enter"] not in keys.get("%44", []) and shown["%44"]["line"] == chr(0x276F) + " abc")
+        check("remote restore: default for a model of the gateway whose name tells no family",
+              keys.get("%45") == [["-l", "/model default"], ["Enter"]] and shown["%45"].get("models") == ["default"])
+        check("remote restore: a busy session moves once it waits at its prompt",
+              keys.get("%46") == [["-l", "/model sonnet"], ["Enter"]] and set(statuses.get("%46", [])) == {"idle"})
+        check("remote restore: outside tmux the root service runs /model",
+              [(request[4], alias) for request, (_, alias) in zip(
+                  [request for request in service.requests if request[0] == pids["elsewhere"]],
+                  [item for item in service.emails if item[0] == pids["elsewhere"]])] == [("m", "haiku")])
+        check("remote restore: no /after-switch where the turn stopped before the switch",
+              keys.get("%48") == typed)
+        check("remote restore: a session that sent nothing yet runs on the model settings.json had before",
+              keys.get("%49") == typed)
+        check("remote restore: nothing where /model picked a model of the login since", "%50" not in keys)
+        stuck = sorted(name for outcome, name in lines if outcome == "stuck")
+        check("remote restore: stuck where the gateway's model stays, nothing reaches it or text waits at the prompt",
+              stuck == ["cornered", "drafting", "nowhere"])
+        check("remote restore: nothing left", not (m.store / ".remote.json").exists())
+
+        # A switch to another claude.ai account: the model first, then /after-switch, which goes to every session.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        settings.write_text(json.dumps({"model": "opus[1m]"}))
+        session("fixed", "vertex_ai/claude-opus-5-5", "%41")
+        session("anthropic", "claude-opus-5-5", "%42")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        run("save", "--model=")
+        state = {item["name"]: item for item in json.loads((m.store / ".remote.json").read_text())["sessions"]}
+        check("remote save --model after a save: Remote Control and /after-switch kept, the model to follow too",
+              all(item["tell"] is True and item["model"] == "due" and item["before"] is None
+                  for item in state.values()))
+        for name in ("fixed", "anthropic"):
+            update(name, bridgeSessionId=None)
+        restore()
+        keys, _ = sent()
+        check("remote restore: /model before /after-switch", keys.get("%41") == typed + told)
+        check("remote restore: /after-switch alone where the model stays", keys.get("%42") == told)
+        check("remote restore: settings.json gets back the model the switch gave it", model_of() == "opus[1m]")
+
+        # The model of settings.json changed since /model, by you or another program: it stays.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        session("changed", "vertex_ai/claude-opus-5-5", "%47", writes="haiku")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save", "--model=")
+        restore()
+        keys, _ = sent()
+        check("remote restore: settings.json kept where something else changed it since /model",
+              keys.get("%47") == typed and model_of() == "haiku")
+    finally:
+        for process in processes.values():
+            process.kill()
+            process.wait()
+        for name in outside:
+            try:
+                os.kill(pids[name], 9)
+                os.waitpid(pids[name], 0)
+            except OSError:
+                pass
+        for master in masters:
+            os.close(master)
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        service.shutdown()
+        service.server_close()
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1409,6 +1656,7 @@ def main():
         for path in sessions.glob("*.json"):
             path.unlink()
         remote_checks(m, sessions)
+        model_checks(m, sessions)
 
         # No token ever reaches the output.
         everything = "".join(m.run(*command)[1] + m.run(*command)[2] for command in

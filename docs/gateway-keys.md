@@ -183,20 +183,25 @@ longer context stays where Claude Code has it, `opus[1m]` and `sonnet[1m]`: `ver
 becomes `opus[1m]`, `vertex_ai/claude-haiku-5-5[1m]` becomes `haiku`. One whose name holds none, a router of
 the gateway for instance, goes, and new sessions start on the account's default. An alias of Claude Code
 (`default`, `best`, `opusplan`, `opus`, `fable`, `sonnet`, `haiku`) and a `claude-` model of Anthropic's
-stay, and so does any `model` at a switch to a key. The switch says what it changed. A session already
-running on the gateway's model keeps it, as below.
+stay, and so does any `model` at a switch to a key. The switch says what it changed.
 
 Running sessions follow the token and the URL at their next request. The model names follow at the next
-turn, through the aliases `sonnet`, `opus` and `haiku`. Four things don't follow:
+turn, through the aliases `sonnet`, `opus` and `haiku`. A session on a model of the gateway that is not an
+alias, the `model` of `settings.json` it started on, an `ANTHROPIC_MODEL` or one `/model` picked in it, keeps
+it whatever `settings.json` says: seen with Claude Code 2.1.345 against a stand-in API, a session started on
+`opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the gateway's names were emptied, one
+started on `vertex_ai/claude-opus-5-5[1m]` stayed on it. So after a switch to a claude.ai account or a
+long-lived token, `claude-switch remote` types `/model` and the alias of its family at the prompt of each
+running session it reaches, in tmux and through the claude-switch-remote service outside it, and puts back the
+`model` of `settings.json`, which `/model` changes too: [switch.md](switch.md#the-model-of-a-gateway) says how.
+Four things don't follow:
 
-- A turn already under way keeps the model it started with.
-- A session that started with an `ANTHROPIC_MODEL` keeps that model. The switch says so, and `/model`
-  in that session picks one of the new account.
-- A session on a model of the gateway that is not an alias, the `model` of `settings.json` it started on or
-  one `/model` picked in it, keeps it, even once the switch changed that `model`. The switch says so, and
-  `/model` in that session picks one of the new account. Seen with Claude Code 2.1.345 against a stand-in
-  API: a session started on `opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the
-  gateway's names were emptied, one started on `vertex_ai/claude-opus-5-5[1m]` stayed on it.
+- A turn already under way keeps the model it started with. Its next request fails on the gateway's model,
+  and the session moves once it waits at its prompt, then carries on with `/after-switch`.
+- A session claude-switch can't reach, outside tmux without the service or with text left at its prompt,
+  keeps the gateway's model. A notification names it, and `/model` in that session picks one of the account.
+- At a switch from a key to another key, a session that started with an `ANTHROPIC_MODEL` keeps that
+  model. The switch says so, and `/model` in that session picks one of the new key.
 - A conversation resumed with `claude --resume` or `claude --continue` goes on with the model it used,
   `vertex_ai/claude-opus-5-5` of a gateway for instance, which the account switched to may not serve: its
   request fails with `There's an issue with the selected model`. A switch that leaves model names behind

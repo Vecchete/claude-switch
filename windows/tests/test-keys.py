@@ -408,12 +408,13 @@ try:
     run("gw1")
     check("a moved URL: kept by its key", env_of("ANTHROPIC_BASE_URL") == "https://gw1-moved.example")
 
-    # A running session keeps the ANTHROPIC_MODEL it started on.
+    # A running session keeps the ANTHROPIC_MODEL it started on: at a switch to another key the switch says so, and on a
+    # login claude-switch remote moves it to the login's model.
     fresh("model")
     set_env(lambda data: data["env"].update(ANTHROPIC_MODEL="vertex/main", ANTHROPIC_DEFAULT_OPUS_MODEL="vertex/opus[1m]"))
     result = run("a@example.com")
-    check("a key's ANTHROPIC_MODEL: a switch says running sessions keep it",
-          "started on the model vertex/main keeps it" in out(result))
+    check("a key's ANTHROPIC_MODEL: nothing said at a switch to a login, where running sessions follow",
+          "started on the model vertex/main keeps it" not in out(result))
     # claude --resume and --continue bring back the model of the conversation, without the [1m].
     check("a gateway's model names: a switch says resumed conversations keep theirs",
           "A conversation resumed with claude --resume or --continue keeps the model it used, vertex/main, vertex/opus, "
@@ -432,9 +433,9 @@ try:
     set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5[1m]"))
     result = run("a@example.com")
     check("a gateway's model: the login's of its family, its [1m] kept", model_of() == "opus[1m]")
-    check("a gateway's model: said, with what a running session on it does",
-          "New sessions start on opus[1m], the claude.ai model of the gateway's vertex_ai/claude-opus-5-5[1m]. A running "
-          "session on it keeps it: /model in it picks another." in out(result))
+    check("a gateway's model: said",
+          "New sessions start on opus[1m], the claude.ai model of the gateway's vertex_ai/claude-opus-5-5[1m].\n"
+          in out(result))
     check("a gateway's model: the rest of settings.json stays", env_of("ENABLE_TOOL_SEARCH") == "true")
     result = run("a@example.com")
     check("a gateway's model: a second run changes nothing and says nothing of it",
@@ -467,6 +468,35 @@ try:
     set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5"))
     run("key", "remove", "gw1")
     check("the key in use removed: the login's opus", model_of() == "opus")
+
+    # Running sessions follow too, at their prompt: each switch that leaves a key for a login, or moves between logins,
+    # has the usage helper remember them with the model settings.json had before, for claude-switch remote to move each
+    # one off the gateway's model. A switch to a key leaves them alone. A stand-in of the helper logs what it's asked.
+    fresh("model-follow")
+    asked = P.home / "helper.log"
+    (P.home / ".local" / "share" / "claude-switch").mkdir(parents=True, exist_ok=True)
+    executable(P.home / ".local" / "share" / "claude-switch" / "usage.py",
+               f"#!{sys.executable}\nimport sys\nwith open({str(asked)!r}, 'a') as log:\n"
+               "    log.write(' '.join(sys.argv[1:]) + '\\n')\n")
+
+    def asks(line):
+        return asked.read_text().splitlines().count(line) if asked.exists() else 0
+
+    set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5[1m]"))
+    run("a@example.com")
+    check("a key left for the login: the sessions remembered to follow, with the model before",
+          asks("remote save --model=vertex_ai/claude-opus-5-5[1m]") == 1)
+    asked.unlink(missing_ok=True)
+    run("b@example.com")
+    check("between two logins: remembered too, here with the model of a login",
+          asks("remote save --model=opus[1m]") == 1 and asks("remote save") == 1)
+    asked.unlink(missing_ok=True)
+    run("gw1")
+    check("to a key: nothing to follow", "--model" not in (asked.read_text() if asked.exists() else ""))
+    set_env(lambda data: data.pop("model", None))
+    run("key", "remove", "gw1")
+    check("the key in use removed: remembered, with no model before", asks("remote save --model=") == 1)
+    (P.home / ".local" / "share" / "claude-switch" / "usage.py").unlink()
 
     # A gateway key has no sign-in.
     fresh("login")

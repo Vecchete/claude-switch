@@ -1052,7 +1052,8 @@ def set_key_env(file=None):
     if file is None:
         # Back once: a key that comes some other way later never brings back values older than yours then.
         OWN_ENV.unlink(missing_ok=True)
-    if model and model != key_set(account).get("ANTHROPIC_MODEL"):
+    # On a login, claude-switch remote moves such a session to the login's model (follow_model).
+    if file is not None and model and model != key_set(account).get("ANTHROPIC_MODEL"):
         warn(f"A running session that started on the model {model} keeps it: /model in it picks another.")
     # claude --resume and --continue bring back the model of the conversation, not the one of the account now.
     if gone:
@@ -1079,26 +1080,32 @@ def follow_model():
     """The model of settings.json, the one new sessions start on, once the machine is on a claude.ai login or a
     long-lived token: a model name only a gateway serves, the one /model picked there for instance, becomes the model
     of the same family the login serves (login_model), or goes when its name tells no family, for the account's
-    default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too. A
-    running session on the model of the gateway keeps it, even with settings.json changed (Claude Code 2.1.345)."""
+    default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too. The
+    running sessions follow at their prompt (model_follow)."""
     target = settings_target()
-    if not target.is_file() or not folder_writable(target.parent) or (WINDOWS and not os.access(target, os.W_OK)):
-        return
-    settings = settings_data()
+    settings = settings_data() if target.is_file() else None
     model = settings.get("model") if isinstance(settings, dict) else None
-    new = login_model(model) if isinstance(model, str) and model else None
-    if new is None:
-        return
+    model = model if isinstance(model, str) else ""
+    writable = target.is_file() and folder_writable(target.parent) and not (WINDOWS and not os.access(target, os.W_OK))
+    new = login_model(model) if model and writable else None
     if new:
         settings["model"] = new
         write_settings(settings)
-        warn(f"New sessions start on {new}, the claude.ai model of the gateway's {model}. A running session on it keeps "
-             "it: /model in it picks another.")
-    else:
+        warn(f"New sessions start on {new}, the claude.ai model of the gateway's {model}.")
+    elif new is not None:
         del settings["model"]
         write_settings(settings)
-        warn(f"New sessions start on the account's default model, as the gateway's {model} names no family of Claude. "
-             "A running session on it keeps it: /model in it picks another.")
+        warn(f"New sessions start on the account's default model, as the gateway's {model} names no family of Claude.")
+    model_follow(model)
+
+
+def model_follow(before):
+    """A running session keeps its model whatever settings.json says (Claude Code 2.1.345): claude-switch remote moves
+    each one on a model only the gateway served to the claude.ai model of its family, at its prompt, by /model
+    (usage.py remote restore). BEFORE is the model of settings.json before the switch, the one of a session that sent
+    nothing yet."""
+    if usage_helper("remote", "save", f"--model={before}")[0] == 0:
+        remote_follow()
 
 
 def switch_to_key(file, account):
@@ -1946,13 +1953,18 @@ def cmd_remote(arguments):
                                 creationflags=NO_WINDOW).stdout.decode("utf-8", "replace")
     except OSError:
         output = ""
-    back, lost = 0, []
+    back, lost, stuck = 0, [], []
     for line in output.splitlines():
         outcome, _, name = line.partition("\t")
         if outcome == "back":
             back += 1
         elif outcome == "lost":
             lost.append(name)
+        elif outcome == "stuck":
+            stuck.append(name)
+    if stuck:
+        notify(f"The gateway's model stays in {', '.join(stuck)}",
+               "Run /model in the session to pick a model of this account.")
     if lost:
         notify(f"Remote Control is off in {', '.join(lost)}",
                "Run /remote-control in the session to bring it back on this account.")
