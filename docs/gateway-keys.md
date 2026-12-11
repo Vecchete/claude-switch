@@ -175,12 +175,28 @@ put back once no key is in use again: at a switch to a claude.ai account, or whe
 An entry you didn't have stays `""`. A switch from a key to another key keeps them aside, and a value you
 change while a key is in use goes to that key.
 
+The model new sessions start on follows a switch to a claude.ai account or a long-lived token, from a key or
+from another claude.ai account, and the removal of the key in use. A `model` in `settings.json` that only a
+gateway serves, one `/model` picked there for instance, becomes the claude.ai model of its family: the first
+of `opus`, `fable`, `sonnet` and `haiku` its name holds, whatever its case. The `[1m]` that asks for the
+longer context stays where Claude Code has it, `opus[1m]` and `sonnet[1m]`: `vertex_ai/claude-opus-5-5[1m]`
+becomes `opus[1m]`, `vertex_ai/claude-haiku-5-5[1m]` becomes `haiku`. One whose name holds none, a router of
+the gateway for instance, goes, and new sessions start on the account's default. An alias of Claude Code
+(`default`, `best`, `opusplan`, `opus`, `fable`, `sonnet`, `haiku`) and a `claude-` model of Anthropic's
+stay, and so does any `model` at a switch to a key. The switch says what it changed. A session already
+running on the gateway's model keeps it, as below.
+
 Running sessions follow the token and the URL at their next request. The model names follow at the next
-turn, through the aliases `sonnet`, `opus` and `haiku`. Three things don't follow:
+turn, through the aliases `sonnet`, `opus` and `haiku`. Four things don't follow:
 
 - A turn already under way keeps the model it started with.
 - A session that started with an `ANTHROPIC_MODEL` keeps that model. The switch says so, and `/model`
   in that session picks one of the new account.
+- A session on a model of the gateway that is not an alias, the `model` of `settings.json` it started on or
+  one `/model` picked in it, keeps it, even once the switch changed that `model`. The switch says so, and
+  `/model` in that session picks one of the new account. Seen with Claude Code 2.1.345 against a stand-in
+  API: a session started on `opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the
+  gateway's names were emptied, one started on `vertex_ai/claude-opus-5-5[1m]` stayed on it.
 - A conversation resumed with `claude --resume` or `claude --continue` goes on with the model it used,
   `vertex_ai/claude-opus-5-5` of a gateway for instance, which the account switched to may not serve: its
   request fails with `There's an issue with the selected model`. A switch that leaves model names behind

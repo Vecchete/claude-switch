@@ -143,6 +143,10 @@ real services and apps:
 - Claude Code 2.1.333: `claude --resume` and `claude --continue` send the model of the conversation, here the
   gateway's `vertex_ai/claude-opus-5-5` after a switch to the API, which answers 404. A variable taken out of
   `settings.json` stays set in a running session, one set to `""` doesn't.
+- Claude Code 2.1.345, in a container without network against a stand-in API: a running session started on
+  the `model` `vertex_ai/claude-opus-5-5[1m]` of `settings.json` goes on asking for `vertex_ai/claude-opus-5-5`
+  once that `model` is `opus[1m]` and the gateway's names are `""`. One started on `opus` moves to
+  `claude-opus-5-5`.
 - Claude Code 2.1.333: `claude auth status` says `api_key` for an `ANTHROPIC_API_KEY` approved, declined or never
   asked about, so the suites read the approval in `~/.claude.json` itself.
 - Claude Code 2.1.329 keeps its last reading of the usage of the account it's on in

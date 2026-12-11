@@ -334,10 +334,13 @@ extension in ~/.local/share/claude-switch/chrome-extension is loaded in Chrome. 
 follows it as well: an open Desktop is restarted when you answer yes in a terminal.
 
 A switch to a gateway key puts its entries in the env of ~/.claude/settings.json, a switch to a
-claude.ai account empties them again, which running sessions follow too. A switch to an Anthropic
-API key also approves it for Claude Code, as Use custom API key in /config does. claude.ai in
-Chrome and Claude Desktop stay on their account. A gateway key settings.json holds that no account
-keeps is kept as an account named after its gateway, which key import NAME names instead.
+claude.ai account empties them again, which running sessions follow too. The model of
+settings.json new sessions start on follows the claude.ai account then: a model of the gateway
+there becomes the claude.ai one of its family, opus, fable, sonnet or haiku as its name says. A
+switch to an Anthropic API key also approves it for Claude Code, as Use custom API key in /config
+does. claude.ai in Chrome and Claude Desktop stay on their account. A gateway key settings.json
+holds that no account keeps is kept as an account named after its gateway, which key import NAME
+names instead.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
@@ -1211,6 +1214,52 @@ set_key_env() {
     if [ -n "$gone" ]; then
         warn "A conversation resumed with claude --resume or --continue keeps the model it used, $gone: /model in it picks another."
     fi
+    # On the claude.ai login again: the model new sessions start on follows it.
+    [ -n "${1:-}" ] || follow_model
+}
+
+# The model a claude.ai login serves in place of MODEL, a model name of a gateway: the alias of its family, the first
+# of opus, fable, sonnet and haiku its name holds, or nothing when its name holds none. The [1m] that asks for the
+# longer context stays where Claude Code has it, opus[1m] and sonnet[1m]. Status 1 for an alias of Claude Code or a
+# claude- model of Anthropic's, which a claude.ai login serves as it is. MODEL
+login_model() {
+    local name=${1%\[1m\]} longer="" family
+    [ "$name" = "$1" ] || longer="[1m]"
+    case $name in
+        default | best | opusplan | opus | fable | sonnet | haiku | claude-*) return 1 ;;
+    esac
+    case ${name,,} in
+        *opus*) family=opus ;;
+        *fable*) family=fable ;;
+        *sonnet*) family=sonnet ;;
+        *haiku*) family=haiku ;;
+        *) return 0 ;;
+    esac
+    case $family in
+        opus | sonnet) printf '%s' "$family$longer" ;;
+        *) printf '%s' "$family" ;;
+    esac
+}
+
+# The model of settings.json, the one new sessions start on, once the machine is on a claude.ai login or a
+# long-lived token: a model name only a gateway serves, the one /model picked there for instance, becomes the model
+# of the same family the login serves (login_model), or goes when its name tells no family, for the account's
+# default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too.
+follow_model() {
+    local target model new
+    target=$(settings_target)
+    [ -s "$target" ] && [ -w "${target%/*}" ] || return 0
+    model=$(jq -r '.model // empty | strings' "$target" 2>/dev/null) || return 0
+    [ -n "$model" ] || return 0
+    new=$(login_model "$model") || return 0
+    # A running session on the model of the gateway keeps it, even with settings.json changed (Claude Code 2.1.345).
+    if [ -n "$new" ]; then
+        write_settings '.model = $new' --arg new "$new"
+        warn "New sessions start on $new, the claude.ai model of the gateway's $model. A running session on it keeps it: /model in it picks another."
+    else
+        write_settings 'del(.model)'
+        warn "New sessions start on the account's default model, as the gateway's $model names no family of Claude. A running session on it keeps it: /model in it picks another."
+    fi
 }
 
 # FILE PREVIOUS
@@ -1813,6 +1862,9 @@ switch_to() {
     apply_account "$file"
     release_locks
     [ "$(live_file || live_token || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
+    # From one claude.ai login to another: the model new sessions start on follows it, as set_key_env has it follow
+    # when the machine leaves a key.
+    [ -n "$key" ] || follow_model
     [ -z "$key" ] || set_key_env
     CHANGED=yes
     landed "$file" "$previous"

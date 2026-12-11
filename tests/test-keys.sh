@@ -291,6 +291,51 @@ check "to a key with ANTHROPIC_MODEL: nothing said" '! grep -q "keeps it" "$T/ou
 "$SCRIPT" gw2 > "$T/out" 2>&1
 check "from it to a key without: said" 'grep -q "started on the model vertex/main keeps it" "$T/out"'
 
+# The model new sessions start on follows the claude.ai login (Lucas, 2026-12-11): a gateway's model name in the model
+# of settings.json becomes the alias of its family, the first of opus, fable, sonnet and haiku its name holds, the
+# [1m] kept, or goes when it holds none. An alias and a claude- model stay, and a key leaves the model as it is.
+fresh login-model
+set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
+chmod 640 "$SETTINGS"
+"$SCRIPT" a@example.com > "$T/out" 2>&1
+check "a gateway's model: the login's of its family, its [1m] kept" '[ "$(jq -r .model "$SETTINGS")" = "opus[1m]" ]'
+check "a gateway's model: said, with what a running session on it does" \
+    'grep -qF "New sessions start on opus[1m], the claude.ai model of the gateway'"'"'s vertex_ai/claude-opus-5-5[1m]. A running session on it keeps it: /model in it picks another." "$T/out"'
+check "a gateway's model: the rest of settings.json stays, and its mode" \
+    '[ "$(jq -r .env.ENABLE_TOOL_SEARCH "$SETTINGS")" = true ] && [ "$(stat -c %a "$SETTINGS")" = 640 ]'
+"$SCRIPT" a@example.com > "$T/out" 2>&1
+check "a gateway's model: a second run changes nothing and says nothing of it" \
+    '[ "$(jq -r .model "$SETTINGS")" = "opus[1m]" ] && ! grep -q "New sessions start" "$T/out"'
+"$SCRIPT" gw1 >/dev/null 2>&1
+set_env '.model = "vertex_ai/claude-sonnet-5-5"'
+"$SCRIPT" gw2 > "$T/out" 2>&1
+check "to another key: the model stays" '[ "$(jq -r .model "$SETTINGS")" = vertex_ai/claude-sonnet-5-5 ] && ! grep -q "New sessions start" "$T/out"'
+"$SCRIPT" b@example.com >/dev/null 2>&1
+check "to another login: sonnet" '[ "$(jq -r .model "$SETTINGS")" = sonnet ]'
+# Claude Code has the longer context as opus[1m] and sonnet[1m] only.
+for pair in "Bedrock.Anthropic.Claude-Haiku-5:haiku" "gw/claude-fable-5-2:fable" "proxy/opus-or-sonnet:opus" \
+    "vertex_ai/claude-sonnet-5-5[1m]:sonnet[1m]" "vertex_ai/claude-haiku-5-5[1m]:haiku" "gw/fable[1m]:fable"; do
+    set_env ".model = \"${pair%:*}\""
+    "$SCRIPT" a@example.com >/dev/null 2>&1
+    "$SCRIPT" b@example.com >/dev/null 2>&1
+    check "between two logins: ${pair%:*} becomes ${pair#*:}" "[ \"\$(jq -r .model \"\$SETTINGS\")\" = \"${pair#*:}\" ]"
+done
+set_env '.model = "router/auto"'
+"$SCRIPT" a@example.com > "$T/out" 2>&1
+check "a model of no family: it goes, for the login's default" '[ "$(jq -r ".model // \"none\"" "$SETTINGS")" = none ]'
+check "a model of no family: said" \
+    'grep -qF "New sessions start on the account'"'"'s default model, as the gateway'"'"'s router/auto names no family of Claude." "$T/out"'
+for kept in sonnet "opus[1m]" opusplan default claude-sonnet-5-5 "claude-opus-5-5[1m]"; do
+    set_env ".model = \"$kept\""
+    "$SCRIPT" b@example.com > "$T/out" 2>&1
+    check "$kept stays" "[ \"\$(jq -r .model \"\$SETTINGS\")\" = \"$kept\" ] && ! grep -q 'New sessions start' \"\$T/out\""
+    "$SCRIPT" a@example.com >/dev/null 2>&1
+done
+"$SCRIPT" gw1 >/dev/null 2>&1
+set_env '.model = "vertex_ai/claude-opus-5-5"'
+"$SCRIPT" key remove gw1 > "$T/out" 2>&1
+check "the key in use removed: the login's opus" '[ "$(jq -r .model "$SETTINGS")" = opus ]'
+
 # Every model name Claude Code reads belongs to the key: kept with it, emptied when the machine leaves it.
 fresh every-model
 set_env '.env.ANTHROPIC_DEFAULT_FABLE_MODEL = "vertex/fable" | .env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME = "Sonnet here"

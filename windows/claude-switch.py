@@ -1058,6 +1058,47 @@ def set_key_env(file=None):
     if gone:
         warn(f"A conversation resumed with claude --resume or --continue keeps the model it used, {', '.join(gone)}: "
              "/model in it picks another.")
+    # On the claude.ai login again: the model new sessions start on follows it.
+    if file is None:
+        follow_model()
+
+
+def login_model(model):
+    """The model a claude.ai login serves in place of MODEL, a model name of a gateway: the alias of its family, the
+    first of opus, fable, sonnet and haiku its name holds, or "" when its name holds none. The [1m] that asks for the
+    longer context stays where Claude Code has it, opus[1m] and sonnet[1m]. None for an alias of Claude Code or a
+    claude- model of Anthropic's, which a claude.ai login serves as it is."""
+    name = model[:-len("[1m]")] if model.endswith("[1m]") else model
+    if name in ("default", "best", "opusplan", "opus", "fable", "sonnet", "haiku") or name.startswith("claude-"):
+        return None
+    family = next((family for family in ("opus", "fable", "sonnet", "haiku") if family in name.lower()), "")
+    return f"{family}[1m]" if family in ("opus", "sonnet") and name != model else family
+
+
+def follow_model():
+    """The model of settings.json, the one new sessions start on, once the machine is on a claude.ai login or a
+    long-lived token: a model name only a gateway serves, the one /model picked there for instance, becomes the model
+    of the same family the login serves (login_model), or goes when its name tells no family, for the account's
+    default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too. A
+    running session on the model of the gateway keeps it, even with settings.json changed (Claude Code 2.1.345)."""
+    target = settings_target()
+    if not target.is_file() or not folder_writable(target.parent) or (WINDOWS and not os.access(target, os.W_OK)):
+        return
+    settings = settings_data()
+    model = settings.get("model") if isinstance(settings, dict) else None
+    new = login_model(model) if isinstance(model, str) and model else None
+    if new is None:
+        return
+    if new:
+        settings["model"] = new
+        write_settings(settings)
+        warn(f"New sessions start on {new}, the claude.ai model of the gateway's {model}. A running session on it keeps "
+             "it: /model in it picks another.")
+    else:
+        del settings["model"]
+        write_settings(settings)
+        warn(f"New sessions start on the account's default model, as the gateway's {model} names no family of Claude. "
+             "A running session on it keeps it: /model in it picks another.")
 
 
 def switch_to_key(file, account):
@@ -1838,6 +1879,10 @@ def switch_to(file):
     release_locks()
     if (live_file() or live_token()) != file:
         die("A running session wrote over the switch. Run it again.")
+    # From one claude.ai login to another: the model new sessions start on follows it, as set_key_env has it follow when
+    # the machine leaves a key.
+    if key is None:
+        follow_model()
     if key is not None:
         set_key_env()
     note_switch()

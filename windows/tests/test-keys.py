@@ -422,6 +422,52 @@ try:
     check("to a key with ANTHROPIC_MODEL: nothing said", "keeps it" not in out(result) and "claude --resume" not in out(result))
     check("from it to a key without: said", "started on the model vertex/main keeps it" in out(run("gw2")))
 
+    # The model new sessions start on follows the claude.ai login: a gateway's model name in the model of settings.json
+    # becomes the alias of its family, the first of opus, fable, sonnet and haiku its name holds, or goes when it holds
+    # none. The [1m] stays on opus and sonnet. An alias and a claude- model stay, and a key leaves the model as it is.
+    def model_of():
+        return read(P.settings).get("model", "none")
+
+    fresh("login-model")
+    set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5[1m]"))
+    result = run("a@example.com")
+    check("a gateway's model: the login's of its family, its [1m] kept", model_of() == "opus[1m]")
+    check("a gateway's model: said, with what a running session on it does",
+          "New sessions start on opus[1m], the claude.ai model of the gateway's vertex_ai/claude-opus-5-5[1m]. A running "
+          "session on it keeps it: /model in it picks another." in out(result))
+    check("a gateway's model: the rest of settings.json stays", env_of("ENABLE_TOOL_SEARCH") == "true")
+    result = run("a@example.com")
+    check("a gateway's model: a second run changes nothing and says nothing of it",
+          model_of() == "opus[1m]" and "New sessions start" not in out(result))
+    run("gw1")
+    set_env(lambda data: data.update(model="vertex_ai/claude-sonnet-5-5"))
+    result = run("gw2")
+    check("to another key: the model stays",
+          model_of() == "vertex_ai/claude-sonnet-5-5" and "New sessions start" not in out(result))
+    run("b@example.com")
+    check("to another login: sonnet", model_of() == "sonnet")
+    for gateway, served in (("Bedrock.Anthropic.Claude-Haiku-5", "haiku"), ("gw/claude-fable-5-2", "fable"),
+                            ("proxy/opus-or-sonnet", "opus"), ("vertex_ai/claude-sonnet-5-5[1m]", "sonnet[1m]"),
+                            ("vertex_ai/claude-haiku-5-5[1m]", "haiku"), ("gw/fable[1m]", "fable")):
+        set_env(lambda data, gateway=gateway: data.update(model=gateway))
+        run("a@example.com")
+        run("b@example.com")
+        check(f"between two logins: {gateway} becomes {served}", model_of() == served)
+    set_env(lambda data: data.update(model="router/auto"))
+    result = run("a@example.com")
+    check("a model of no family: it goes, for the login's default", model_of() == "none")
+    check("a model of no family: said", "New sessions start on the account's default model, as the gateway's "
+          "router/auto names no family of Claude." in out(result))
+    for kept in ("sonnet", "opus[1m]", "opusplan", "default", "claude-sonnet-5-5", "claude-opus-5-5[1m]"):
+        set_env(lambda data, kept=kept: data.update(model=kept))
+        result = run("b@example.com")
+        check(f"{kept} stays", model_of() == kept and "New sessions start" not in out(result))
+        run("a@example.com")
+    run("gw1")
+    set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5"))
+    run("key", "remove", "gw1")
+    check("the key in use removed: the login's opus", model_of() == "opus")
+
     # A gateway key has no sign-in.
     fresh("login")
     calls.unlink(missing_ok=True)
