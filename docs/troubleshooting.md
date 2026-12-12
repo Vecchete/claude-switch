@@ -153,7 +153,8 @@ for the sessions that start after, see [gateway-keys.md](gateway-keys.md#the-que
 That's `/after-switch`, which claude-switch runs in every running session once Remote Control is back, so
 the Claude app shows the last reply, and a session a usage limit stopped carries on with its work. Change what
 it asks in `~/.claude/skills/after-switch/SKILL.md`, or turn it off: bind `ctrl+x ctrl+r` to `null` in the `Chat`
-context of `~/.claude/keybindings.json`. See [switch.md](switch.md#the-last-reply-again).
+context of `~/.claude/keybindings.json`. See [switch.md](switch.md#the-last-reply-again). When the waiter of
+claude-switch gave it, the session shows `Stop hook feedback` before the reply.
 
 ### `The gateway's model stays in NAMES`
 
@@ -170,8 +171,18 @@ and why. See [switch.md](switch.md#the-model-of-a-gateway).
 At the limit, Claude Code lets the turn wrap up, and the session ends it with what's done and what's left.
 `/after-switch` tells it the account changed, so it carries on with what's left. Before 08/12/2026 its words had
 the session send that wrap-up again instead, and stop: the next switch replaces those words, unless you changed
-them. A session claude-switch can't reach, outside tmux without the claude-switch-remote service, gets nothing:
-type `continue` there.
+them. A session claude-switch can't reach gets nothing: one outside tmux without the claude-switch-remote service
+that has no [waiter](switch.md#the-waiter) yet, one of Yep Anywhere whose last turn ended without an error, or one
+where Ctrl+X Ctrl+R is yours. Type `continue` there.
+
+### The waiter
+
+`claude-switch auto` says when `~/.claude/settings.json` lost the hooks of the waiter: `claude-switch auto on`
+puts them back, and so does the next check of automatic switching while its `StopFailure` hook is there.
+`ls ~/.claude-accounts/.wake` lists a `PID-START.fifo` for each Claude Code process whose waiter waits. A session
+starts one at the end of its next turn once the hooks are there. `/hooks` in a session shows them, and
+`claude --debug` says when one ran and how it ended: exit 0 when it had nothing to say, 2 when it gave the session
+`/after-switch`.
 
 ### The machine stays on an account while a better one has room
 

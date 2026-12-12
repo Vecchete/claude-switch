@@ -25,9 +25,15 @@ export REAL_CLAUDE=$T/bin/claude-log
 cp "$HERE/fake-systemctl.sh" "$T/bin/systemctl"
 cp "$HERE/fake-notify.sh" "$T/bin/notify-send"
 cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/../share/wake.sh" "$SHARE/wake.sh"
 cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
-chmod +x "$T/bin/"* "$SHARE/usage.py" "$SHARE/desktop.py"
+chmod +x "$T/bin/"* "$SHARE/usage.py" "$SHARE/wake.sh" "$SHARE/desktop.py"
 export PATH=$T/bin:$PATH
+# The hook entry of claude-switch's waiter, as auto on writes it at the start of each session and the end of each turn.
+WAITER=$(jq -cn --arg command "$(printf %q "$SHARE/wake.sh")" '{hooks: [{type: "command", command: $command,
+    asyncRewake: true, timeout: 604800}]}')
+# The entries of EVENT that run the waiter. EVENT
+waiters() { jq -c --arg event "$1" '[.hooks[$event][]? | select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")))]' "$SETTINGS"; }
 
 printf '{}\n' > "$T/answers.json"
 python3 -I "$HERE/fake-usage.py" "$T/port" "$T/answers.json" "$T/requests" &
@@ -99,10 +105,12 @@ jq -n --arg base "http://127.0.0.1:$PORT/gw" '{kind: "key", name: "gw", env: {AN
         ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_gw.json"
 jq -n '{kind: "key", name: "api", env: {ANTHROPIC_API_KEY: "K-secret"}}' > "$STORE/key_api.json"
 chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$STORE"/*.json
-# Beside other hooks, the hook of a claude-switch installed elsewhere before, and the hook as Windows writes it.
+# Beside other hooks, the hook and the waiter of a claude-switch installed elsewhere before, and the hook as Windows
+# writes it.
 WINDOWS_HOOK='{matcher: "rate_limit", hooks: [{type: "command", command: "C:\\Python\\pyw.exe",
     args: ["-3", "-I", "C:\\Users\\me\\.local\\share\\claude-switch\\claude-switch.py", "hook"]}]}'
 jq -n '{env: {ENABLE_TOOL_SEARCH: "true"}, hooks: {Stop: [{hooks: [{type: "command", command: "other-stop"}]}],
+        SessionStart: [{hooks: [{type: "command", command: "/old/place/claude-switch/wake.sh", asyncRewake: true}]}],
         StopFailure: [{matcher: "server_error", hooks: [{type: "command", command: "other-failure"}]},
             {matcher: "rate_limit", hooks: [{type: "command", command: "/old/place/claude-switch hook"}]},
             '"$WINDOWS_HOOK"']}}' > "$SETTINGS"
@@ -144,6 +152,8 @@ check "auto on: the hook runs this claude-switch" '[ "$(jq -r ".hooks.StopFailur
 check "auto on: in the background, waking the session" '[ "$(jq -r ".hooks.StopFailure[-1].hooks[0].asyncRewake" "$SETTINGS")" = true ]'
 check "auto on: on the errors a switch can help" '[ "$(jq -r ".hooks.StopFailure[-1].matcher" "$SETTINGS")" = "rate_limit|billing_error|authentication_failed|unknown" ]'
 check "auto on: the other hooks stay" '[ "$(jq -r ".hooks.Stop[0].hooks[0].command, .hooks.StopFailure[0].hooks[0].command" "$SETTINGS" | tr "\n" " ")" = "other-stop other-failure " ]'
+check "auto on: the waiter at the start of each session, in the background, for a week, waking it" '[ "$(waiters SessionStart)" = "[$WAITER]" ]'
+check "auto on: and at the end of each turn, after the other hooks" '[ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq -c ".hooks.Stop[-1]" "$SETTINGS")" = "$WAITER" ]'
 check "auto on: the rest of settings stays" '[ "$(jq -r .env.ENABLE_TOOL_SEARCH "$SETTINGS")" = true ] && [ "$(stat -c %a "$SETTINGS")" = 600 ]'
 check "auto on: the watch timer" 'grep -qx -- "--user enable --now claude-switch-watch.timer" "$T/systemctl.log"'
 check "auto on: to Ultra, the best" '[ "$(live_access)" = U-token ] && grep -q "Switched to ultra: ultra is the best account with room." "$T/out"'
@@ -155,6 +165,28 @@ check "auto on again: settings unchanged" '[ "$(md5sum < "$SETTINGS")" = "$BEFOR
 check "auto on again: stays" 'grep -q "It stays on ultra, the best account with room." "$T/out"'
 "$SCRIPT" auto > "$T/out" 2>&1
 check "auto: says it's on, and the best" 'grep -q "Automatic switching is on" "$T/out" && grep -q "The best account with room now is ultra." "$T/out"'
+check "auto: no warning while the hooks are there" '! grep -q "lost the" "$T/out"'
+# The waiter's hooks taken out, as an older claude-switch left settings.json: said, and the next watch with a session
+# open puts them back, beside the hook of the limits. Taken out with that hook, by hand, they stay out.
+jq '.hooks.SessionStart = [] | .hooks.Stop |= map(select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")) | not))' \
+    "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
+"$SCRIPT" auto > "$T/out" 2>&1
+check "auto: says the waiter's hooks are gone" 'grep -q "lost the hooks that hand /after-switch to each session: claude-switch auto on puts them back." "$T/out"'
+open_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: puts the waiter's hooks of an older claude-switch back" '[ "$(waiters SessionStart)" = "[$WAITER]" ] && [ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$SETTINGS")" = other-stop ]'
+BEFORE=$(md5sum < "$SETTINGS")
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: leaves settings.json alone once they're there" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+jq '.hooks.SessionStart = [] | .hooks.Stop |= map(select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")) | not))
+    | .hooks.StopFailure |= map(select(any(.hooks[]?; .command | endswith(" hook")) | not))' "$SETTINGS" > "$T/s" \
+    && cat "$T/s" > "$SETTINGS"
+BEFORE=$(md5sum < "$SETTINGS")
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: nothing written where the hook of the limits was taken out too" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+close_session
+"$SCRIPT" auto on > "$T/out" 2>&1
+check "auto on: puts all three back" '[ "$(waiters SessionStart)" = "[$WAITER]" ] && [ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq "[.hooks.StopFailure[] | select(.hooks[0].command | endswith(\" hook\"))] | length" "$SETTINGS")" = 1 ]'
 
 # The watch: nothing without an open session, then the best account with room.
 answer /api/oauth/usage U-token 200 "$(week 100 $(($(now) + 2 * DAY)))"
@@ -450,6 +482,7 @@ jq ".hooks.StopFailure += [$WINDOWS_HOOK]" "$SETTINGS" > "$T/s" && cat "$T/s" > 
 "$SCRIPT" auto off > "$T/out" 2>&1
 check "auto off: the flag goes" '[ ! -e "$STORE/.auto" ]'
 check "auto off: only the hook of claude-switch goes" '[ "$(jq -c "[.hooks.StopFailure[].hooks[0].command]" "$SETTINGS")" = "[\"other-failure\"]" ] && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$SETTINGS")" = other-stop ]'
+check "auto off: the waiter's hooks go too, and nothing empty is left of them" '[ "$(jq -c ".hooks.Stop" "$SETTINGS")" = "[{\"hooks\":[{\"type\":\"command\",\"command\":\"other-stop\"}]}]" ] && [ "$(jq ".hooks | has(\"SessionStart\")" "$SETTINGS")" = false ]'
 check "auto off: the timer stops" 'grep -qx -- "--user disable --now claude-switch-watch.timer" "$T/systemctl.log"'
 before=$(live_access)
 hook '{"session_id": "s7", "error": "rate_limit", "last_assistant_message": "x"}'

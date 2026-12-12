@@ -1114,6 +1114,250 @@ def model_checks(m, sessions):
         service.server_close()
 
 
+def waiter_checks(m, sessions):
+    """The waiter of claude-switch in a session, share/wake.sh, which Claude Code runs at the start of the session and at
+    the end of each turn, takes /after-switch in place of Ctrl+X Ctrl+R: the words of its skill, without the frontmatter,
+    on the FIFO it waits on, in tmux and outside tmux where no key reaches the session (Lucas, 2026-12-12: "If it works
+    then you can implement it. It should work with yepanywhere as well"). A session Claude Code keeps no record of, one of
+    Yep Anywhere, is known by its waiter alone, and gets it once an error of the API stopped its last turn. Where no
+    waiter waits, the keys as before, and Ctrl+X Ctrl+R taken by the user turns both off."""
+    fake = m.home.parent / "tmux-wake"
+    fake.mkdir()
+    bin_folder = m.home.parent / "bin-wake"
+    bin_folder.mkdir()
+    (bin_folder / "tmux").write_text((pathlib.Path(__file__).parent / "fake-tmux.py").read_text())
+    (bin_folder / "tmux").chmod(0o755)
+    service = RootService(m.home.parent / "remote-wake.sock", sessions)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    env = {**m.env, "PATH": f"{bin_folder}:{m.env['PATH']}", "FAKE_TMUX": str(fake), "CLAUDE_SWITCH_REMOTE_DROP": "3",
+           "CLAUDE_SWITCH_REMOTE_BACK": "2", "CLAUDE_SWITCH_REMOTE_WAIT": "12", "CLAUDE_SWITCH_REMOTE_SETTLE": "1",
+           "CLAUDE_SWITCH_REMOTE_OFF": "1", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "remote-wake.sock")}
+    wake = m.store / ".wake"
+    wake.mkdir(mode=0o700, exist_ok=True)
+    project = m.home / ".claude" / "projects" / "-wake"
+    project.mkdir(parents=True)
+    keybindings = m.home / ".claude" / "keybindings.json"
+    message = m.home / ".claude" / "skills" / "after-switch" / "SKILL.md"
+    bound = {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
+    keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": bound}]}))
+    message.parent.mkdir(parents=True, exist_ok=True)
+    message.write_text("---\ndescription: my words\ndisable-model-invocation: true\n---\n\nCarry on after the switch."
+                       "\nSecond line.\n")
+    words = b"tell\nCarry on after the switch.\nSecond line.\0"
+    pressed, told = [["C-x"], ["C-q"]], [["C-x"], ["C-r"]]
+    recorded = ("paned", "linked", "loose", "keyless", "stale", "busy", "chosen")
+    unrecorded = ("stopped", "finished", "fresh", "erred")
+    processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in recorded + unrecorded}
+    pids = {name: process.pid for name, process in processes.items()}
+    records, panes, readers, handed = {}, {}, {}, {}
+    guard = threading.Lock()
+    done = threading.Event()
+    empty = chr(0x276F) + chr(0xA0)
+
+    def identifier(name):
+        return f"{pids[name]:08d}-0000-4000-8000-{name.encode().hex()[:12].ljust(12, '0')}"
+
+    def transcript(name, *entries):
+        with open(project / f"{identifier(name)}.jsonl", "a") as handle:
+            for item in entries:
+                handle.write(json.dumps(item) + "\n")
+
+    def prompt(at):
+        return {"type": "user", "timestamp": iso(at), "isSidechain": False, "message": {"content": "go on"}}
+
+    def reply(at):
+        return {"type": "assistant", "timestamp": iso(at), "isSidechain": False,
+                "message": {"content": [{"type": "text", "text": "Done."}]}}
+
+    def failed(at):
+        return {"type": "assistant", "timestamp": iso(at), "isApiErrorMessage": True, "isSidechain": False,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit"}]}}
+
+    def session(name, pane=None, bridge=None, status="idle"):
+        pid = pids[name]
+        record = {"pid": pid, "procStart": start_of(pid), "kind": "interactive", "status": status, "name": name,
+                  "sessionId": identifier(name), "bridgeSessionId": bridge, "statusUpdatedAt": now_ms() - 60000}
+        if pane:
+            record["tmux"] = f"claude-{name}:@1.{pane}"
+            panes[pane] = {"pane_pid": pid, "x": 2, "y": 40, "mode": "0", "line": empty,
+                           "record": str(sessions / f"{pid}.json"), "reconnects": True, "listens": True}
+        records[name] = sessions / f"{pid}.json"
+        records[name].write_text(json.dumps(record))
+
+    def update(name, **fields):
+        record = json.loads(records[name].read_text())
+        record.update(fields)
+        records[name].write_text(json.dumps(record))
+
+    def waiter(name, reading=True, pid=None, start=None):
+        """The files the waiter of the session NAME keeps: its record and the FIFO it waits on, which this suite reads."""
+        pid = pid or pids[name]
+        start = start or start_of(pid)
+        with guard:
+            if name in readers:
+                os.close(readers.pop(name)[0])
+        (wake / f"{pid}-{start}.fifo").unlink(missing_ok=True)
+        (wake / f"{pid}-{start}.json").write_text(json.dumps({
+            "pid": pid, "start": start, "sessionId": identifier(name) if name in pids else None,
+            "transcript": None, "cwd": f"/work/{name}", "entrypoint": "sdk-ts"}))
+        fifo = wake / f"{pid}-{start}.fifo"
+        os.mkfifo(fifo, 0o600)
+        if reading:
+            with guard:
+                readers[name] = (os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), fifo)
+
+    def waiters():
+        """Does what a waiter does once it read its words: they wake the session, which starts a turn, and it's gone."""
+        while not done.is_set():
+            with guard:
+                for name, (descriptor, fifo) in list(readers.items()):
+                    try:
+                        data = os.read(descriptor, 65536)
+                    except BlockingIOError:
+                        continue
+                    if not data:
+                        continue
+                    handed[name] = handed.get(name, b"") + data
+                    os.close(descriptor)
+                    del readers[name]
+                    fifo.unlink(missing_ok=True)
+                    fifo.with_suffix(".json").unlink(missing_ok=True)
+                    if name in records and records[name].exists():
+                        update(name, statusUpdatedAt=now_ms())
+            time.sleep(0.05)
+
+    def run(*arguments):
+        result = subprocess.run([sys.executable, "-I", str(HELPER), "remote", *arguments], env=env,
+                                capture_output=True, text=True, timeout=90)
+        return result.returncode, result.stdout
+
+    def restore():
+        out = run("restore")[1]
+        return {name: outcome for outcome, name in (line.split("\t") for line in out.splitlines())}, out
+
+    def sent():
+        log = [json.loads(line) for line in (fake / "log").read_text().splitlines()] if (fake / "log").exists() else []
+        keys = {}
+        for item in log:
+            if item["args"][0] == "send-keys":
+                keys.setdefault(item["args"][2], []).append(item["args"][3:])
+        return keys
+
+    def remembered():
+        return {item["pid"]: item for item in json.loads((m.store / ".remote.json").read_text())["sessions"]}
+
+    watcher = threading.Thread(target=waiters, daemon=True)
+    watcher.start()
+    try:
+        rc, _, _ = m.run("sessions")
+        check("sessions: none yet", rc == 1)
+        waiter("fresh")
+        rc, _, _ = m.run("sessions")
+        check("sessions: one Claude Code keeps no record of, open while its waiter waits", rc == 0)
+        session("paned", "%61")
+        session("linked", "%62", bridge="session_old")
+        # No pane, no terminal of its own: no key reaches it.
+        session("loose")
+        session("keyless", "%63")
+        session("stale", "%64")
+        session("busy", "%65", status="busy")
+        for name in ("paned", "linked", "loose", "busy"):
+            waiter(name)
+        # Its waiter is gone, its FIFO stayed.
+        waiter("stale", reading=False)
+        # Sessions of Yep Anywhere: Claude Code keeps no record of them in ~/.claude/sessions.
+        transcript("stopped", prompt(now_ms() - 3 * HOUR), failed(now_ms() - 3 * HOUR + 1000))
+        transcript("finished", prompt(now_ms() - HOUR), reply(now_ms() - HOUR + 1000))
+        for name in ("stopped", "finished"):
+            waiter(name)
+        # The files of a waiter whose process is gone.
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        waiter("gone", reading=False, pid=gone.pid, start="1")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        rc, _ = run("save")
+        state = remembered()
+        plain = {pids[name] for name in ("stopped", "finished", "fresh")}
+        check("remote save: a session Claude Code keeps no record of, known by its waiter, without Remote Control",
+              rc == 0 and plain <= set(state) and all(state[pid].get("waiter") is True and state[pid]["remote"] is False
+                                                     and state[pid]["pane"] is None for pid in plain))
+        check("remote save: nothing of a waiter whose process is gone", gone.pid not in state)
+        check("remote save: a session with its record stays as the record says",
+              not state[pids["paned"]].get("waiter") and state[pids["paned"]]["pane"] == "%61"
+              and state[pids["linked"]]["remote"] is True)
+        update("linked", bridgeSessionId=None)
+        outcomes, out = restore()
+        keys = sent()
+        check("remote restore: /after-switch handed to the waiter in tmux, the words of its skill, and no key",
+              handed.get("paned") == words and "%61" not in keys and outcomes.get("paned") == "told")
+        check("remote restore: Remote Control by its key, then /after-switch handed to the waiter",
+              keys.get("%62") == pressed and handed.get("linked") == words and outcomes.get("linked") == "back")
+        check("remote restore: outside tmux, where no key reaches the session, handed to its waiter",
+              handed.get("loose") == words and outcomes.get("loose") == "told"
+              and not [request for request in service.requests if request[0] == pids["loose"]])
+        check("remote restore: where no waiter waits, the key as before", keys.get("%63") == told)
+        check("remote restore: a FIFO nobody waits on, the key as before, and the waiter's files go",
+              keys.get("%64") == told and not list(wake.glob(f"{pids['stale']}-*")))
+        check("remote restore: nothing to a session busy with a turn", "busy" not in handed and "%65" not in keys)
+        check("remote restore: a session Claude Code keeps no record of, whose last turn an error stopped, gets it",
+              handed.get("stopped") == words and outcomes.get(f"/work/stopped") == "told")
+        check("remote restore: nothing to one whose last turn ended on a reply, or that has none yet",
+              "finished" not in handed and "fresh" not in handed)
+        check("remote restore: nothing left", not (m.store / ".remote.json").exists())
+
+        # Ctrl+X Ctrl+R taken by the user turns /after-switch off, through a waiter too.
+        handed.clear()
+        (fake / "log").unlink(missing_ok=True)
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+x ctrl+r": None}}]}))
+        session("chosen", "%66")
+        waiter("chosen")
+        waiter("stopped")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        restore()
+        check("remote restore: with Ctrl+X Ctrl+R the user's, no /after-switch through a waiter either",
+              handed == {} and "%66" not in sent())
+
+        # A switch that left a gateway for a login: a session Claude Code keeps no record of gets /after-switch only
+        # once an error stopped its turn since the switch, and its model is Yep Anywhere's to move.
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": bound}]}))
+        for name in ("chosen", "stopped"):
+            with guard:
+                descriptor, fifo = readers.pop(name, (None, None))
+            if descriptor is not None:
+                os.close(descriptor)
+                fifo.unlink(missing_ok=True)
+                fifo.with_suffix(".json").unlink(missing_ok=True)
+        records.pop("chosen").unlink()
+        transcript("erred", prompt(now_ms() - HOUR), reply(now_ms() - HOUR + 1000))
+        waiter("erred")
+        waiter("stopped")
+        run("save", "--model=vertex_ai/claude-opus-5-5")
+        erred = remembered().get(pids["erred"], {})
+        check("remote save --model: no model to follow in a session Claude Code keeps no record of",
+              erred.get("waiter") is True and erred.get("model") is None and erred.get("tell") is False)
+        transcript("erred", prompt(now_ms()), failed(now_ms() + 10))
+        outcomes, out = restore()
+        check("remote restore: an error after the switch, /after-switch handed over", handed.get("erred") == words)
+        check("remote restore: an error before the switch, nothing", "stopped" not in handed)
+        check("remote restore: never stuck on a model a session of Yep Anywhere moves itself",
+              not {f"stuck\t/work/{name}" for name in ("erred", "stopped")} & set(out.splitlines()))
+    finally:
+        done.set()
+        watcher.join(timeout=5)
+        for descriptor, _ in readers.values():
+            os.close(descriptor)
+        for process in processes.values():
+            process.kill()
+            process.wait()
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        for path in wake.iterdir():
+            path.unlink()
+        service.shutdown()
+        service.server_close()
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1657,6 +1901,7 @@ def main():
             path.unlink()
         remote_checks(m, sessions)
         model_checks(m, sessions)
+        waiter_checks(m, sessions)
 
         # No token ever reaches the output.
         everything = "".join(m.run(*command)[1] + m.run(*command)[2] for command in

@@ -4,7 +4,8 @@ no test holds. Every mutant undoes a behavior that a review or a live incident a
 its target as it is: one that fails there would kill every mutant, so its mutants count as unproven.
 
 Usage: tests/mutants.py [-j JOBS] [NAME_OR_TARGET...]   (targets: switch, host, install, desktop, worker,
-completion, usage, remote-keys, signin). The mutants of remote-keys are all killed only as root with CAP_SYS_ADMIN.
+completion, usage, wake, remote-keys, signin). The mutants of remote-keys are all killed only as root with
+CAP_SYS_ADMIN.
 """
 import argparse
 import concurrent.futures
@@ -24,6 +25,7 @@ TARGETS = {
     "worker": ROOT / "share/chrome-extension/worker.js",
     "completion": ROOT / "share/completion.bash",
     "usage": ROOT / "share/usage.py",
+    "wake": ROOT / "share/wake.sh",
     "remote-keys": ROOT / "share/remote-keys.py",
     "signin": ROOT / "share/signin.py",
 }
@@ -1640,6 +1642,79 @@ MUTANTS = [
      '        if MODEL_SET not in written(drawing):\n            raise Refused("screen")\n', ""),
     ("model-not-taken-back", "remote-keys", "remote-keys",
      "            with contextlib.suppress(Refused):\n                screen.type(BACKSPACE * typed)\n", "            pass\n"),
+    # The waiter Claude Code runs in each session hands it /after-switch from inside, where no key reaches it too, Yep
+    # Anywhere's sessions included (Lucas, 2026-12-12: "If it works then you can implement it. It should work with
+    # yepanywhere as well"). /clear started a second SessionStart in the same process, which woke it twice.
+    ("wake-two-per-process", "wake", "wake", "flock -n 9 || exit 0\n", "flock -n 9 || true\n"),
+    ("wake-any-word", "wake", "wake", "            tell$'\\n'?*)\n", "            *)\n"),
+    ("wake-outlives-claude", "wake", "wake",
+     '    elif [ "$status" -le 128 ] || [ "$(start_of "$CLAUDE")" != "$START" ]; then\n',
+     '    elif [ "$status" -le 128 ]; then\n'),
+    ("wake-in-desktop", "wake", "wake",
+     '        [ "$name" != claude-desktop ] && [ "${program##*/}" != claude-desktop ] || return 1\n', ""),
+    ("wake-files-left", "wake", "wake", "                leave\n                printf '%s\\n' \"$message\" >&2\n",
+     "                printf '%s\\n' \"$message\" >&2\n"),
+    ("wake-words-lost", "wake", "wake", '{ exec 9> "$BASE.lock"; } 2>/dev/null || exit 0\n',
+     'exec 9> "$BASE.lock" 2>/dev/null || exit 0\n'),
+    ("wake-record-stale", "wake", "wake", 'BASE=$WAKE/$CLAUDE-$START\n',
+     'BASE=$WAKE/$CLAUDE-$START\n[ ! -p "$BASE.fifo" ] || exit 0\n'),
+    ("wake-left-overs-kept", "wake", "wake", 'tidy\nrm -f "$BASE.fifo"\n', 'rm -f "$BASE.fifo"\n'),
+    ("wake-term-files-left", "wake", "wake", "trap 'leave; exit 0' TERM HUP INT\n", ""),
+    # claude -p waited for a waiter of its SessionStart and never answered, and a single prompt of the Agent SDK ended
+    # 30 seconds late (Claude Code 2.1.341, 2026-12-12).
+    ("wake-in-one-shot", "wake", "wake", "find_claude && lasting || exit 0\n", "find_claude || exit 0\n"),
+    ("wake-stream-alone", "wake", "wake", '    [ -n "$streamed" ] && [ -n "$partial" ] && return 0\n',
+     '    [ -n "$streamed" ] && return 0\n'),
+    ("wake-yep-missed", "wake", "wake", '    [ -n "$streamed" ] && [ -n "$partial" ] && return 0\n', ""),
+    ("wake-print-unseen", "wake", "wake", "            -p | --print) printing=yes ;;\n", ""),
+    ("waiter-after-keys", "usage", "usage", "    if (waiting and hand_over(entry)) or tell(entry):\n",
+     "    if tell(entry) or (waiting and hand_over(entry)):\n"),
+    ("waiter-unremembered", "usage", "usage", "        for session in waiters():\n            pid, waiting =",
+     "        for session in []:\n            pid, waiting ="),
+    ("waiter-dead-remembered", "usage", "usage",
+     "    if not isinstance(record, dict) or process_start(pid) != start:\n", "    if not isinstance(record, dict):\n"),
+    ("waiter-told-any-turn", "usage", "usage",
+     '    if key_bindings()[TELL] != "bound" or not stopped_since(session, since):\n',
+     '    if key_bindings()[TELL] != "bound":\n'),
+    ("waiter-off-switch-ignored", "usage", "usage",
+     '    if key_bindings()[TELL] != "bound" or not stopped_since(session, since):\n',
+     "    if not stopped_since(session, since):\n"),
+    ("waiter-error-before-switch", "usage", "usage",
+     '    since = 0 if entry.get("tell", True) else entry.get("since", now)\n', "    since = 0\n"),
+    ("waiter-out-of-reach", "usage", "usage",
+     "    if not waiting and not entry.get(\"pane\") and not (root_service() and own_terminal(session.get(\"pid\"))):\n",
+     "    if not entry.get(\"pane\") and not (root_service() and own_terminal(session.get(\"pid\"))):\n"),
+    ("waiter-stale-kept", "usage", "usage",
+     "        if error.errno == errno.ENXIO:\n            path.unlink(missing_ok=True)\n",
+     "        if error.errno == errno.ENXIO:\n            pass\n"),
+    ("waiter-sessions-unseen", "usage", "usage",
+     '    return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) or waiters() else 1\n',
+     '    return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) else 1\n'),
+    ("waiter-words-frontmatter", "usage", "usage", '    if text.startswith("---\\n"):\n', "    if False:\n"),
+    ("waiter-model-followed", "usage", "usage", '                         "waiter": True}\n',
+     '                         "waiter": True, **({"model": "due", "model_since": now} if following else {})}\n'),
+    ("waiter-hooks-unwritten", "switch", "auto",
+     "            | if $waiter == null then . else .SessionStart = ((.SessionStart // []) + [$waiter])\n"
+     "                | .Stop = ((.Stop // []) + [$waiter]) end)' \\\n",
+     "            )' \\\n"),
+    ("waiter-hooks-doubled", "switch", "auto",
+     "            | others(\"SessionStart\"; '\"$OWN_WAKE\"') | others(\"Stop\"; '\"$OWN_WAKE\"')\n            | if $waiter",
+     "            | if $waiter"),
+    ("waiter-hooks-left-off", "switch", "auto",
+     "            | others(\"SessionStart\"; '\"$OWN_WAKE\"') | others(\"Stop\"; '\"$OWN_WAKE\"')) else . end\n",
+     "            ) else . end\n"),
+    ("waiter-for-ten-minutes", "switch", "auto", "WAKE_TIMEOUT=604800\n", "WAKE_TIMEOUT=600\n"),
+    ("waiter-not-waking", "switch", "auto", "command: $command, asyncRewake: true, timeout: $timeout}]}'",
+     "command: $command, async: true, timeout: $timeout}]}'"),
+    ("waiter-hooks-not-refreshed", "switch", "auto", "    trim_log\n    refresh_hooks\n", "    trim_log\n"),
+    ("waiter-hooks-forced-back", "switch", "auto", "    hook_in_settings && ! hook_current || return 0\n",
+     "    ! hook_current || return 0\n"),
+    ("waiter-hooks-current-unchecked", "switch", "auto",
+     "            == (if $waiter == null then [] else [$waiter] end)))' \"$SETTINGS\"",
+     "            == [$settings.hooks[$event][]? | select('\"$OWN_WAKE\"')]))' \"$SETTINGS\""),
+    ("waiter-hooks-loss-unsaid", "switch", "auto",
+     '    wake_in_settings || warn "~/.claude/settings.json lost the hooks', '    true || warn "~/.claude/settings.json lost the hooks'),
+    ("waiter-not-installed", "install", "install", 'place "$ROOT/share/wake.sh" "$SHARE/wake.sh" 755\n', ""),
 ]
 
 
@@ -1651,6 +1726,7 @@ def suite_command(suite, target, path):
         "refresh": ["bash", TESTS / "test-refresh.sh", files["switch"]],
         "keys": ["bash", TESTS / "test-keys.sh", files["switch"]],
         "usage": [sys.executable, "-I", TESTS / "test-usage.py", files["usage"]],
+        "wake": ["bash", TESTS / "test-wake.sh", files["wake"], files["usage"]],
         "auto": ["bash", TESTS / "test-auto.sh", files["switch"], files["usage"]],
         "prompt": ["bash", TESTS / "test-prompt.sh", files["switch"], files["usage"]],
         "protocol": [sys.executable, "-I", TESTS / "test-protocol.py", files["switch"], files["usage"], files["signin"]],

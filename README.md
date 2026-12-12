@@ -418,8 +418,9 @@ report a problem.
   subscription.
 - After that switch, every running session it can reach gets `/after-switch`, which tells it the account
   changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
-  turn in each, on the new account. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change
-  its words or turn it off.
+  turn in each, on the new account. With automatic switching on, a waiter Claude Code runs in each session
+  takes it from inside, outside tmux, in an IDE and in Yep Anywhere too, and the key goes only where none
+  waits. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change its words or turn it off.
 - After a switch that leaves a gateway key, each running session it can reach on a model only the gateway
   serves gets `/model` and the claude.ai model of its family typed at its empty prompt, which also saves that
   model for new sessions, so claude-switch puts back the `model` of `settings.json` after it. A session with
@@ -462,6 +463,7 @@ sudo ./install.sh --remove-root   # from the checkout, when the service of root 
 
 Then remove Claude account switch in `chrome://extensions`, and if you like the `ctrl+x ctrl+q` and
 `ctrl+x ctrl+r` bindings from `~/.claude/keybindings.json` and the skill `~/.claude/skills/after-switch`.
+`claude-switch auto off` takes the hooks of claude-switch out of `~/.claude/settings.json`, the waiter's too.
 Claude Code stays signed in to the active account.
 `~/.claude-accounts` still holds the logins of every account: delete it once you don't need them anymore.
 

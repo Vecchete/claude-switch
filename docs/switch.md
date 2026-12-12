@@ -127,8 +127,8 @@ you, and Remote Control comes back once you answered it.
 When a binding of yours takes `Ctrl+X`, `Ctrl+Q` or `Ctrl+X Ctrl+Q`, claude-switch doesn't bind that key.
 It then types `/remote-control` in tmux at the empty prompt of a session that waits there only, and
 nothing reaches the sessions outside tmux. The same goes for `Ctrl+R` and `Ctrl+X Ctrl+R`, and without
-its key `/after-switch` goes nowhere. A `keybindings.json` Claude Code can't read stays as it is, with
-neither key.
+its key `/after-switch` goes nowhere, not even through [the waiter](#the-waiter). A `keybindings.json`
+Claude Code can't read stays as it is, with neither key.
 
 While a session nothing can reach has Remote Control on, [automatic switching](auto.md) doesn't go to a
 better claude.ai account as long as the account in use has room. It stays, says so in a notification once
@@ -143,9 +143,10 @@ browsers keep the account they're on.
 
 The Claude app can miss the last reply of a session once Remote Control is back, and a session a usage limit
 stopped waits for that limit to reset, so claude-switch tells every running session that the account changed. A
-few seconds after Remote Control is back, or right after the switch in a session that didn't have it, it presses
-`Ctrl+X Ctrl+R` the same way as the other key. That runs `/after-switch`, a skill it writes in
-`~/.claude/skills/after-switch/SKILL.md`, as if you typed it:
+few seconds after Remote Control is back, or right after the switch in a session that didn't have it, it hands the
+session `/after-switch`: through [the waiter](#the-waiter) of claude-switch when one waits there, else by
+`Ctrl+X Ctrl+R`, pressed the same way as the other key, as if you typed it. `/after-switch` is a skill it writes in
+`~/.claude/skills/after-switch/SKILL.md`:
 
 > claude-switch moved this machine to another Claude account, so a usage limit of the account it left doesn't
 > stop you anymore. If Remote Control was on here, it reconnected under that account, so the Claude app may be
@@ -165,13 +166,41 @@ when `/after-switch` comes.
 Each session gets it once, and it takes a turn there, on the account the machine moved to. It goes
 nowhere Remote Control didn't come back, and not to a session busy with a turn when Remote Control came
 back, or that started one meanwhile, from the app or at its prompt, since what that session does shows as
-it happens. When the key didn't take, it tries again a little later, 3 times in all. A session nothing
-can reach, of Desktop or of an IDE, or outside tmux without the service, doesn't get it.
+it happens. When it didn't take, it tries again a little later, 3 times in all. A session of Desktop doesn't
+get it, nor one without a waiter that no key reaches, outside tmux without the service or in an IDE.
 
 Change the words of that file as you like: claude-switch writes it only when it isn't there, or when it holds the
 words of an earlier version, which a switch replaces. Those words, from 23/11/2026 to 08/12/2026, had a session
 that wrapped up at its usage limit send its wrap-up again instead of carrying on. To turn `/after-switch` off, bind
-`ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`.
+`ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`: the waiter gets nothing either then.
+
+### The waiter
+
+With [automatic switching](auto.md) on, `~/.claude/settings.json` holds two more hooks of claude-switch. Claude Code
+runs `~/.local/share/claude-switch/wake.sh` in the background at the start of each session and at the end of each
+turn, with `asyncRewake`. One waits for each Claude Code process, on a FIFO of its own in `~/.claude-accounts/.wake`,
+without a key, a terminal or root, and the others end at once. After a switch claude-switch writes the words of
+`/after-switch` there, without the frontmatter of its skill. The waiter gives them to Claude and exits 2, which wakes
+the session at once when it waits at its prompt, and right after its turn when it's busy. Claude reads them as
+the feedback of a hook, and the session shows `Stop hook feedback`. The end of that turn starts the next waiter.
+
+So `/after-switch` reaches a session outside tmux without the service, in the terminal of an IDE, and in
+[Yep Anywhere](https://github.com/kzahel/yepanywhere), whose Claude Code reads the hooks of `settings.json`. A
+session started before the hooks were there starts its waiter at the end of its next turn, and gets
+`Ctrl+X Ctrl+R` until then. Remote Control and `/model` still need their keys: they are commands of Claude Code
+itself, which nothing inside a session can run.
+
+Claude Code keeps no record in `~/.claude/sessions` of a session of Yep Anywhere, or of another program of the
+Agent SDK, so nothing tells whether it waits at its prompt. Such a session gets `/after-switch` only once a usage
+limit or another error of the API stopped its last turn, after a switch that left a gateway once that error came
+after the switch. A session of Desktop starts no waiter: it keeps the login of Desktop. A run of `claude -p`, or of
+the Agent SDK for one prompt, starts none either: Claude Code waits for its background hooks before such a run ends,
+and a waiter would hold it there. A session of the Agent SDK starts one when it takes its messages as a stream and
+shows its replies as they're written, with `--include-partial-messages`, as Yep Anywhere does. A waiter exits 0 in
+every other case, when its session ends, when its process is gone and when it gets anything but those words, so it
+never wakes a session in a loop. Claude Code ends it at its timeout, a week, and the end of the next turn starts
+another one. Yep Anywhere stops the process of a session after an hour without activity by default, and its waiter
+with it: the session starts another one when it runs again, and its next message goes out on the new account anyway.
 
 ### The model of a gateway
 

@@ -33,6 +33,9 @@ STORE=$HOME/.claude-accounts
 CHROME_HOST=$HOME/.local/share/claude-switch/chrome-host.py
 DESKTOP_HELPER=$HOME/.local/share/claude-switch/desktop.py
 USAGE_HELPER=$HOME/.local/share/claude-switch/usage.py
+# The waiter Claude Code runs in the background at the start of each session and at the end of each turn, which hands
+# the session /after-switch from inside once claude-switch says so, where no key reaches it too.
+WAKE_HELPER=$HOME/.local/share/claude-switch/wake.sh
 SELF=$(readlink -f "$0")
 # When this run started: a hook tells by it whether its session failed before the last switch.
 STARTED=$(date +%s%3N)
@@ -63,6 +66,14 @@ HOOK_MATCHER="rate_limit|billing_error|authentication_failed|unknown"
 # writes it, a program with arguments whose last one is hook.
 OWN_HOOK='any(.hooks[]?; (.command | strings | endswith(" hook") and contains("claude-switch"))
     or ((.args | arrays | last == "hook") and any((.command, .args[]) | strings; contains("claude-switch"))))'
+# A hook entry of claude-switch's waiter, whatever path it was installed at.
+OWN_WAKE='any(.hooks[]?; .command | strings | endswith("claude-switch/wake.sh"))'
+# How long Claude Code lets the waiter wait, in seconds: a week. The timeout of a hook ends it, and the end of the next
+# turn starts another one.
+WAKE_TIMEOUT=604800
+# Takes the entries of claude-switch out of the hooks of EVENT, those OWN finds, and EVENT once it holds no other.
+KEEP_OTHERS='def others(event; own): if (.[event] | type) == "array"
+    then .[event] |= map(select(own | not)) | (if .[event] == [] then del(.[event]) else . end) else . end;'
 
 # A login with a token in it. claude empties both tokens when the server refuses a refresh.
 SIGNED_IN='.claudeAiOauth.accessToken | type == "string" and length > 0'
@@ -2479,26 +2490,63 @@ hook_in_settings() {
     jq -e -s "(.[0] // {}) | [.hooks.StopFailure[]? | select($OWN_HOOK)] | length > 0" "$SETTINGS" >/dev/null 2>&1
 }
 
-# True when that hook is the one of this claude-switch, as set_auto_hook on writes it.
-hook_current() {
-    jq -e -s --arg command "$(printf '%q' "$SELF") hook" --arg matcher "$HOOK_MATCHER" '(.[0] // {})
-        | [.hooks.StopFailure[]? | select(.matcher == $matcher and (.hooks | length) == 1
-            and .hooks[0].command == $command and .hooks[0].asyncRewake == true)] | length > 0' \
-        "$SETTINGS" >/dev/null 2>&1
+# The hook entry of the waiter, as set_auto_hook on writes it at the start of each session and at the end of each
+# turn, in the background and waking the session when it exits 2. null when the waiter isn't installed.
+waiter_entry() {
+    if [ -x "$WAKE_HELPER" ]; then
+        jq -cn --arg command "$(printf '%q' "$WAKE_HELPER")" --argjson timeout "$WAKE_TIMEOUT" \
+            '{hooks: [{type: "command", command: $command, asyncRewake: true, timeout: $timeout}]}'
+    else
+        printf 'null\n'
+    fi
 }
 
-# Adds the StopFailure hook of claude-switch to settings.json, or takes it out. Claude Code runs it in the
-# background when a turn ends on a limit, and its exit 2 wakes the session. Other hooks stay. on|off
+# True when the hooks are the ones of this claude-switch, as set_auto_hook on writes them: its StopFailure hook, and
+# the waiter's once at the start of each session and once at the end of each turn, where it's installed.
+hook_current() {
+    jq -e -s --arg command "$(printf '%q' "$SELF") hook" --arg matcher "$HOOK_MATCHER" \
+        --argjson waiter "$(waiter_entry)" '(.[0] // {}) as $settings
+        | ([$settings.hooks.StopFailure[]? | select(.matcher == $matcher and (.hooks | length) == 1
+            and .hooks[0].command == $command and .hooks[0].asyncRewake == true)] | length > 0)
+        and (["SessionStart", "Stop"] | all(. as $event | [$settings.hooks[$event][]? | select('"$OWN_WAKE"')]
+            == (if $waiter == null then [] else [$waiter] end)))' "$SETTINGS" >/dev/null 2>&1
+}
+
+# True when settings.json holds the hooks of the waiter, or the waiter isn't installed.
+wake_in_settings() {
+    [ -x "$WAKE_HELPER" ] || return 0
+    jq -e -s '(.[0] // {}) as $settings | ["SessionStart", "Stop"]
+        | all(. as $event | any($settings.hooks[$event][]?; '"$OWN_WAKE"'))' "$SETTINGS" >/dev/null 2>&1
+}
+
+# Adds the hooks of claude-switch to settings.json, or takes them out. Claude Code runs the StopFailure hook in the
+# background when a turn ends on a limit, and its exit 2 wakes the session. It runs the waiter in the background at the
+# start of each session and at the end of each turn, where it waits for /after-switch. Other hooks stay. on|off
 set_auto_hook() {
     if [ "$1" = on ]; then
-        write_settings '.hooks = ((.hooks // {}) | .StopFailure = ([.StopFailure[]? | select('"$OWN_HOOK"' | not)]
-            + [{matcher: $matcher, hooks: [{type: "command", command: $command, asyncRewake: true, timeout: 120}]}]))' \
-            --arg matcher "$HOOK_MATCHER" --arg command "$(printf '%q' "$SELF") hook"
+        write_settings "$KEEP_OTHERS"'.hooks = ((.hooks // {}) | others("StopFailure"; '"$OWN_HOOK"')
+            | .StopFailure = ((.StopFailure // []) + [{matcher: $matcher, hooks: [{type: "command", command: $command,
+                asyncRewake: true, timeout: 120}]}])
+            | others("SessionStart"; '"$OWN_WAKE"') | others("Stop"; '"$OWN_WAKE"')
+            | if $waiter == null then . else .SessionStart = ((.SessionStart // []) + [$waiter])
+                | .Stop = ((.Stop // []) + [$waiter]) end)' \
+            --arg matcher "$HOOK_MATCHER" --arg command "$(printf '%q' "$SELF") hook" --argjson waiter "$(waiter_entry)"
     else
-        write_settings '.hooks.StopFailure |= map(select('"$OWN_HOOK"' | not))
-            | if .hooks.StopFailure == [] then del(.hooks.StopFailure) else . end
+        write_settings "$KEEP_OTHERS"'if (.hooks | type) == "object"
+            then .hooks |= (others("StopFailure"; '"$OWN_HOOK"')
+            | others("SessionStart"; '"$OWN_WAKE"') | others("Stop"; '"$OWN_WAKE"')) else . end
             | if .hooks == {} then del(.hooks) else . end'
     fi
+}
+
+# Brings the hooks an older claude-switch wrote up to date, the waiter's with them, while its StopFailure hook is
+# there: taken out with it by hand, they stay out. A settings.json this user can't write, or that isn't JSON, stays.
+refresh_hooks() {
+    local target
+    hook_in_settings && ! hook_current || return 0
+    target=$(settings_target)
+    [ -w "${target%/*}" ] && jq -e . "$target" >/dev/null 2>&1 || return 0
+    (set_auto_hook on) || true
 }
 
 # The order the kinds of account rank in, as words: ultra key max by default.
@@ -2859,6 +2907,8 @@ auto_status() {
         printf 'Only the weekly limit counts: claude-switch auto 5-hour on counts the 5-hour limit too.\n'
     fi
     hook_in_settings || warn "~/.claude/settings.json lost the hook that moves a session on: claude-switch auto on puts it back."
+    wake_in_settings || warn "~/.claude/settings.json lost the hooks that hand /after-switch to each session:" \
+        "claude-switch auto on puts them back."
     if held=$(held_file); then
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
@@ -2992,6 +3042,7 @@ trim_log() {
 cmd_watch() {
     auto_on || return 0
     trim_log
+    refresh_hooks
     route || true
 }
 

@@ -39,6 +39,12 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
 - With automatic switching on, `~/.claude/settings.json` holds a hook that runs `claude-switch hook` when
   a Claude Code turn ends on an API error. What the hook prints goes to Claude, so it prints one sentence
   that names accounts and never a token, and says the rest in `~/.claude-accounts/.auto.log`.
+- It also holds two hooks that run `~/.local/share/claude-switch/wake.sh`, the waiter, in the background at
+  the start of each Claude Code session and at the end of each turn. It reads nothing but the session id,
+  the folder and the transcript's path Claude Code gives it, and keeps them in `~/.claude-accounts/.wake`,
+  only yours, beside a FIFO only you can write to. It sends nothing anywhere. It prints only the words
+  claude-switch writes in that FIFO after a switch, those of `/after-switch`, and only after `tell`, then
+  exits 2, which wakes the session. Anything else, and the end of its session, ends it with exit 0.
 - After a switch to another claude.ai account, it brings Remote Control back in each session that had it,
   at its prompt or busy with a turn, never while a dialog waits there, 3 times at most. It presses
   `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in `~/.claude/keybindings.json`, and nothing else
@@ -46,11 +52,11 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   instead: followed by the name you gave the session when that name is letters, digits, spaces and
   `- _ .` only, and alone when that key can't be bound or didn't take. Where it can't type the name,
   it renames the session of Remote Control on claude.ai once it's back, to the name you gave the session,
-  through the endpoint Claude Code renames a session with. Then it presses `Ctrl+X Ctrl+R` the same way in
-  every running session, once and 3 times at most, never in one that started a turn meanwhile. That key
-  runs `/after-switch`, a skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there,
-  and one Claude never runs on its own. In tmux it does so only at the prompt of the session's own pane,
-  out of copy mode.
+  through the endpoint Claude Code renames a session with. Then it gives every running session
+  `/after-switch`, once and 3 times at most, never one that started a turn meanwhile: through the waiter of
+  the session, or by pressing `Ctrl+X Ctrl+R` the same way where none waits. That key runs `/after-switch`, a
+  skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there, and one Claude never runs on
+  its own. In tmux it presses it only at the prompt of the session's own pane, out of copy mode.
 - After a switch that leaves a gateway for a claude.ai account or a long-lived token, it moves each running
   session on a model only the gateway serves to the claude.ai model of its family: at its prompt, with nothing
   typed there, it types `/model` and `opus`, `fable`, `sonnet`, `haiku` or `default`, letters alone, then Enter,

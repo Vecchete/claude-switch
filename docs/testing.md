@@ -24,7 +24,8 @@ tests/run.sh switch keys     # some of them
 | `test-switch.sh` | `switch` | The switch, the prompt, login and rename, with stand-in logins and the real `claude auth status`, and `~/.claude.json` and the login behind symbolic links, shared in a group |
 | `test-refresh.sh` | `refresh` | The background refresh, with a stand-in claude |
 | `test-keys.sh` | `keys` | Gateway keys and long-lived tokens: import, add, renew, remove, switches between keys and claude.ai accounts, how a key is told from another, `settings.json` as it can be found (empty, missing, a link, read-only, shared with a group), the warnings, with the real `claude auth status` |
-| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions, and the running sessions after a switch: Remote Control, `/after-switch`, and `/model` off a gateway's model, in stand-in tmux panes that take `/model` as 2.1.345 does |
+| `test-usage.py` | `usage` | `usage.py`: readings from a stand-in usage endpoint, a stand-in gateway and the headers of a stand-in Anthropic API, Claude Code's own reading, the order of the accounts, refusals, open sessions, and the running sessions after a switch: Remote Control, `/after-switch` by its key or handed to a stand-in waiter, Yep Anywhere's sessions known by their waiter alone, and `/model` off a gateway's model, in stand-in tmux panes that take `/model` as 2.1.345 does |
+| `test-wake.sh` | `wake` | `wake.sh`, the waiter, with stand-in Claude Code processes: one waits for each, the words of `/after-switch` on stderr and exit 2 once they come, nothing else wakes it, its files go with it, Claude Desktop left out, and `usage.py remote restore` handing `/after-switch` to it |
 | `test-auto.sh` | `auto` | Automatic switching: `LEFT` in `list` and the prompt, `auto on`, `off`, `order` and `5-hour`, an order of your own with `claude-switch order`, the watch, the hook Claude Code runs, Desktop restarted without a question |
 | `test-protocol.py` | `protocol` | The protocol other programs drive claude-switch with: every answer of a command with `--json` against `docs/protocol.schema.json`, its exit status and its code, `add` and its refusals, the groups `own` and `proxy` and the entries of `settings.json` each owns both ways of a mode switch and back, ids, a store another run holds, a store of an earlier version, and the sign-in `login start` leads, with a stand-in `claude auth login` on a pseudo-terminal |
 | `test-prompt.sh` | `prompt` | The list `claude-switch` opens in a terminal, driven by its keys through `script`: choosing, switching, moving the accounts and keeping their order, the checkboxes, `a`, `r` and `d`, Esc, Ctrl+D and Ctrl+C, how it draws over itself, in a narrow terminal and with `TERM=dumb` |
@@ -195,6 +196,25 @@ real services and apps:
   the next switch the seven sessions all got Remote Control back and none asked, among them one that started on
   the account the machine moved away from, busy with a turn whose requests kept going out. Claude Code checks
   the owner before each request, so without the approval that turn would have stopped.
+- Claude Code 2.1.341, in a dev container with its own login, and the 2.1.337 Yep Anywhere 0.14.1 runs through
+  the Agent SDK: a hook of `SessionStart` and `Stop` with `asyncRewake` and a timeout of 86400 that waited on a
+  file and then exited 2 woke an idle session within a second, in tmux, outside tmux on a pseudo-terminal of
+  `script` with `TERM=dumb`, and in Yep Anywhere, whose session showed the reply. A session busy writing a reply
+  got it right after its turn, as a turn of its own. The waiters still waited after 649 seconds, past the default
+  timeout of 600, and woke their sessions then. The end of each woken turn started the next waiter. `/exit`
+  ended the waiter of its session with a signal. `/clear` started a second `SessionStart` in the same process,
+  with another session id, and the two waiters woke it twice: one waits for each process now. A hook added to
+  the settings of a running session ran at its next prompt. Claude reads the words as `Stop hook blocking error
+  from command "Stop": ...` and the session shows `Stop hook feedback`. With such a waiter at `SessionStart`,
+  `claude -p` never answered, and a single prompt of the Agent SDK ended 30 seconds after its answer, when Claude
+  Code ended the hook. Hooks see `CLAUDE_CODE_SESSION_ATTENDED` at 1 in a terminal session and at 0 in both, and
+  in Yep Anywhere's sessions, whose Claude Code runs with `--input-format stream-json` and
+  `--include-partial-messages`, which a single prompt of the Agent SDK leaves out by default. Yep Anywhere stopped
+  an idle session's process after an hour, its waiter with it. Then with `wake.sh` itself, `claude -p` answered in
+  2 seconds and a single prompt of the SDK ended at once, and `usage.py remote save` and `remote restore` handed
+  `/after-switch` to the waiters of three sessions whose last request an API error stopped, one in tmux, one
+  outside tmux and one of Yep Anywhere, which each took a turn with its words, and left a fourth alone, whose turn
+  ended on a reply. Claude Code kept no record in `~/.claude/sessions` of any of them in that container.
 - `install.sh`, in fresh containers of Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13 whose lists of packages
   were emptied, as a user with sudo: `apt-get update`, then `jq`, `python3`, `ca-certificates`, `libnotify-bin` and
   `bash-completion` installed, claude-switch after them, and `--check` clean. `sudo ./install.sh --root` installed

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every suite against the files of this checkout, never against the installed ones.
-# Usage: tests/run.sh [SUITE...], where SUITE is switch, refresh, keys, usage, auto, prompt, protocol, chrome-host,
-# switch-chrome, worker, desktop, switch-desktop, completion, install or remote-keys.
+# Usage: tests/run.sh [SUITE...], where SUITE is switch, refresh, keys, usage, wake, auto, prompt, protocol,
+# chrome-host, switch-chrome, worker, desktop, switch-desktop, completion, install or remote-keys.
 set -u
 TESTS=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$TESTS")
@@ -20,7 +20,7 @@ run() {
 
 PASSED=()
 FAILED=()
-[ $# -gt 0 ] || set -- switch refresh keys usage auto prompt protocol chrome-host switch-chrome worker desktop \
+[ $# -gt 0 ] || set -- switch refresh keys usage wake auto prompt protocol chrome-host switch-chrome worker desktop \
     switch-desktop completion install remote-keys
 for suite in "$@"; do
     case $suite in
@@ -28,6 +28,7 @@ for suite in "$@"; do
         refresh) run refresh "$TESTS/test-refresh.sh" "$ROOT/bin/claude-switch" ;;
         keys) run keys "$TESTS/test-keys.sh" "$ROOT/bin/claude-switch" ;;
         usage) run usage python3 -I "$TESTS/test-usage.py" "$ROOT/share/usage.py" ;;
+        wake) run wake "$TESTS/test-wake.sh" "$ROOT/share/wake.sh" "$ROOT/share/usage.py" ;;
         auto) run auto "$TESTS/test-auto.sh" "$ROOT/bin/claude-switch" "$ROOT/share/usage.py" ;;
         prompt) run prompt "$TESTS/test-prompt.sh" "$ROOT/bin/claude-switch" "$ROOT/share/usage.py" ;;
         protocol) run protocol python3 -I "$TESTS/test-protocol.py" "$ROOT/bin/claude-switch" "$ROOT/share/usage.py" \

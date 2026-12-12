@@ -23,7 +23,8 @@ max as its reading shows. Within a kind, the account the machine is on stays whi
 before the next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway
 budget that resets before one that doesn't, credit nobody can read last.
 
-    usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not
+    usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not: one with its
+                                          record in ~/.claude/sessions, or one whose waiter waits
     usage.py read [--max-age S] [--timeout S] FILE...
                                           read again the accounts whose reading is older than S seconds (300), a
                                           full one too: a limit reset can give it room before its reset time
@@ -42,9 +43,10 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           not, its limits or its budget, when it was read, never a secret
     usage.py remote save [--model BEFORE] remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
-                                          them. Bind Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to
-                                          /after-switch in ~/.claude/keybindings.json, and write /after-switch, a
-                                          skill of Claude Code, when it isn't there or is an earlier version's.
+                                          them, and those Claude Code keeps no record of whose waiter waits. Bind
+                                          Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to /after-switch in
+                                          ~/.claude/keybindings.json, and write /after-switch, a skill of Claude
+                                          Code, when it isn't there or is an earlier version's.
                                           With --model, once the machine left a gateway for a claude.ai login or a
                                           long-lived token, remember every running session for restore to move off
                                           the gateway's model, with BEFORE, the model of settings.json before the
@@ -65,12 +67,14 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           in its tmux pane, Yes in the dialog Claude Code opens first while the
                                           conversation is cached, or have the service do it outside tmux, then put
                                           back the model of settings.json, which /model changes too.
-                                          Then press Ctrl+X Ctrl+R the same way in every session at its prompt, so it
-                                          shows its last reply again, or carries on with the work a usage limit
-                                          stopped, and after a switch that only left a gateway in a session an error
-                                          stopped since. Answer Claude Code's question about the account, when it names
-                                          two accounts kept here, as the user would: Continue, and don't ask again,
-                                          then Continue, in tmux on what the pane shows, outside tmux through the
+                                          Then hand /after-switch to the waiter of every session at its prompt, or
+                                          press Ctrl+X Ctrl+R the same way where no waiter waits, so it shows its last
+                                          reply again, or carries on with the work a usage limit stopped, and after a
+                                          switch that only left a gateway in a session an error stopped since. A
+                                          session known by its waiter alone gets it once an error stopped its turn.
+                                          Answer Claude Code's question about the account, when it names two
+                                          accounts kept here, as the user would: Continue, and don't ask again, then
+                                          Continue, in tmux on what the pane shows, outside tmux through the
                                           service, which reads what the session draws. Prints back, lost or told, a
                                           tab and the name of each session, and stuck where the gateway's model
                                           stays, exit 1 when another restore runs
@@ -81,6 +85,7 @@ budget that resets before one that doesn't, credit nobody can read last.
 import argparse
 import concurrent.futures
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -140,6 +145,11 @@ REMOTE_DROP = float(os.environ.get("CLAUDE_SWITCH_REMOTE_DROP") or 60)
 REMOTE_BACK = float(os.environ.get("CLAUDE_SWITCH_REMOTE_BACK") or 30)
 REMOTE_WAIT = float(os.environ.get("CLAUDE_SWITCH_REMOTE_WAIT") or 900)
 REMOTE_TRIES = 3
+# Where the waiter of each Claude Code process, share/wake.sh, which Claude Code runs at the start of each session and
+# at the end of each turn, keeps its record and the FIFO it waits on for /after-switch: PID-START.json, PID-START.fifo.
+WAKE = STORE / ".wake"
+# The words of /after-switch a waiter gets, at most, in bytes: below PIPE_BUF, they go in one write.
+WORDS_MAX = 3800
 # How long Remote Control is back before /after-switch goes: the new connection uploads the conversation first.
 REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # How long after the drop the key goes: Claude Code keeps Remote Control on for 10 seconds after it dropped it, and
@@ -1100,7 +1110,7 @@ def live_session(path):
 
 
 def command_sessions(arguments):
-    return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) else 1
+    return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) or waiters() else 1
 
 
 def parent_of(pid):
@@ -1501,6 +1511,87 @@ def rename(entry, session):
         pass
 
 
+def process_start(pid):
+    """When the process PID started, as /proc has it and Claude Code's records keep it in procStart. None once it's
+    gone."""
+    try:
+        fields = pathlib.Path(f"/proc/{int(pid)}/stat").read_text().rpartition(")")[2].split()
+    except (OSError, TypeError, ValueError):
+        return None
+    return fields[19] if len(fields) > 19 else None
+
+
+def waiter_of(pid, start):
+    """The FIFO the waiter of the Claude Code process PID, started at START, waits on for /after-switch, None without
+    one. The waiter is share/wake.sh, which Claude Code runs at the start of each session and the end of each turn."""
+    if not isinstance(pid, int) or not isinstance(start, str) or not start.isdigit():
+        return None
+    path = WAKE / f"{pid}-{start}.fifo"
+    try:
+        return path if stat.S_ISFIFO(path.lstat().st_mode) else None
+    except OSError:
+        return None
+
+
+def waiter_session(pid, start):
+    """What the waiter of the Claude Code process PID, started at START, knows of its session while that process runs:
+    the session id it's on and its folder, with procStart as a record of Claude Code has it. None without a waiter."""
+    record = load(WAKE / f"{pid}-{start}.json") if waiter_of(pid, start) else None
+    if not isinstance(record, dict) or process_start(pid) != start:
+        return None
+    return {**record, "pid": pid, "procStart": start}
+
+
+def waiters():
+    """The sessions whose waiter waits, as waiter_session gives them: those of Yep Anywhere too, which Claude Code keeps
+    no record of in ~/.claude/sessions."""
+    found = []
+    for path in sorted(WAKE.glob("*.fifo")):
+        pid, _, start = path.stem.partition("-")
+        session = waiter_session(int(pid), start) if pid.isdigit() else None
+        if session is not None:
+            found.append(session)
+    return found
+
+
+def after_switch_words():
+    """What /after-switch says, its skill without the frontmatter, as a waiter hands it to Claude: at most WORDS_MAX
+    bytes, so it goes in one write. None without words."""
+    try:
+        text = MESSAGE.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 3)
+        text = text[end + len("\n---\n"):] if end >= 0 else ""
+    words = text.strip().encode()[:WORDS_MAX].decode(errors="ignore").strip()
+    return words or None
+
+
+def hand_over(entry):
+    """Hands /after-switch to the waiter of the session of ENTRY: its words on the FIFO the waiter waits on, in one
+    write, which wakes the session at once, at its prompt or after its turn. True once they're written. A FIFO nobody
+    waits on any more goes, with its record."""
+    path = waiter_of(entry.get("pid"), entry.get("start"))
+    words = after_switch_words() if path else None
+    if words is None:
+        return False
+    data = b"tell\n" + words.encode() + b"\0"
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError as error:
+        if error.errno == errno.ENXIO:
+            path.unlink(missing_ok=True)
+            path.with_suffix(".json").unlink(missing_ok=True)
+        return False
+    try:
+        return os.write(descriptor, data) == len(data)
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+
+
 def tell(entry):
     """Runs /after-switch in the session of ENTRY: presses its key at the prompt of its tmux pane, text typed or not,
     or has the root service press it outside tmux. True when it pressed."""
@@ -1753,7 +1844,9 @@ def command_remote_save(arguments):
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = {entry.get("pid"): entry for entry in (load(REMOTE) or {}).get("sessions", []) if isinstance(entry, dict)}
+        recorded = set()
         for session in running_sessions():
+            recorded.add(session.get("pid"))
             remote = isinstance(session.get("bridgeSessionId"), str)
             waiting = kept.get(session.get("pid"))
             fresh = waiting is None or waiting.get("start") != session.get("procStart")
@@ -1765,6 +1858,15 @@ def command_remote_save(arguments):
             if following:
                 kept[session.get("pid")].update(model="due", before=arguments.model or None, target=target,
                                                 model_since=now, alias=None, model_typed=None, model_tries=0)
+        # The sessions Claude Code keeps no record of, those of Yep Anywhere for instance, known by their waiter alone:
+        # no Remote Control or model of theirs to bring back.
+        for session in waiters():
+            pid, waiting = session.get("pid"), kept.get(session.get("pid"))
+            if pid in recorded or (waiting is not None and waiting.get("start") == session.get("procStart")):
+                continue
+            kept[pid] = {"pid": pid, "start": session.get("procStart"), "pane": None, "name": name_of(session),
+                         "since": now, "remote": False, "off": False, "typed": None, "tries": 0, "tell": not following,
+                         "waiter": True}
         write_private(REMOTE, {"sessions": list(kept.values())})
     if kept and key_bindings(write=True)[TELL] == "bound":
         write_message()
@@ -1785,7 +1887,10 @@ def remote_step(entry, now):
     """Moves one remembered session on: Remote Control first where the switch took it, then off the model of the
     gateway the machine left, then /after-switch. Returns back, lost, told or gone once it's done with, None while it
     waits."""
-    session = live_session(SESSIONS / f"{entry.get('pid')}.json")
+    if entry.get("waiter"):
+        session = waiter_session(entry.get("pid"), entry.get("start"))
+    else:
+        session = live_session(SESSIONS / f"{entry.get('pid')}.json")
     if session is None or session.get("procStart") != entry.get("start"):
         return "gone"
     if answer_question(entry, session, now):
@@ -1902,9 +2007,11 @@ def remote_control_step(entry, session, now):
 
 def tell_step(entry, session, now):
     """Runs /after-switch in the session of ENTRY once it waits at its prompt, a few seconds after Remote Control came
-    back and its model moved, or after the switch where neither was due. Nothing goes to a session used meanwhile: what
-    it does shows as it happens. Returns back for a session that had Remote Control, told or gone for another, once it's done with, None
-    while it waits."""
+    back and its model moved, or after the switch where neither was due: handed to its waiter where one waits, else by
+    its key. Nothing goes to a session used meanwhile: what it does shows as it happens. Returns back for a session
+    that had Remote Control, told or gone for another, once it's done with, None while it waits."""
+    if entry.get("waiter"):
+        return waiter_tell_step(entry, session, now)
     done = "back" if entry.get("back") is not None else "gone"
     told = entry.get("told")
     # After a switch that left the account as it was, only a session that an error stopped since the switch goes on.
@@ -1919,8 +2026,9 @@ def tell_step(entry, session, now):
         return done
     if key_bindings()[TELL] != "bound" or not MESSAGE.exists():
         return done
-    # Outside tmux only the root service can press the key, in a session on a terminal of its own.
-    if not entry.get("pane") and not (root_service() and own_terminal(session.get("pid"))):
+    waiting = waiter_of(entry.get("pid"), entry.get("start")) is not None
+    # Outside tmux, with no waiter, only the root service can press the key, in a session on a terminal of its own.
+    if not waiting and not entry.get("pane") and not (root_service() and own_terminal(session.get("pid"))):
         return done
     moments = [moment for moment in (entry.get("back"), entry.get("model_moved")) if moment is not None]
     ready = max(moments) if moments else entry.get("since", now)
@@ -1933,10 +2041,23 @@ def tell_step(entry, session, now):
         return None
     # From before the key: the turn it starts can begin before the press is over.
     pressed = now_ms()
-    if tell(entry):
+    if (waiting and hand_over(entry)) or tell(entry):
         entry["told"] = pressed
         entry["tells"] = tells + 1
     return None
+
+
+def waiter_tell_step(entry, session, now):
+    """Hands /after-switch to the waiter of a session Claude Code keeps no record of, one of Yep Anywhere for instance,
+    which nothing tells waiting at its prompt: only once an error of the API stopped its last turn, since the switch
+    where the switch didn't otherwise remember the sessions, as tell_step has it. Returns told or gone once it's done
+    with, None while it waits."""
+    since = 0 if entry.get("tell", True) else entry.get("since", now)
+    if key_bindings()[TELL] != "bound" or not stopped_since(session, since):
+        return "gone"
+    if now - entry.get("since", now) < REMOTE_SETTLE * 1000:
+        return None
+    return "told" if hand_over(entry) else "gone"
 
 
 def command_remote_restore(arguments):

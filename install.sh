@@ -294,6 +294,7 @@ place "$ROOT/bin/claude-switch" "$BIN/claude-switch" 755
 place "$ROOT/share/chrome-host.py" "$SHARE/chrome-host.py" 755
 place "$ROOT/share/desktop.py" "$SHARE/desktop.py" 755
 place "$ROOT/share/usage.py" "$SHARE/usage.py" 755
+place "$ROOT/share/wake.sh" "$SHARE/wake.sh" 755
 place "$ROOT/share/signin.py" "$SHARE/signin.py" 755
 version_of > "$VERSION"
 place "$VERSION" "$SHARE/version" 644

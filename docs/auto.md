@@ -163,14 +163,18 @@ Two things move the machine:
 
 - **The watch.** The `claude-switch-watch` timer runs `claude-switch watch` every 5 minutes. It does nothing
   unless automatic switching is on and Claude Code has a session open: `~/.claude/sessions` lists one whose
-  process still runs. Then it reads what the accounts have left and moves the machine when the best account
-  isn't the active one, which is how it goes back to a better account once its limit resets. A program that
-  runs Claude Code sessions for you as other users, whose sessions this user can't see, says one is open with
+  process still runs, or the [waiter](switch.md#the-waiter) of one waits, in Yep Anywhere for instance. Then
+  it reads what the accounts have left and moves the machine when the best account isn't the active one,
+  which is how it goes back to a better account once its limit resets. A program that runs Claude Code
+  sessions for you as other users, whose sessions this user can't see, says one is open with
   `claude-switch watch --open`, and the rest goes the same way.
 - **The hook.** `claude-switch auto on` adds a `StopFailure` hook to `~/.claude/settings.json`. Claude Code runs
   it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, or an unknown error
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
-  moves the machine to the best account with room, and wakes the session.
+  moves the machine to the best account with room, and wakes the session. It adds the two hooks of the
+  [waiter](switch.md#the-waiter) too, which hands every session `/after-switch` from inside after a switch, and
+  `claude-switch auto off` takes all three out. The watch brings the hooks an older claude-switch wrote up to
+  date while its `StopFailure` hook is there, and `claude-switch auto` says when the waiter's are gone.
 
 A gateway key another program wrote in `settings.json`, the key of a gateway it keeps for instance, is
 the active account too: every command, the hook's and the watch's included, keeps it first as an account
@@ -318,6 +322,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.hold` | The account a switch you typed holds, while the 5-hour limit doesn't count |
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
+| `.wake/` | The waiter of each running Claude Code process: what it knows of its session, and the FIFO it waits on |
 | `.auto.log` | What the automatic switches did, cut to its last 2000 lines once it passes 1 MB |
 | `.group` | The group the machine is on, when it isn't `own` |
 | `.last` | The account the machine was on when it left the group, which `group use` goes back to |
@@ -333,6 +338,9 @@ brings Remote Control back, and `Ctrl+X Ctrl+R` to `/after-switch`, which
 - Claude Code documents that it ignores the exit status of a `StopFailure` hook. The wake through `asyncRewake`
   was checked with Claude Code 2.1.329, and a later version could stop it. The watch still switches then, and a
   session stopped on a limit needs a `continue`.
+- The waiter's wake through `asyncRewake` was checked with Claude Code 2.1.341, and with the 2.1.337 of Yep
+  Anywhere 0.14.1. A session Yep Anywhere starts with instructions of its own drops the hooks of
+  `settings.json`, so it starts no waiter, and one of its sandboxes was not checked.
 - The usage endpoint isn't documented. When it changes or refuses, `list` shows `-` and only a limit a session
   meets switches.
 - The watch runs only while a Claude Code session is open, or a program says one is with `--open`. Claude
