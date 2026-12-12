@@ -106,7 +106,7 @@ on its token while Max can't sign in, on Ultra or its token once Max is used up,
 
 An account has room while:
 
-- its week is under 100%, or a gateway key is under its budget,
+- its week is under 100%, or a gateway key is under its budget, a temporary increase included while it lasts,
 - with the 5-hour limit counted, its 5 hours are under 100% too,
 - it's still signed in, and its sign-in hasn't ended,
 - no session met one of its limits since that limit last reset, see below.
@@ -130,6 +130,17 @@ your call, but it counts on it: each check reads every account again, a full one
 minutes, sees the room a reset gave back. The account has room again from then on, and the machine goes back to it
 when it comes first. A session that met one of its limits doesn't keep it out either: that wait ends as soon as a
 reading shows every limit that stopped the session with room again.
+
+### A temporary increase of a budget
+
+A gateway can give a key more budget for a while, until a set time: LiteLLM's temporary budget increase, which an
+admin or a tool that hands out budgets grants. LiteLLM keeps it in the metadata of the key, `temp_budget_increase`
+until `temp_budget_expiry`, a time in UTC, and adds it to the budget until then, while its `/key/info` goes on
+giving the budget without it. claude-switch adds it the same way: `LEFT`, the room of the key and `list --json`
+count it while it lasts, and the budget alone once it ended, which the spend made meanwhile counts against until
+the reset. A key a session found spent doesn't stay out either: once a reading shows it under its own budget again,
+with an increase or a higher budget, its wait ends. A key that another budget stopped, its team's, waits until its
+reset.
 
 ### A switch you make yourself
 
@@ -195,7 +206,8 @@ Two failures don't come from the active account, so the hook refuses nothing of 
 
 A refused account waits until the limit that stopped the session resets. That's the reset time of the limit its
 usage shows at 100%, the latest when several are, a model's weekly limit included, or sooner when a
-[limit reset](#a-limit-reset) gives them back. When nothing says when:
+[limit reset](#a-limit-reset) gives them back, or a [temporary increase](#a-temporary-increase-of-a-budget) gives a
+key room again. When nothing says when:
 
 | What stopped the session | How long the account waits |
 |---|---|
@@ -252,7 +264,7 @@ comes along.
 |---|---|---|
 | claude.ai subscription | The week, the 5-hour window and the weekly limits of models, with their reset times | `https://api.anthropic.com/api/oauth/usage`, the endpoint the `/usage` of Claude Code reads, with the access token of that account. For the account Claude Code is on, Claude Code's own last reading in `~/.claude.json` first, when it's the newer one |
 | Long-lived token | The week, the 5-hour window and the weekly limits of models, with their reset times | The `anthropic-ratelimit-unified-*` headers of `https://api.anthropic.com/v1/messages`, answered to a request with the token itself that asks for no output, `max_tokens` 0, of Claude Haiku. The usage endpoint refuses such a token |
-| Gateway key | What the key spent, its budget and when it resets | `<gateway>/key/info`, then `/key/info` at the root of the gateway, with the key itself. LiteLLM answers it, other gateways may not |
+| Gateway key | What the key spent, its budget, a temporary increase of it with its end, and when it resets | `<gateway>/key/info`, then `/key/info` at the root of the gateway, with the key itself. LiteLLM answers it, other gateways may not |
 | Anthropic API key, key in headers | Nothing | |
 
 A login goes to Anthropic only, never to `ANTHROPIC_BASE_URL`, a long-lived token too, and a key only to its own
@@ -273,7 +285,7 @@ key renew NAME` gives it a new one.
 |---|---|
 | `49% until Fri 22:00` | 49% of the week is left, and the week resets on Friday at 22:00 |
 | `none until Fri 22:00` | The week is used up until then |
-| `$21.80 until 01/12` | What the gateway budget has left, and when it resets |
+| `$21.80 until 01/12` | What the gateway budget has left, a temporary increase included, and when it resets |
 | `no limit` | The gateway key has no budget |
 | `refused until 17:20` | A session met a limit of this account, which waits until then |
 | `5-hour limit until 17:20` | With the 5-hour limit counted, its 5 hours are used up until then, while its week still has room |

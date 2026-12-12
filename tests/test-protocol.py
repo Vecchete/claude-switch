@@ -571,7 +571,25 @@ status, answer = run(home, "list", "--group", "own")
 gw1 = next(account for account in answer["accounts"] if account["id"] == gw1["id"])
 check("a spent budget: no room until it resets, the budget shown", not gw1["room"] and gw1["state"] == "no-room"
       and gw1["until"] == (now + 86400000) // 1000 and gw1["budget"] == {
-          "spent": 100.0, "max": 100.0, "currency": "USD", "resets_at": (now + 86400000) // 1000})
+          "spent": 100.0, "max": 100.0, "currency": "USD", "resets_at": (now + 86400000) // 1000, "increase": 0.0,
+          "increase_ends_at": None})
+# A temporary increase of the budget, which the gateway adds until it ends: max is what the key may spend now.
+reading(home, "key_gw1", {"at": now, "source": "gateway", "error": None,
+                          "budget": {"spend": 100.0, "max": 100.0, "resets": now + 86400000, "blocked": False,
+                                     "increase": 50.0, "increaseEnds": now + 3600000}})
+status, answer = run(home, "list", "--group", "own")
+gw1 = next(account for account in answer["accounts"] if account["id"] == gw1["id"])
+check("a temporary increase: room, max with the increase, and its end", status == 0 and valid(answer, "list")
+      and gw1["room"] and gw1["state"] == "ok" and gw1["budget"] == {
+          "spent": 100.0, "max": 150.0, "currency": "USD", "resets_at": (now + 86400000) // 1000, "increase": 50.0,
+          "increase_ends_at": (now + 3600000) // 1000})
+reading(home, "key_gw1", {"at": now, "source": "gateway", "error": None,
+                          "budget": {"spend": 100.0, "max": 100.0, "resets": now + 86400000, "blocked": False,
+                                     "increase": 50.0, "increaseEnds": now - 1000}})
+status, answer = run(home, "list", "--group", "own")
+gw1 = next(account for account in answer["accounts"] if account["id"] == gw1["id"])
+check("a temporary increase that ended: the budget alone, no room", not gw1["room"] and gw1["budget"]["max"] == 100.0
+      and gw1["budget"]["increase"] == 0.0 and gw1["budget"]["increase_ends_at"] is None)
 status, answer = run(home, "list", "--all-groups")
 check("list --all-groups: every account", status == 0 and valid(answer, "list")
       and {account["group"] for account in answer["accounts"]} == {"own", "proxy"} and len(answer["accounts"]) == 6)

@@ -441,6 +441,16 @@ def custom_headers(env):
     return headers
 
 
+def temporary_increase(info):
+    """The temporary increase of a key's budget, as (USD, the moment it ends in ms), (0.0, None) when there's none.
+    LiteLLM keeps it in the key's metadata, temp_budget_increase until temp_budget_expiry, a time in UTC when it names
+    no zone, and adds it to max_budget until then, while /key/info goes on giving max_budget without it."""
+    metadata = info.get("metadata") if isinstance(info.get("metadata"), dict) else {}
+    increase = number(metadata.get("temp_budget_increase"))
+    ends = epoch_ms(metadata.get("temp_budget_expiry"))
+    return (increase, ends) if increase and ends else (0.0, None)
+
+
 def read_gateway(account, timeout):
     env = key_env(account)
     base = gateway_of(account)
@@ -463,8 +473,10 @@ def read_gateway(account, timeout):
         info = data.get("info") if isinstance(data, dict) else None
         if not isinstance(info, dict):
             raise ValueError("no key info in it")
+        increase, ends = temporary_increase(info)
         return {"budget": {"spend": number(info.get("spend")) or 0.0, "max": number(info.get("max_budget")),
-                           "resets": epoch_ms(info.get("budget_reset_at")), "blocked": bool(info.get("blocked"))}}
+                           "resets": epoch_ms(info.get("budget_reset_at")), "blocked": bool(info.get("blocked")),
+                           "increase": increase, "increaseEnds": ends}}
     raise ValueError("no key info")
 
 
@@ -537,6 +549,17 @@ def spent(limit, now):
     return None
 
 
+def budget_cap(budget, now):
+    """What a gateway key may spend in its period now, None when it has no budget: its budget, with the temporary
+    increase its gateway adds until the increase ends."""
+    if not budget or budget.get("max") is None:
+        return None
+    ends = budget.get("increaseEnds")
+    if budget.get("increase") and ends and ends > now:
+        return budget["max"] + budget["increase"]
+    return budget["max"]
+
+
 def full_until(reading, now, window=False):
     """When a reading says the account has room again, None when it has room now. With WINDOW, a 5-hour window used
     up counts as the week does, and the later of the two says when."""
@@ -544,7 +567,8 @@ def full_until(reading, now, window=False):
         return None
     untils = [spent(reading.get("weekly"), now), spent(reading.get("window"), now) if window else None]
     budget = reading.get("budget")
-    if budget and (budget.get("blocked") or (budget.get("max") is not None and budget["spend"] >= budget["max"])):
+    cap = budget_cap(budget, now)
+    if budget and (budget.get("blocked") or (cap is not None and budget["spend"] >= cap)):
         if budget.get("resets") is None or budget["resets"] > now:
             untils.append(budget.get("resets") or now + HOLDS["budget"])
     return max((until for until in untils if until), default=None)
@@ -617,15 +641,20 @@ def limit_of(reading, name):
     return None
 
 
-def room_again(refusal, reading):
+def room_again(refusal, reading, now):
     """True when every limit that stopped the account, as REFUSAL names them, has room in READING, taken after the
-    refusal: a limit reset gave them back before their reset time."""
+    refusal: a limit reset gave them back before their reset time, or the gateway gave a key's budget room again, a
+    temporary increase or a higher budget."""
     names = refusal.get("limits")
     if not isinstance(names, list) or not names or not reading:
         return False
     if (reading.get("at") or 0) <= (refusal.get("at") or 0):
         return False
     for name in names:
+        if name == "budget":
+            if not reading.get("budget") or full_until({"budget": reading["budget"]}, now) is not None:
+                return False
+            continue
         entry = limit_of(reading, name)
         if not entry or entry.get("used") is None or entry["used"] >= 100:
             return False
@@ -637,7 +666,7 @@ def refused_until(file, now):
     that stopped the account with room again."""
     refusal = load(refusal_path(file))
     if refusal and isinstance(refusal.get("until"), (int, float)) and refusal["until"] > now:
-        return None if room_again(refusal, load(reading_path(file))) else refusal
+        return None if room_again(refusal, load(reading_path(file)), now) else refusal
     return None
 
 
@@ -812,9 +841,10 @@ def left_text(file, account, now, window=False):
         budget = reading.get("budget")
         if not budget:
             return "not readable" if anthropic_api_key(account) else "-"
-        if budget.get("max") is None:
+        cap = budget_cap(budget, now)
+        if cap is None:
             return "no limit"
-        remaining = budget["max"] - budget["spend"]
+        remaining = cap - budget["spend"]
         text = f"${remaining:.2f}" if remaining > 0 and not budget.get("blocked") else "none"
         return f"{text} until {when(budget['resets'])}" if budget.get("resets") and budget["resets"] > now else text
     weekly = reading.get("weekly")
@@ -919,6 +949,10 @@ def command_refuse(arguments):
             budget = (load(reading_path(file)) or {}).get("budget") or {}
             if budget.get("resets") and budget["resets"] > now:
                 until = budget["resets"]
+            # The key's own budget is spent: a reading that shows it under its budget again, a temporary increase or a
+            # higher budget, ends the wait. Another budget, its team's, holds until then.
+            if full_until({"budget": budget}, now) is not None:
+                limits = ["budget"]
     elif reason == "authentication_failed":
         text, until = "had its sign-in refused", now + HOLDS["sign-in"]
     else:
@@ -1039,6 +1073,16 @@ def limits_of(reading, now):
     return found
 
 
+def budget_answer(budget, now):
+    """The budget of a gateway key as protocol answers give it: max is what it may spend in its period now, with the
+    temporary increase it holds until increase_ends_at."""
+    cap = budget_cap(budget, now)
+    increase = cap - budget["max"] if cap is not None else 0.0
+    return {"spent": float(budget.get("spend") or 0.0), "max": None if cap is None else float(cap), "currency": "USD",
+            "resets_at": seconds(budget.get("resets")), "increase": float(increase),
+            "increase_ends_at": seconds(budget.get("increaseEnds")) if increase else None}
+
+
 def account_answer(file, account, now, window=False, shared=()):
     """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
     which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable."""
@@ -1094,9 +1138,7 @@ def account_answer(file, account, now, window=False, shared=()):
         "last": account.get("last") is True,
         "backup_of": account["backup_of"] if is_token(account) and isinstance(account.get("backup_of"), str) else None,
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
-        "budget": None if not budget else {"spent": float(budget.get("spend") or 0.0),
-                                           "max": None if budget.get("max") is None else float(budget["max"]),
-                                           "currency": "USD", "resets_at": seconds(budget.get("resets"))},
+        "budget": None if not budget else budget_answer(budget, now),
         "reading": {"at": seconds(reading.get("at")), "source": reading.get("source"),
                     "error": reading.get("error")},
         "facts": facts,

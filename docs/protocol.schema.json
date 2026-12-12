@@ -136,7 +136,9 @@
         "spent": {"type": "number"},
         "max": {"type": ["number", "null"]},
         "currency": {"type": "string"},
-        "resets_at": {"$ref": "#/definitions/epoch"}
+        "resets_at": {"$ref": "#/definitions/epoch"},
+        "increase": {"type": "number"},
+        "increase_ends_at": {"$ref": "#/definitions/epoch"}
       }
     },
     "account": {

@@ -168,7 +168,7 @@ so.
 | `.state` | `ok`. `no-room`: a limit or a budget is used up until `until`. `refused`: a session met a limit there, until `until`. `signed-out`. `token-refused`: the vendor refused a long-lived token. `unreadable`: what it has left can't be read, as of an Anthropic API key. `unknown`: not read yet |
 | `.words` | the switch's own words for the state, 8 at most |
 | `.limits[]` | each limit with the share used and its reset, in the order to show them. `used` is null once its reset passed |
-| `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset |
+| `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
 | `.reading` | when the limits were read, from where, and the last error |
 | `.facts[]` | details, each with `value`, text, or `at`, a moment: `Sign-in ends` of a claude.ai account, `Valid until` of a long-lived token, a year after claude-switch kept it, or after its file last changed for one an older claude-switch kept, `Gateway` of a gateway key |
 

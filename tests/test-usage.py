@@ -57,6 +57,11 @@ def iso(ms):
     return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).isoformat()
 
 
+def utc_naive(ms):
+    """A time as LiteLLM keeps the end of a temporary budget increase: in UTC, without a zone."""
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 class Server(http.server.BaseHTTPRequestHandler):
     """Answers each token with what ANSWERS holds for it: a status and a body. Logs every request. A PATCH or a PUT,
     which renames a session of Remote Control, goes in WRITES and is answered 200, but a PATCH of a title of RETIRED,
@@ -1524,6 +1529,70 @@ def main():
         check("best: a spent budget, the next key", out.strip() == api)
         rc, out, _ = m.run("why", gw)
         check("why: a spent budget", out.startswith("spent its budget, until "))
+
+        def left_of(file):
+            return m.run("left", file)[1].split("\t", 1)[-1].strip()
+
+        # A temporary increase of the budget counts until it ends. LiteLLM keeps it in the key's metadata, and
+        # /key/info goes on giving max_budget without it.
+        spent_answer = Server.answers[("/key/info", "G-token")]
+        increase_ends = now + 2 * DAY
+        increased = (200, {"info": {"spend": 25.5, "max_budget": 25.0, "budget_reset_at": iso(now + 10 * DAY),
+                                    "metadata": {"temp_budget_increase": 25.0,
+                                                 "temp_budget_expiry": utc_naive(increase_ends)}}})
+        Server.answers[("/key/info", "G-token")] = increased
+        m.run("read", "--max-age", "0", gw)
+        g = m.reading(gw)
+        check("read: a temporary increase and its end", g["budget"]["increase"] == 25.0
+              and abs(g["budget"]["increaseEnds"] - increase_ends) < 1000)
+        check("left: a temporary increase counts while it lasts", left_of(gw).startswith("$24.50 until "))
+        rc, out, _ = m.run("best", *routable)
+        check("best: a key over its budget with an increase has room", out.strip() == gw)
+        rc, out, _ = m.run("why", gw)
+        check("why: an increase gives room", rc == 1 and out == "")
+        # Once it ends, the budget alone counts again, from the reading kept.
+        path = m.store / ".usage" / f"{pathlib.Path(gw).stem}.json"
+        kept = json.loads(path.read_text())
+        kept["budget"]["increaseEnds"] = now_ms() - 1000
+        path.write_text(json.dumps(kept))
+        check("left: an increase that ended counts no more", left_of(gw).startswith("none until "))
+        rc, out, _ = m.run("best", *routable)
+        check("best: an increase that ended, the next key", out.strip() == api)
+        # One that ended before the reading, or without its amount or its end, counts no more either: LiteLLM's rule.
+        for name, metadata in (("ended", {"temp_budget_increase": 25.0, "temp_budget_expiry": utc_naive(now - HOUR)}),
+                               ("without its end", {"temp_budget_increase": 25.0}),
+                               ("without its amount", {"temp_budget_expiry": utc_naive(increase_ends)})):
+            Server.answers[("/key/info", "G-token")] = (200, {"info": {**increased[1]["info"], "metadata": metadata}})
+            m.run("read", "--max-age", "0", gw)
+            rc, out, _ = m.run("best", *routable)
+            check(f"best: an increase {name}, the next key", out.strip() == api)
+
+        # A key refused for its own budget has room again once a reading taken since shows it under its budget: an
+        # increase gives it back before the reset. Another budget, its team's, holds until the reset.
+        Server.answers[("/key/info", "G-token")] = spent_answer
+        refused = m.store / ".usage" / f"{pathlib.Path(gw).stem}.refused.json"
+        m.run("refuse", gw, "budget", "Budget has been exceeded!")
+        check("refuse: a key over its own budget names its budget",
+              json.loads(refused.read_text()).get("limits") == ["budget"])
+        Server.answers[("/key/info", "G-token")] = increased
+        check("refuse: its budget, until a reading shows room", left_of(gw).startswith("refused until "))
+        m.run("read", "--max-age", "0", gw)
+        check("refuse: an increase read since ends it", left_of(gw).startswith("$24.50 until "))
+        rc, out, _ = m.run("best", *routable)
+        check("best: a key refused for its budget, back with an increase", out.strip() == gw)
+        Server.answers[("/key/info", "G-token")] = spent_answer
+        m.run("refuse", gw, "budget", "Budget has been exceeded!")
+        m.run("read", "--max-age", "0", gw)
+        check("refuse: still spent at the next reading, it holds", left_of(gw).startswith("refused until "))
+        Server.answers[("/key/info", "G-token")] = (200, {"info": {"spend": 3.2, "max_budget": 25.0,
+                                                                  "budget_reset_at": iso(now + 10 * DAY)}})
+        m.run("refuse", gw, "budget", "Budget has been exceeded! Team=t1 Current cost: 500.0, Max budget: 500.0")
+        check("refuse: another budget than the key's names none", "limits" not in json.loads(refused.read_text()))
+        m.run("read", "--max-age", "0", gw)
+        check("refuse: another budget holds while the key has room", left_of(gw).startswith("refused until "))
+        os.remove(refused)
+        Server.answers[("/key/info", "G-token")] = spent_answer
+        m.run("read", "--max-age", "0", gw)
         m.run("refuse", api, "billing_error", "Credit balance is too low")
         rc, out, _ = m.run("best", *routable)
         check("best: keys out, the plans with a 5-hour window, the week that resets first", out.strip() == pro)

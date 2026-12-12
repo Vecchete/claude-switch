@@ -55,7 +55,8 @@ sign-in, and everything else stays shared.
 - Keys of LLM gateways such as LiteLLM, Anthropic API keys, and the long-lived tokens `claude setup-token`
   prints are accounts too.
 - `list` and the prompt show what each account has left: of its week for a subscription or a long-lived token,
-  of its budget for a gateway key. The credit of an Anthropic API key is not readable, and they say so.
+  of its budget for a gateway key, with the temporary increase its gateway gives while it lasts. The credit of
+  an Anthropic API key is not readable, and they say so.
 - Automatic switching, once you turn it on: the machine stays on the first account with room in the order
   you set, and a session that meets a limit moves to the next account and carries on by itself. It can
   count the 5-hour limit of Max and Pro too.
@@ -185,8 +186,8 @@ $ claude-switch list
 
 `UNTIL` is the day the sign-in of the account ends, or the day a long-lived token stops being valid, a year
 after claude-switch kept it. For a token an older claude-switch kept, the year counts from the last change of its
-file. `LEFT` is what the account has left: of its week, until the week resets, or of the budget of a gateway key.
-See [docs/auto.md](docs/auto.md#what-list-shows).
+file. `LEFT` is what the account has left: of its week, until the week resets, or of the budget of a gateway key,
+a temporary increase of it included while it lasts. See [docs/auto.md](docs/auto.md#what-list-shows).
 
 ## Usage
 
