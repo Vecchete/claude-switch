@@ -210,10 +210,12 @@ another organization, with a note. From then on `list` says it in the token's `.
 ## Rotation for sessions of other users
 
 Rotation checks every 5 minutes, `claude-switch watch`, only while a Claude Code session of the user it runs as is
-open: it reads `~/.claude/sessions`. A program that runs Claude Code sessions for that person as other users, whose
-records the person can't read, says one is open instead: `claude-switch watch --open`, run as the person, every 5
-minutes while such a session runs. The rest goes as the timer's watch: nothing without rotation on, else the best
-account with room. It takes no other option, `usage` otherwise.
+open: it reads `~/.claude/sessions`, and the waiters of `~/.claude-accounts/.wake`. With none open the watch only
+brings the hooks of claude-switch in `~/.claude/settings.json` up to date. A program that runs Claude Code sessions
+for that person as other users, whose records the person can't read, says one is open instead:
+`claude-switch watch --open`, run as the person, every 5 minutes while such a session runs. The rest goes as the
+timer's watch: nothing without rotation on, else the best account with room. It takes no other option, `usage`
+otherwise.
 
 ## `login`
 

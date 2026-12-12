@@ -178,7 +178,8 @@ where Ctrl+X Ctrl+R is yours. Type `continue` there.
 ### The waiter
 
 `claude-switch auto` says when `~/.claude/settings.json` lost the hooks of the waiter: `claude-switch auto on`
-puts them back, and so does the next check of automatic switching while its `StopFailure` hook is there.
+puts them back, and so does the next check of automatic switching while its `StopFailure` hook is there, within
+5 minutes, with a session open or not.
 `ls ~/.claude-accounts/.wake` lists a `PID-START.fifo` for each Claude Code process whose waiter waits. A session
 starts one at the end of its next turn once the hooks are there. `/hooks` in a session shows them, and
 `claude --debug` says when one ran and how it ended: exit 0 when it had nothing to say, 2 when it gave the session
@@ -229,8 +230,8 @@ tail ~/.claude-accounts/.auto.log
 ```
 
 `claude-switch auto` says when the hook went missing from `~/.claude/settings.json`, and `claude-switch
-auto on` puts it back. The watch runs only while a Claude Code session is open. A switch you typed holds its
-account until it runs out.
+auto on` puts it back. The watch reads the accounts only while a Claude Code session is open. A switch you typed
+holds its account until it runs out.
 
 ### A session stopped on a limit and didn't carry on
 

@@ -166,12 +166,26 @@ check "auto on again: stays" 'grep -q "It stays on ultra, the best account with 
 "$SCRIPT" auto > "$T/out" 2>&1
 check "auto: says it's on, and the best" 'grep -q "Automatic switching is on" "$T/out" && grep -q "The best account with room now is ultra." "$T/out"'
 check "auto: no warning while the hooks are there" '! grep -q "lost the" "$T/out"'
-# The waiter's hooks taken out, as an older claude-switch left settings.json: said, and the next watch with a session
-# open puts them back, beside the hook of the limits. Taken out with that hook, by hand, they stay out.
+# The waiter's hooks taken out, as an older claude-switch left settings.json: said, and the next watch puts them back,
+# beside the hook of the limits, with a session open or not: where Claude Code keeps no record of its sessions, in
+# some containers, only a waiter shows one is open. Taken out with that hook, by hand, they stay out.
 jq '.hooks.SessionStart = [] | .hooks.Stop |= map(select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")) | not))' \
     "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
 "$SCRIPT" auto > "$T/out" 2>&1
 check "auto: says the waiter's hooks are gone" 'grep -q "lost the hooks that hand /after-switch to each session: claude-switch auto on puts them back." "$T/out"'
+# A reading as old as the last run of the timer, which a watch that went on would read again.
+stale "$U"
+before=$(requests) LIVE=$(live_access)
+"$SCRIPT" watch > "$T/out" 2>&1; rc=$?
+check "watch, no session: puts the waiter's hooks of an older claude-switch back, and reads nothing" \
+    '[ "$rc" -eq 0 ] && [ ! -s "$T/out" ] && [ "$(waiters SessionStart)" = "[$WAITER]" ] && [ "$(waiters Stop)" = "[$WAITER]" ] \
+    && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$SETTINGS")" = other-stop ] && [ "$(requests)" = "$before" ] \
+    && [ "$(live_access)" = "$LIVE" ]'
+BEFORE=$(md5sum < "$SETTINGS")
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch, no session: leaves settings.json alone once they're there" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+jq '.hooks.SessionStart = [] | .hooks.Stop |= map(select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")) | not))' \
+    "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
 open_session
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: puts the waiter's hooks of an older claude-switch back" '[ "$(waiters SessionStart)" = "[$WAITER]" ] && [ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$SETTINGS")" = other-stop ]'
@@ -185,6 +199,8 @@ BEFORE=$(md5sum < "$SETTINGS")
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: nothing written where the hook of the limits was taken out too" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
 close_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch, no session: nothing written there either" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
 "$SCRIPT" auto on > "$T/out" 2>&1
 check "auto on: puts all three back" '[ "$(waiters SessionStart)" = "[$WAITER]" ] && [ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq "[.hooks.StopFailure[] | select(.hooks[0].command | endswith(\" hook\"))] | length" "$SETTINGS")" = 1 ]'
 

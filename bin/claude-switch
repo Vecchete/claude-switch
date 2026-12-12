@@ -4407,10 +4407,18 @@ command -v claude >/dev/null || fail not-installed "claude is not in the PATH."
 
 case ${1:-} in
     watch)
-        # The timer runs this every 5 minutes: nothing to do without automatic switching or an open session. With
-        # --open the caller says one is open that this user can't see: a session another user runs for it.
+        # The timer runs this every 5 minutes: nothing to do without automatic switching. With --open the caller says
+        # a session is open that this user can't see: one another user runs for it. With none open, only the hooks of
+        # claude-switch come up to date, so the sessions that start next have their waiter: where Claude Code keeps no
+        # record of its sessions, in some containers, the waiter is what shows one is open.
         [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --open ]; } || fail usage "Usage: claude-switch watch [--open]"
-        auto_on && [ -x "$USAGE_HELPER" ] && { [ $# -eq 2 ] || "$USAGE_HELPER" sessions; } || exit 0
+        auto_on && [ -x "$USAGE_HELPER" ] || exit 0
+        if [ $# -eq 1 ] && ! "$USAGE_HELPER" sessions; then
+            hook_in_settings && ! hook_current || exit 0
+            lock_store
+            refresh_hooks
+            exit 0
+        fi
         ;;
     remote)
         # It waits for the sessions for minutes, so it doesn't lock the store.
