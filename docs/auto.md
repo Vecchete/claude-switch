@@ -140,7 +140,7 @@ giving the budget without it. claude-switch adds it the same way: `LEFT`, the ro
 count it while it lasts, and the budget alone once it ended, which the spend made meanwhile counts against until
 the reset. A key a session found spent doesn't stay out either: once a reading shows it under its own budget again,
 with an increase or a higher budget, its wait ends. A key that another budget stopped, its team's, waits until its
-reset.
+reset. A key an earlier claude-switch refused for a budget counts as stopped by its own.
 
 ### A switch you make yourself
 

@@ -1587,9 +1587,21 @@ def main():
         Server.answers[("/key/info", "G-token")] = (200, {"info": {"spend": 3.2, "max_budget": 25.0,
                                                                   "budget_reset_at": iso(now + 10 * DAY)}})
         m.run("refuse", gw, "budget", "Budget has been exceeded! Team=t1 Current cost: 500.0, Max budget: 500.0")
-        check("refuse: another budget than the key's names none", "limits" not in json.loads(refused.read_text()))
+        check("refuse: another budget than the key's names none",
+              json.loads(refused.read_text()).get("limits") == [])
         m.run("read", "--max-age", "0", gw)
         check("refuse: another budget holds while the key has room", left_of(gw).startswith("refused until "))
+        # One an earlier claude-switch wrote names nothing: the key's own budget, most likely, so a reading taken since
+        # that shows the key under it ends the wait too.
+        refused.write_text(json.dumps({"until": now + 10 * DAY, "reason": "budget", "phrase": "spent its budget",
+                                       "at": now_ms() - 60000}))
+        Server.answers[("/key/info", "G-token")] = spent_answer
+        m.run("read", "--max-age", "0", gw)
+        check("refuse: of an earlier claude-switch, still spent, it holds", left_of(gw).startswith("refused until "))
+        Server.answers[("/key/info", "G-token")] = increased
+        m.run("read", "--max-age", "0", gw)
+        check("refuse: of an earlier claude-switch, an increase read since ends it",
+              left_of(gw).startswith("$24.50 until "))
         os.remove(refused)
         Server.answers[("/key/info", "G-token")] = spent_answer
         m.run("read", "--max-age", "0", gw)

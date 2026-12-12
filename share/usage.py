@@ -638,6 +638,9 @@ def room_again(refusal, reading, now):
     refusal: a limit reset gave them back before their reset time, or the gateway gave a key's budget room again, a
     temporary increase or a higher budget."""
     names = refusal.get("limits")
+    if names is None and refusal.get("reason") == "budget":
+        # A refusal for a budget an earlier claude-switch wrote, which named nothing: the key's own budget, most likely.
+        names = ["budget"]
     if not isinstance(names, list) or not names or not reading:
         return False
     if (reading.get("at") or 0) <= (refusal.get("at") or 0):
@@ -956,7 +959,8 @@ def command_refuse(arguments):
         print(f"{reason} is not a reason this knows.", file=sys.stderr)
         return 2
     refusal = {"until": until, "reason": reason, "phrase": text, "at": now}
-    if limits:
+    # A budget's refusal names the key's own budget, or nothing for another budget, its team's.
+    if limits or reason == "budget":
         refusal["limits"] = limits
     write_private(refusal_path(file), refusal)
     print(phrase(text, until))
