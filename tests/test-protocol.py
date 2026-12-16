@@ -312,8 +312,13 @@ check("list: a, as Claude Code read it", a["state"] == "ok" and a["room"] and a[
       and [(limit["id"], limit["used"]) for limit in a["limits"]] == [("five_hour", 5.0), ("weekly", 20.0)])
 check("list: the sign-in's end as a fact", {"label": "Sign-in ends", "at": FAR // 1000} in a["facts"])
 check("list: the account in use is not removable", not a["removable"] and b["removable"])
-check("list: the group own", answer["group"] == "own" and answer["groups"] == [
-    {"name": "own", "active": True, "auto": False, "five_hour": False, "order": "kind", "accounts": 2}])
+own_state = (answer["groups"] or [{}])[0]
+check("list: the group own", answer["group"] == "own" and len(answer["groups"]) == 1 and {
+    key: own_state.get(key) for key in ("name", "active", "auto", "five_hour", "order", "accounts")} == {
+    "name": "own", "active": True, "auto": False, "five_hour": False, "order": "kind", "accounts": 2})
+check("list: the model of its list, the person's own, which both accounts serve", own_state.get("model") == "opus"
+      and own_state.get("model_resolved") is None
+      and own_state.get("serving") == [account["id"] for account in answer["accounts"]])
 
 # An id stays across a rename.
 status, answer = run(home, "rename", b["id"], "work")
@@ -364,7 +369,12 @@ for arguments, stdin, code, name in (
         (("--method", "gateway-key", "--name", "gw1", "--field", "base_url=https://x.example"),
          "sk-x-0123456789abcdef\n", "exists", "a name taken"),
         (("--method", "gateway-key", "--name", "p0", "--group", "proxy", "--field", "base_url=https://p.example",
-          "--field", "model=proxy/main"), "sk-p0-0123456789abcdef\n", "invalid", "a model name in proxy"),
+          "--field", "models=proxy/main"), "sk-p0-0123456789abcdef\n", "invalid", "models that aren't a JSON list"),
+        (("--method", "gateway-key", "--name", "p0", "--field", "base_url=https://p.example",
+          "--field", 'model_picker={"options": [{"label": "x"}]}'), "sk-p0-0123456789abcdef\n", "invalid",
+         "rows of the picker without a model"),
+        (("--method", "long-lived-token", "--name", "x", "--field", 'models=["opus"]'),
+         "sk-ant-oat01-0123456789abcdef\n", "invalid", "models of a long-lived token"),
         (("--method", "gateway-key", "--name", "x", "--field", "secret=sk-x"), "", "usage", "a secret as a field"),
         (("--method", "gateway-key", "--name", "x", "--field", "base_url=https://x.example"), "", "invalid",
          "no secret on stdin"),
@@ -1087,6 +1097,118 @@ run(home, "list")
 status, answer = run(home, "use", "a@example.com")
 check("a key another program wrote, then back on the claude.ai account: no older value comes back", lambda:
       status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == "" and env_of(home)["ANTHROPIC_MODEL"] != "mine/main")
+
+# Model sets (dev-ai, 2026-12-16): a key's default model, its rows of /model and the models it serves, which set
+# changes. While a key is in use claude-switch owns the model and the modelPicker of settings.json, the person's own kept
+# aside, and rotation keeps the model of the list, the first account's.
+home = fresh("model-sets")
+SETTINGS_FILE = home / ".claude" / "settings.json"
+ASIDE = home / ".claude-accounts" / ".own-model"
+
+
+def models_now():
+    settings = json.loads(SETTINGS_FILE.read_text())
+    return settings.get("model"), settings.get("modelPicker")
+
+
+MA, MB = "sk-model-a-0123456789ab", "sk-model-b-0123456789ab"
+SECRETS.update((MA, MB))
+PICKER = {"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol", "description": "OpenAI on the gateway"}]}
+SERVED = ["openai/gpt-6.2-sol", "vertex_ai/claude-opus-5-5", "vertex_ai/claude-sonnet-5-5", "vertex_ai/claude-haiku-5-5"]
+TIERS = ("--field", "default_opus_model=vertex_ai/claude-opus-5-5", "--field",
+         "default_sonnet_model=vertex_ai/claude-sonnet-5-5", "--field", "default_haiku_model=vertex_ai/claude-haiku-5-5")
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "ma", "--group", "proxy", "--field",
+                     "base_url=https://gw.example", *TIERS, "--field", "default_model=openai/gpt-6.2-sol", "--field",
+                     f"models={json.dumps(SERVED)}", "--field", f"model_picker={json.dumps(PICKER)}", stdin=f"{MA}\n")
+ma = (answer or {}).get("account") or {}
+check("add to proxy with model names, the models it serves and rows of /model: kept, as the schema says", lambda:
+      status == 0 and valid(answer, "account-answer") and ma["default_model"] == "openai/gpt-6.2-sol"
+      and ma["models"] == sorted(SERVED) and stored(home, "ma")["model_picker"] == PICKER)
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "mb", "--group", "proxy", "--field",
+                     "base_url=https://gw.example", *TIERS, stdin=f"{MB}\n")
+mb = (answer or {}).get("account") or {}
+check("a key without models: its model names, no default", lambda: status == 0 and mb["default_model"] is None
+      and mb["models"] == ["vertex_ai/claude-opus-5-5", "vertex_ai/claude-sonnet-5-5", "vertex_ai/claude-haiku-5-5"])
+status, answer = run(home, "protocol")
+check("protocol: set, owns-models, model-set and auto-now", lambda:
+      {"set", "owns-models", "model-set", "auto-now"} <= set(answer["capabilities"]))
+check("protocol: models and model_picker, as JSON, and the model names in both groups", lambda: [
+    (field["id"], field["type"]) for method in answer["methods"] if method["id"] == "gateway-key"
+    for field in method["fields"] if field["id"] in ("models", "model_picker")] == [("models", "json"),
+                                                                                   ("model_picker", "json")]
+    and not any("groups" in field for method in answer["methods"] for field in method["fields"]))
+
+status, answer = run(home, "use", "ma")
+check("by hand to a key with a default model: that model, its rows, its model names", lambda: status == 0
+      and models_now() == ("openai/gpt-6.2-sol", PICKER) and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "openai/gpt-6.2-sol"
+      and env_of(home)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "vertex_ai/claude-opus-5-5")
+check("...the person's own model kept aside", lambda: json.loads(ASIDE.read_text()) == {"model": "opus",
+                                                                                         "modelPicker": None})
+status, answer = run(home, "use", "mb")
+check("by hand to a key without a default: the person's own model back, no rows, ma's default gone", lambda:
+      status == 0 and models_now() == ("opus", None) and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == ""
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and env_of(home)["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "vertex_ai/claude-opus-5-5")
+run(home, "use", "ma")
+settings = json.loads(SETTINGS_FILE.read_text())
+settings["model"] = "vertex_ai/claude-sonnet-5-5"
+SETTINGS_FILE.write_text(json.dumps(settings))
+run(home, "list")
+check("a /model on the key in use: its default model, in the key and in settings.json", lambda:
+      stored(home, "ma")["env"]["ANTHROPIC_DEFAULT_MODEL"] == "vertex_ai/claude-sonnet-5-5"
+      and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "vertex_ai/claude-sonnet-5-5"
+      and json.loads(ASIDE.read_text())["model"] == "opus")
+status, answer = run(home, "set", "ma", "--field", "default_model=openai/gpt-6.2-sol")
+check("set on the key in use, rotation off: its new default model at once, as the schema says", lambda: status == 0
+      and answer["changed"] and valid(answer, "account-answer") and models_now()[0] == "openai/gpt-6.2-sol"
+      and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "openai/gpt-6.2-sol")
+status, answer = run(home, "set", "ma", "--field", "default_model=openai/gpt-6.2-sol")
+check("set again: nothing changed", lambda: status == 0 and answer["changed"] is False)
+status, answer = run(home, "set", "ma", "--field", "model_picker=")
+check("set, a field emptied: taken away, its rows out of settings.json at once", lambda: status == 0
+      and models_now()[1] is None and "model_picker" not in stored(home, "ma"))
+for arguments, code, name in (
+        (("ma", "--field", "secret=x"), "usage", "a secret"),
+        (("ma", "--field", "base_url=https://x.example"), "invalid", "its URL"),
+        (("ma", "--field", "models=nope"), "invalid", "models that aren't JSON"),
+        (("ma", "--field", 'model_picker={"options": [{}]}'), "invalid", "rows without a model"),
+        (("ma", "--field", "nope=1"), "invalid", "a field it doesn't change"),
+        (("a@example.com", "--field", "default_model=opus"), "invalid", "a claude.ai account"),
+        (("ma",), "usage", "no field"),
+        (("nobody", "--field", "default_model=x"), "not-found", "an account it doesn't keep")):
+    status, answer = run(home, "set", *arguments)
+    check(f"set, {name}: {code}", lambda: code_of(answer) == code and status == (2 if code == "usage" else 1)
+          and valid(answer, "error"))
+status, answer = run(home, "use", "a@example.com")
+check("back on a claude.ai account by hand: the person's own model, no rows, nothing aside", lambda: status == 0
+      and models_now() == ("opus", None) and not ASIDE.exists())
+
+# Rotation in proxy: the first key's default model is the model of the list, which only ma serves.
+run(home, "group", "use", "proxy")
+run(home, "order", "--group", "proxy", "ma", "mb")
+status, answer = run(home, "auto", "on", "--now", "--group", "proxy")
+check("auto on --now: on ma, on the model of the list", lambda: status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MA
+      and models_now()[0] == "openai/gpt-6.2-sol")
+status, answer = run(home, "list", "--group", "proxy")
+state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "proxy"), {})
+check("list: the model of proxy's list, and the key that serves it, as the schema says", lambda: valid(answer, "list")
+      and state["model"] == "openai/gpt-6.2-sol" and state["model_resolved"] == "openai/gpt-6.2-sol"
+      and state["serving"] == [ma["id"]])
+reading(home, "key_ma.refused", {"until": now + 3600000, "reason": "budget", "at": now})
+status, answer = run(home, "auto", "on", "--group", "proxy")
+check("ma used up, mb doesn't serve GPT: the machine stays on ma, and says so", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MA
+      and "No account that serves openai/gpt-6.2-sol has room now." in answer["message"])
+status, answer = run(home, "set", "mb", "--field", 'models=["openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
+check("mb serves GPT now: the machine moves to it, on GPT, under mb's name", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "openai/gpt-6.2-sol"
+      and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "")
+status, answer = run(home, "set", "mb", "--field", "default_model=vertex_ai/claude-sonnet-5-5")
+check("a default model for mb, which isn't first: the model of the list stays", lambda: status == 0
+      and models_now()[0] == "openai/gpt-6.2-sol")
+status, answer = run(home, "order", "--group", "proxy", "mb", "ma")
+check("mb first: its default model is the model of the list, written where the machine stays", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
+run(home, "auto", "off", "--group", "proxy")
 
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")

@@ -151,14 +151,20 @@ API_KEY_PREFIX=sk-ant-api
 # settings of own stay where they always were, in the store, and those of proxy go in a folder of their own.
 GROUP_NAMES="own proxy"
 PROXY_ENV='["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS"]'
+# The model names of a key, which a key of proxy owns too once add or set gave it some: see owned_env.
+MODEL_ENV=$(jq -cn --argjson env "$KEY_ENV" --argjson proxy "$PROXY_ENV" '$env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]')
 GROUP_FILE=$STORE/.group
 # The account that was active in a group when the machine left it, which group use goes back to.
 LAST=.last
 # The values you had of the gateway entries, kept while the machine is on a key: see set_key_env.
 OWN_ENV=$STORE/.own-env
+# Your own model and modelPicker of settings.json, kept while claude-switch has others there, and the ones it wrote
+# last, which tell a /model made since: see write_models.
+MODEL_ASIDE=$STORE/.own-model
+MODEL_WRITTEN=$STORE/.model-written
 # The names that are commands of this script, which no account may take: claude-switch NAME switches.
 VERBS="list login key rename delete order backup refresh help auto watch hook remote use add renew group protocol start
-state input cancel worker"
+state input cancel worker set"
 
 # The protocol other programs drive claude-switch with, see docs/protocol.md: the commands with --json answer one
 # JSON object on the standard output, and every word for people goes to the standard error.
@@ -189,9 +195,18 @@ DEAD=0
 AUTO=""
 # Set when Claude Desktop stayed on its account because it runs this, one of its Code sessions for instance.
 DESKTOP_KEPT=""
-# The account the last route went to, and why, for the hook.
+# The account the last route went to, and why, for the hook, the sessions it stayed for, and the model of the list when
+# no account that serves it had room.
 ROUTED_TO=""
 ROUTED_WHY=""
+ROUTED_HELD=""
+ROUTED_NONE=""
+# Set to rotation while automatic switching moves the machine, SWITCH_NAMES then holding usage.py models' answer: the
+# model of the list goes with the switch, in the names of the account it goes to. A switch by hand leaves it empty.
+SWITCH_MODE=""
+SWITCH_NAMES=""
+# The account file a switch to a login goes to, for the models the login runs on, see apply_models.
+MODELS_FILE=""
 # What each account has left, by file, for list and the prompt.
 declare -A LEFT_OF=()
 # The account files in the order automatic switching takes them, see ordered_accounts.
@@ -298,6 +313,11 @@ Usage:
                                          asked the same way.
   claude-switch key remove NAME          Forget the gateway key or the long-lived token NAME, and take it
                                          out of ~/.claude/settings.json when it is active.
+  claude-switch set NAME --field ID=VALUE...
+                                         Change what the gateway key NAME holds besides its token: a model
+                                         name, such as default_model, the model a switch to it by hand starts,
+                                         models, the JSON list of the models it serves, or model_picker, its
+                                         rows of the /model picker in JSON. An empty VALUE takes it away.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
                                          the first account with room in it.
@@ -357,6 +377,13 @@ names instead.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
+
+Automatic switching keeps the model of the list: the default model of its first account when that is a
+gateway key with one, else your own model, else Opus. It only goes to an account that serves that model
+at the same version, and writes it there under that account's own name. A switch by hand starts the
+default model of a gateway key that has one, and shows its rows of /model. Meanwhile your own model
+and rows of /model are kept aside, and come back once you switch to an account of yours by hand. A
+/model you pick while a gateway key is in use becomes the default model of that key.
 
 The best account with room is the first one with room in the order you set, with claude-switch order
 or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
@@ -744,13 +771,27 @@ set_active_group() {
     ACTIVE_GROUP=$1
 }
 
-# The entries of the env a key of GROUP owns, as a JSON array for OWNED_SET. GROUP
+# The entries of the env a key of GROUP owns, as a JSON array for OWNED_SET: a key of own every gateway entry, a key of
+# proxy its credential, URL and headers, and the model names add or set gave the key FILE, which it owns from then on.
+# With all in place of FILE, those of every key of proxy, which a switch between two of them empties. GROUP [FILE|all]
 owned_env() {
+    local files=()
     if [ "$1" = own ]; then
         printf '%s\n' "$KEY_ENV"
-    else
-        printf '%s\n' "$PROXY_ENV"
+        return 0
     fi
+    if [ "${2:-}" = all ]; then
+        mapfile -t files < <(group_files "$1")
+    elif [ -n "${2:-}" ] && [ -f "$2" ]; then
+        files=("$2")
+    fi
+    if [ "${#files[@]}" -eq 0 ]; then
+        printf '%s\n' "$PROXY_ENV"
+        return 0
+    fi
+    jq -cs --argjson proxy "$PROXY_ENV" --argjson model "$MODEL_ENV" '$proxy + ([.[] | .env // {} | to_entries[]
+        | select((.value | type) == "string" and .value != "" and (.key | IN($model[]))) | .key] | unique)' \
+        "${files[@]}" 2>/dev/null || printf '%s\n' "$PROXY_ENV"
 }
 
 # The machine is on FILE now: its group is the active one, and the group it left goes back to PREVIOUS, the account
@@ -946,10 +987,13 @@ live_key() {
     key_in_settings "$KEY_CREDENTIAL" || return 1
     [ -n "$group" ] || group=$(key_group)
     for file in "$STORE"/*.json; do
-        # Within the entries its group owns: the model names in the env aren't those of a key of proxy.
+        # Within the entries its group owns: the model names in the env aren't those of a key of proxy, unless add or
+        # set gave it some.
         score=$(jq -r --slurpfile settings "$SETTINGS" --argjson own "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
-            --arg group "$group" "if .kind != \"key\" or (.group // \"own\") != \$group then 0
-            else (if (.group // \"own\") == \"own\" then \$own else \$proxy end) as \$owned
+            --argjson model "$MODEL_ENV" --arg group "$group" "if .kind != \"key\" or (.group // \"own\") != \$group then 0
+            else (if (.group // \"own\") == \"own\" then \$own else \$proxy + [.env // {} | to_entries[]
+                | select((.value | type) == \"string\" and .value != \"\" and (.key | IN(\$model[]))) | .key] end)
+                as \$owned
             | (.env // {} | $OWNED_SET) as \$key | (\$settings[0].env // {} | $OWNED_SET) as \$live
             | if (\$key | $KEY_CREDENTIAL) != (\$live | $KEY_CREDENTIAL) then 0 elif \$key == \$live then 3
             elif \$key.ANTHROPIC_BASE_URL == \$live.ANTHROPIC_BASE_URL then 2 else 1 end end" "$file" 2>/dev/null) \
@@ -975,7 +1019,7 @@ live_key() {
 save_live_key() {
     local file owned
     file=$(live_key) || return 0
-    owned=$(owned_env "$(group_of "$file")")
+    owned=$(owned_env "$(group_of "$file")" "$file")
     if ! jq -e --slurpfile settings "$SETTINGS" --argjson owned "$owned" \
         "(.env // {} | $OWNED_SET) == (\$settings[0].env // {} | $OWNED_SET)" "$file" >/dev/null; then
         jq --slurpfile settings "$SETTINGS" --argjson owned "$owned" \
@@ -1159,12 +1203,16 @@ approve_api_key() {
 # so running sessions leave it too. The token never goes on a command line. A session keeps the
 # ANTHROPIC_MODEL it started on, and a conversation resumed later the model it used, which are said. The values
 # you had of those entries before the machine went to a key, a model name set by hand for instance, are kept in
-# OWN_ENV then, and put back once no key is in use again: one you didn't have stays "". [FILE]
+# OWN_ENV then, and put back once no key is in use again: one you didn't have stays "". EMPTIED_TOO, a JSON array, names
+# more entries to empty, those set just took from the key in use. [FILE]
 set_key_env() {
-    local target source=/dev/null model new_model gone live from to emptied account
+    local target source=/dev/null model new_model gone live from to emptied account owned before=""
     target=$(settings_target)
+    # The model new sessions started on before, for the sessions that sent nothing yet, see follow_model.
+    [ ! -s "$target" ] || before=$(jq -r '.model // empty | strings' "$target" 2>/dev/null) || before=""
     # What the group the machine leaves owns goes, the key it's on telling which, and what the group it goes to
-    # owns: own owns every gateway entry, proxy its credential, URL and headers, never the model names.
+    # owns: own owns every gateway entry, proxy its credential, URL and headers, and the model names add or set gave
+    # one of its keys.
     live=$(live_key 2>/dev/null || true)
     if [ -n "$live" ]; then
         from=$(group_of "$live")
@@ -1179,8 +1227,10 @@ set_key_env() {
     if [ "$from" = own ] || [ "$to" = own ]; then
         emptied=$KEY_ENV
     else
-        emptied=$PROXY_ENV
+        emptied=$(owned_env proxy all)
     fi
+    [ -z "${EMPTIED_TOO:-}" ] || emptied=$(jq -cn --argjson one "$emptied" --argjson more "$EMPTIED_TOO" '$one + $more | unique')
+    owned=$(owned_env "$to" "${1:-}")
     [ ! -s "$target" ] || source=$target
     # Without a key, the values you had come back, when the machine left them for a key.
     account=${1:-/dev/null}
@@ -1191,7 +1241,7 @@ set_key_env() {
     # The model names of the gateway left that the account switched to doesn't share, as a conversation sends
     # them: without the [1m] that only asks for the longer context.
     gone=$(jq -r -s --slurpfile account "$account" --argjson emptied "$emptied" \
-        --argjson owned "$(owned_env "$to")" "((.[0] // {}) | .env // {} | $KEY_SET
+        --argjson owned "$owned" "((.[0] // {}) | .env // {} | $KEY_SET
             | with_entries(select(.key | IN(\$emptied[])))) as \$old
         | ((\$account[0] // {}) | .env // {} | $OWNED_SET) as \$new
         | [\$old | to_entries[] | select((.key | endswith(\"MODEL\")) and \$new[.key] != .value) | .value | strings
@@ -1215,9 +1265,8 @@ set_key_env() {
     fi
     write_settings "((.env // {} | with_entries(if .key | IN(\$emptied[]) then .value = \"\" else . end))
         + (\$account[0].env // {} | $OWNED_SET)) as \$env | if \$env == {} then del(.env) else .env = \$env end" \
-        --slurpfile account "$account" --argjson emptied "$emptied" --argjson owned "$(owned_env "$to")"
-    new_model=$(jq -r --argjson owned "$(owned_env "$to")" ".env // {} | $OWNED_SET | .ANTHROPIC_MODEL // empty" \
-        "$account")
+        --slurpfile account "$account" --argjson emptied "$emptied" --argjson owned "$owned"
+    new_model=$(jq -r --argjson owned "$owned" ".env // {} | $OWNED_SET | .ANTHROPIC_MODEL // empty" "$account")
     # Back once: a key that comes some other way later never brings back values older than yours then.
     [ -n "${1:-}" ] || rm -f "$OWN_ENV"
     # On a login, claude-switch remote moves such a session to the login's model (follow_model).
@@ -1228,8 +1277,12 @@ set_key_env() {
     if [ -n "$gone" ]; then
         warn "A conversation resumed with claude --resume or --continue keeps the model it used, $gone: /model in it picks another."
     fi
-    # On the claude.ai login again: the model new sessions start on follows it.
-    [ -n "${1:-}" ] || follow_model
+    # On the claude.ai login again: the model and the rows of /model that login runs on, then the model new sessions
+    # start on follows it.
+    if [ -z "${1:-}" ]; then
+        apply_models "${MODELS_FILE:-$(live_file 2>/dev/null || live_token 2>/dev/null || true)}"
+        follow_model "$before"
+    fi
 }
 
 # The model a claude.ai login serves in place of MODEL, a model name of a gateway: the alias of its family, the first
@@ -1259,11 +1312,13 @@ login_model() {
 # long-lived token: a model name only a gateway serves, the one /model picked there for instance, becomes the model
 # of the same family the login serves (login_model), or goes when its name tells no family, for the account's
 # default. The rest of settings.json stays, and a settings.json this user can't write or that isn't JSON too. The
-# running sessions follow at their prompt (model_follow).
+# running sessions follow at their prompt (model_follow). BEFORE is the model settings.json had before the switch, the
+# one of a session that sent nothing yet, the model there now without it. [BEFORE]
 follow_model() {
-    local target model="" new
+    local target model="" new before
     target=$(settings_target)
     [ ! -s "$target" ] || model=$(jq -r '.model // empty | strings' "$target" 2>/dev/null) || model=""
+    before=${1-$model}
     if [ -n "$model" ] && [ -w "${target%/*}" ] && new=$(login_model "$model"); then
         if [ -n "$new" ]; then
             write_settings '.model = $new' --arg new "$new"
@@ -1273,7 +1328,7 @@ follow_model() {
             warn "New sessions start on the account's default model, as the gateway's $model names no family of Claude."
         fi
     fi
-    model_follow "$model"
+    model_follow "$before"
 }
 
 # A running session keeps its model whatever settings.json says (Claude Code 2.1.345): claude-switch remote moves each
@@ -1285,6 +1340,121 @@ model_follow() {
     remote_follow
 }
 
+# True when FILE is a gateway key: a key with the URL of a gateway rather than of the Anthropic API, not a long-lived
+# token. FILE
+is_gateway() {
+    jq -e '.kind == "key" and ((.env.ANTHROPIC_BASE_URL // "") | strings | sub("^[A-Za-z][A-Za-z0-9+.-]*://"; "")
+        | sub("[/?#].*$"; "") | sub("^.*@"; "") | sub(":[0-9]*$"; "") | ascii_downcase
+        | . != "" and . != "api.anthropic.com" and (endswith(".anthropic.com") | not))
+        and (((.env.CLAUDE_CODE_OAUTH_TOKEN // "") == "") or (.env.ANTHROPIC_AUTH_TOKEN // .env.ANTHROPIC_API_KEY // "") != "")' \
+        "$1" >/dev/null 2>&1
+}
+
+# The model and the modelPicker of settings.json, the model new sessions start on and the rows /model lists, as
+# {model, modelPicker} with its keys sorted, each null when it has none.
+settings_models() {
+    local target
+    target=$(settings_target)
+    if [ -s "$target" ] && jq -cS '{model: (.model // null), modelPicker: (.modelPicker // null)}' "$target" 2>/dev/null
+    then
+        return 0
+    fi
+    printf '{"model":null,"modelPicker":null}\n'
+}
+
+# Your own model and modelPicker, as settings_models gives them: those MODEL_ASIDE keeps while claude-switch has others
+# in settings.json, else those settings.json holds.
+own_models() {
+    if [ -f "$MODEL_ASIDE" ] && jq -cS '{model: (.model // null), modelPicker: (.modelPicker // null)}' "$MODEL_ASIDE" \
+        2>/dev/null; then
+        return 0
+    fi
+    settings_models
+}
+
+# Writes MODEL and PICKER as the model and the modelPicker of settings.json, each a JSON value, null for none, or own
+# for yours. Yours are kept aside in MODEL_ASIDE the first time they make way, and come back, the copy gone, once both
+# are yours again. MODEL_WRITTEN keeps what was written, which tells a /model made since, see save_live_model. A
+# settings.json this user can't write, or that isn't JSON, is left as it is. A running session lists the rows of a
+# modelPicker written or taken out at once, and starts no other model: Claude Code 2.1.347. MODEL PICKER
+write_models() {
+    local target own current new
+    target=$(settings_target)
+    [ -w "${target%/*}" ] || return 0
+    [ ! -s "$target" ] || jq -e 'type == "object"' "$target" >/dev/null 2>&1 || return 0
+    own=$(own_models)
+    current=$(settings_models)
+    new=$(jq -cnS --argjson own "$own" --arg model "$1" --arg picker "$2" '{
+        model: (if $model == "own" then $own.model else ($model | fromjson) end),
+        modelPicker: (if $picker == "own" then $own.modelPicker else ($picker | fromjson) end)}') || return 0
+    if [ "$new" != "$current" ]; then
+        write_settings 'if $new.model == null then del(.model) else .model = $new.model end
+            | if $new.modelPicker == null then del(.modelPicker) else .modelPicker = $new.modelPicker end' \
+            --argjson new "$new"
+    fi
+    if [ "$new" = "$own" ]; then
+        rm -f "$MODEL_ASIDE" "$MODEL_WRITTEN"
+    else
+        [ -f "$MODEL_ASIDE" ] || printf '%s\n' "$own" > "$MODEL_ASIDE"
+        printf '%s\n' "$new" > "$MODEL_WRITTEN"
+    fi
+}
+
+# The model and the rows of the /model picker the machine runs on FILE, which go in settings.json. A switch by hand: the
+# default model of a gateway key that has one, else yours. Automatic switching: the model of the list, in the name FILE
+# takes for it, which SWITCH_NAMES gives, "" for yours. The rows of a gateway key's picker, or none, else yours. FILE
+apply_models() {
+    local file=$1 model=own picker=own name
+    [ -n "$file" ] && [ -f "$file" ] || return 0
+    if is_gateway "$file"; then
+        picker=$(jq -c '.model_picker // null' "$file")
+        model=$(jq -c '.env.ANTHROPIC_DEFAULT_MODEL // "" | if . == "" then null else . end' "$file")
+        [ "$model" != null ] || model=own
+    fi
+    if [ "$SWITCH_MODE" = rotation ] \
+        && name=$(jq -er --arg file "$file" '.names[$file] | strings' <<< "$SWITCH_NAMES" 2>/dev/null); then
+        if [ -z "$name" ]; then
+            model=own
+        else
+            model=$(jq -cn --arg name "$name" '$name')
+        fi
+    fi
+    write_models "$model" "$picker"
+}
+
+# A model or rows of the picker changed in settings.json since claude-switch wrote them, by /model for instance, are
+# kept before anything replaces them: on a gateway key they become its default model and its rows of the picker, which
+# go with it from then on; on any other account they are yours. Before every command, as save_live_key.
+save_live_model() {
+    local written current key
+    [ -f "$MODEL_WRITTEN" ] || return 0
+    written=$(jq -cS '{model: (.model // null), modelPicker: (.modelPicker // null)}' "$MODEL_WRITTEN" 2>/dev/null) \
+        || { rm -f "$MODEL_WRITTEN"; return 0; }
+    current=$(settings_models)
+    [ "$current" != "$written" ] || return 0
+    key=$(live_key 2>/dev/null || true)
+    if [ -n "$key" ] && is_gateway "$key"; then
+        jq --argjson current "$current" --argjson written "$written" '
+            (if $current.model == $written.model then .
+                elif $current.model == null then del(.env.ANTHROPIC_DEFAULT_MODEL)
+                else .env.ANTHROPIC_DEFAULT_MODEL = $current.model end)
+            | (if $current.modelPicker == $written.modelPicker then .
+                elif $current.modelPicker == null then del(.model_picker)
+                else .model_picker = $current.modelPicker end)' "$key" > "$key.tmp" && mv "$key.tmp" "$key"
+        # The default model of the key in use is in settings.json too, which save_live_key would bring back.
+        if [ "$(jq -c .model <<< "$current")" != "$(jq -c .model <<< "$written")" ]; then
+            write_settings '.env = ((.env // {}) + {ANTHROPIC_DEFAULT_MODEL: ($model // "")})' \
+                --argjson model "$(jq -c .model <<< "$current")"
+        fi
+    elif [ -f "$MODEL_ASIDE" ]; then
+        jq --argjson current "$current" --argjson written "$written" '
+            (if $current.model != $written.model then .model = $current.model else . end)
+            | (if $current.modelPicker != $written.modelPicker then .modelPicker = $current.modelPicker else . end)' \
+            "$MODEL_ASIDE" > "$MODEL_ASIDE.tmp" && mv "$MODEL_ASIDE.tmp" "$MODEL_ASIDE"
+    fi
+    printf '%s\n' "$current" > "$MODEL_WRITTEN"
+}
+
 # FILE PREVIOUS
 switch_to_key() {
     local file=$1
@@ -1292,11 +1462,13 @@ switch_to_key() {
     if [ "$(live_key || true)" = "$file" ]; then
         # A key put in settings.json some other way may never have been approved.
         approve_api_key "$file"
+        apply_models "$file"
         printf 'Already on %s.\n' "$LABEL"
         landed "$file" "$2"
         return 0
     fi
     set_key_env "$file"
+    apply_models "$file"
     CHANGED=yes
     landed "$file" "$2"
     note_switch
@@ -1836,7 +2008,7 @@ remind_overrides() {
 # Puts the machine on FILE: a gateway key in settings.json, see switch_to_key, a claude.ai account or a long-lived
 # token in .credentials.json, as the login, the active key out of settings.json then. FILE
 switch_to() {
-    local file=$1 ends key previous names
+    local file=$1 ends key previous names before
     previous=$(active_file || true)
     read_account "$file"
     if is_key "$file" && ! is_token "$file"; then
@@ -1844,12 +2016,14 @@ switch_to() {
         return 0
     fi
     require_kept_key
+    # The model new sessions started on before the switch, for those that sent nothing yet, see follow_model.
+    before=$(jq -r '.model // empty | strings' "$(settings_target)" 2>/dev/null) || before=""
     # The active key goes out of settings.json once the login is in place.
     key=$(live_key || true)
     [ -z "$key" ] || require_writable_settings
     if [ "$file" = "$(live_file || live_token || true)" ]; then
         if [ -n "$key" ]; then
-            set_key_env
+            MODELS_FILE=$file set_key_env
             CHANGED=yes
             landed "$file" "$previous"
             note_switch
@@ -1858,6 +2032,7 @@ switch_to() {
             remind_overrides "$file"
             say_switched "$file"
         else
+            apply_models "$file"
             landed "$file" "$previous"
             printf 'Already on %s.\n' "$LABEL"
         fi
@@ -1885,10 +2060,14 @@ switch_to() {
     apply_account "$file"
     release_locks
     [ "$(live_file || live_token || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
-    # From one claude.ai login to another: the model new sessions start on follows it, as set_key_env has it follow
-    # when the machine leaves a key.
-    [ -n "$key" ] || follow_model
-    [ -z "$key" ] || set_key_env
+    # From one claude.ai login to another: the model and the rows of /model it runs on, then the model new sessions
+    # start on follows it, as set_key_env has them follow when the machine leaves a key.
+    if [ -z "$key" ]; then
+        apply_models "$file"
+        follow_model "$before"
+    else
+        MODELS_FILE=$file set_key_env
+    fi
     CHANGED=yes
     landed "$file" "$previous"
     note_switch
@@ -2062,7 +2241,7 @@ after_adding() {
     elif auto_on && [ "$GROUP" = "$ACTIVE_GROUP" ]; then
         printf '%s Automatic switching ranks it with the others:\n' "$3"
         lock_store
-        route_and_say
+        route_and_say apply
     else
         read_account "$1"
         printf '%s Switch to it with: claude-switch %q\n' "$3" "$LABEL"
@@ -2476,7 +2655,7 @@ let_go() {
     rm -f "$HOLD"
     read_account "$held"
     printf '%s no longer holds the machine: automatic switching takes over again.\n' "$LABEL"
-    route_and_say
+    route_and_say apply
 }
 
 # A desktop notification of an automatic switch, when notify-send is there. TITLE BODY
@@ -2621,17 +2800,28 @@ existing_groups() {
     done
 }
 
-# Where GROUP stands, as protocol answers give it. GROUP
+# Where GROUP stands, as protocol answers give it, with the model of its list, which its first account gives, what that
+# model is exactly there, and the ids of the accounts that serve it, in order: see usage.py models. GROUP
 group_state() {
-    local dir count auto="" five="" ranking=kind
+    local dir auto="" five="" ranking=kind files=() serving=() models='{}' current=$GROUP active
     dir=$(group_dir "$1")
-    count=$(group_files "$1" | wc -l)
+    mapfile -t files < <(group_files "$1")
     [ ! -f "$dir/.auto" ] || auto=yes
     [ ! -f "$dir/.auto-5-hour" ] || five=yes
     ! own_order "$dir/.order" || ranking=own
+    if [ "${#files[@]}" -gt 0 ] && [ -x "$USAGE_HELPER" ]; then
+        active=$(active_file 2>/dev/null || true)
+        group_settings "$1"
+        models=$("$USAGE_HELPER" models ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
+            --saved "$ACCOUNT_ORDER" "${files[@]}" 7>&- 2>/dev/null) || models='{}'
+        group_settings "$current"
+        mapfile -t serving < <(jq -r '.serving[]?' <<< "$models" 2>/dev/null)
+    fi
     jq -cn --arg name "$1" --arg active "$ACTIVE_GROUP" --arg auto "$auto" --arg five "$five" --arg order "$ranking" \
-        --argjson accounts "$count" '{name: $name, active: ($name == $active), auto: ($auto != ""),
-            five_hour: ($five != ""), order: $order, accounts: $accounts}'
+        --argjson accounts "${#files[@]}" --argjson models "$models" \
+        --argjson serving "$(ids_of ${serving[@]+"${serving[@]}"})" '{name: $name, active: ($name == $active),
+            auto: ($auto != ""), five_hour: ($five != ""), order: $order, accounts: $accounts,
+            model: ($models.model // null), model_resolved: ($models.resolved // null), serving: $serving}'
 }
 
 # The ids of the account files FILE..., in their order, as a JSON array. FILE...
@@ -2772,8 +2962,8 @@ cmd_order() {
     fi
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson group "$(group_state "$GROUP")" --argjson accounts "$(ids_of ${ORDERED[@]+"${ORDERED[@]}"})" \
         '{group: $group, accounts: $accounts}')
-    if [ -n "$CHANGED" ] && [ "$GROUP" = "$ACTIVE_GROUP" ] && auto_on && ! route; then
-        printf 'No account has room now.\n'
+    if [ -n "$CHANGED" ] && [ "$GROUP" = "$ACTIVE_GROUP" ] && auto_on && ! route apply; then
+        say_no_room
     fi
 }
 
@@ -2805,7 +2995,7 @@ five_hour_setting() {
     if ! auto_on; then
         printf 'Automatic switching%s is off: claude-switch auto on turns it on.\n' "$(in_group)"
     elif [ "$GROUP" = "$ACTIVE_GROUP" ] && ! route; then
-        printf 'No account has room now.\n'
+        say_no_room
     fi
 }
 
@@ -2819,6 +3009,9 @@ cmd_auto() {
             require_group "$2"
             use_group "$2"
             shift 2
+        elif [ "$1" = --now ]; then
+            # auto on moves the machine at once anyway: --now lets a program call every switch alike.
+            shift
         else
             arguments+=("$1")
             shift
@@ -2850,8 +3043,8 @@ cmd_auto() {
             fi
             # The kinds take the place of an order of your own.
             rm -f "$ACCOUNT_ORDER"
-            if auto_on && ! route; then
-                printf 'No account has room now.\n'
+            if auto_on && ! route apply; then
+                say_no_room
             fi
             ;;
         5-hour|5h)
@@ -2871,8 +3064,8 @@ cmd_auto() {
             fi
             printf 'Automatic switching is on%s: the machine goes to the best account with room, every 5 minutes while a session is open and as soon as a session meets a limit.\n' \
                 "$(in_group)"
-            # Only the group the machine is on rotates.
-            [ "$GROUP" != "$ACTIVE_GROUP" ] || route_and_say
+            # Only the group the machine is on rotates, at once, on the model of the list.
+            [ "$GROUP" != "$ACTIVE_GROUP" ] || route_and_say apply
             ;;
         off)
             [ ! -f "$AUTO_FLAG" ] || CHANGED=yes
@@ -2954,11 +3147,14 @@ remote_holds() {
 }
 
 # Puts the machine on the best account that has room, when the active one isn't that account, and says
-# so. ROUTED_TO and ROUTED_WHY tell where it went and why, ROUTED_HELD the sessions it stays for. Fails when no
-# account has room.
+# so. ROUTED_TO and ROUTED_WHY tell where it went and why, ROUTED_HELD the sessions it stays for. Only an account that
+# serves the model of the list, the one its first account gives, at that same version, and the switch writes that model
+# in the names of the account it goes to, see usage.py models. With apply, the machine that stays takes that model too:
+# rotation turned on, a new order, a new default model. Fails when no account has room, ROUTED_NONE naming the model
+# of the list when other accounts have room but none that serves it. [apply]
 route() {
-    local active best hold="" why
-    ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
+    local active best hold="" why models apply=${1:-}
+    ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD="" ROUTED_NONE=""
     # A group without an account has nothing to go to, and nothing to say about it.
     [ "${#GROUP_FILES[@]}" -gt 0 ] || return 1
     active=$(active_file || true)
@@ -2968,10 +3164,22 @@ route() {
     # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
     [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
     hold=$(held_file || true)
-    if ! best=$("$USAGE_HELPER" best ${hold:+--hold "$hold"} ${active:+--active "$active"} \
+    models=$("$USAGE_HELPER" models ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
+        --saved "$ACCOUNT_ORDER" "${GROUP_FILES[@]}" 2>/dev/null) || models='{}'
+    if ! best=$("$USAGE_HELPER" best --models ${hold:+--hold "$hold"} ${active:+--active "$active"} \
         --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) \
         ${GROUP_FILES[@]+"${GROUP_FILES[@]}"}); then
-        nothing_left
+        if "$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
+            --saved "$ACCOUNT_ORDER" $(window_flag) "${GROUP_FILES[@]}" >/dev/null 2>&1; then
+            # Room elsewhere, on accounts that don't serve the model of the list: the machine stays, and says so.
+            ROUTED_NONE=$(jq -r '.model // empty' <<< "$models" 2>/dev/null || true)
+            if [ -n "$active" ]; then
+                read_account "$active"
+                notify_once "nothing-serves" "No account with room serves $ROUTED_NONE" "It stays on $LABEL until one of them has room again, or until you switch by hand."
+            fi
+        else
+            nothing_left
+        fi
         return 1
     fi
     # A hold ends with its account's room. One on a backup goes to the account it backs up once that one can take
@@ -2983,7 +3191,15 @@ route() {
             rm -f "$HOLD"
         fi
     fi
-    [ "$best" != "$active" ] || return 0
+    if [ "$best" = "$active" ]; then
+        # The model of the list where the machine stays, or the model of an account chosen by hand.
+        if [ -n "$apply" ] && [ "$best" = "$hold" ]; then
+            apply_models "$best"
+        elif [ -n "$apply" ]; then
+            SWITCH_MODE=rotation SWITCH_NAMES=$models apply_models "$best"
+        fi
+        return 0
+    fi
     # Remote Control where nothing can bring it back goes for good with the account: the better account waits for
     # those sessions.
     if ROUTED_HELD=$(remote_holds "$best" "$active"); then
@@ -3005,17 +3221,30 @@ route() {
     fi
     ROUTED_WHY=$why
     AUTO=yes
-    switch_to "$best" >> "$AUTO_LOG" 2>&1
+    if [ "$best" = "$hold" ]; then
+        switch_to "$best" >> "$AUTO_LOG" 2>&1
+    else
+        SWITCH_MODE=rotation SWITCH_NAMES=$models switch_to "$best" >> "$AUTO_LOG" 2>&1
+    fi
     AUTO=""
     printf 'Switched to %s: %s.\n' "$ROUTED_TO" "$ROUTED_WHY"
     notify "Switched to $ROUTED_TO" "$ROUTED_WHY.${DESKTOP_KEPT:+ Claude Desktop stays on its account: close it and run claude-switch $(printf '%q' "$ROUTED_TO") to bring it along.}"
 }
 
-# route, and what came of it when the machine stays.
+# What a route that failed says: no account has room, or none that serves the model of the list.
+say_no_room() {
+    if [ -n "$ROUTED_NONE" ]; then
+        printf 'No account that serves %s has room now.\n' "$ROUTED_NONE"
+    else
+        printf 'No account has room now.\n'
+    fi
+}
+
+# route, and what came of it when the machine stays. [apply]
 route_and_say() {
     local active
-    if ! route; then
-        printf 'No account has room now.\n'
+    if ! route "${1:-}"; then
+        say_no_room
     elif [ -z "$ROUTED_TO" ] && active=$(active_file); then
         read_account "$active"
         if [ -n "$ROUTED_HELD" ]; then
@@ -3043,7 +3272,18 @@ cmd_watch() {
     auto_on || return 0
     trim_log
     refresh_hooks
+    learn_models
     route || true
+}
+
+# What each tier of Claude Code resolves to on Anthropic's own accounts, from what its running sessions asked for since
+# the last switch, while the machine is on such an account: see usage.py learn.
+learn_models() {
+    local active
+    [ -x "$USAGE_HELPER" ] || return 0
+    active=$(active_file || true)
+    [ -n "$active" ] && ! is_gateway "$active" || return 0
+    "$USAGE_HELPER" learn --since "$(cat "$SWITCHED" 2>/dev/null || echo 0)" 7>&- 9>&- 2>/dev/null || true
 }
 
 # A session is woken 3 times in 10 minutes at most, so one every account refuses doesn't loop. SESSION
@@ -3133,6 +3373,7 @@ cmd_hook() {
         message="claude-switch let Claude Code use the key $LABEL."
     else
         "$USAGE_HELPER" refuse "$active" "$reason" "$text" >/dev/null || return 0
+        learn_models
         # Nothing has room: Claude Code waits for the limit to reset by itself.
         route || return 0
         [ -n "$ROUTED_TO" ] || return 0
@@ -3711,7 +3952,7 @@ cmd_prompt() {
         lock_store
         ordered_accounts
         printf 'Automatic switching takes the first account with room in your order now: %s.\n' "$(order_names)"
-        route_and_say
+        route_and_say apply
     fi
 }
 
@@ -3758,7 +3999,7 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh", "last", "watch-open", "backup"],
+                "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "model-set", "auto-now"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -3777,7 +4018,9 @@ cmd_protocol() {
                         {id: "auth", label: "Sent as", type: "choice", choices: ["bearer", "x-api-key"], optional: true},
                         {id: "custom_headers", label: "Headers", type: "text", optional: true}]
                         + [$models[] | {id: (ltrimstr("ANTHROPIC_") | ascii_downcase), label: ., type: "text",
-                            optional: true, groups: ["own"]}])}]}')
+                            optional: true}]
+                        + [{id: "models", label: "Models it serves", type: "json", optional: true},
+                            {id: "model_picker", label: "Rows of the /model picker", type: "json", optional: true}])}]}')
 }
 
 # The accounts of the group the machine is on, or of GROUP, or of every group, with what they have left as the
@@ -3843,6 +4086,34 @@ cmd_use() {
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
 }
 
+# What a key's models must be, and its model_picker.
+MODELS_TEXT='models is a JSON array of the names of the models the key serves, such as ["openai/gpt-6.2-sol"].'
+PICKER_TEXT='model_picker is the value of modelPicker in settings.json, a JSON object whose options are rows with a model'
+PICKER_TEXT+=', such as {"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol"}]}.'
+
+# The names of the models TEXT gives as a JSON array of names, each once, compact. Fails on anything else. TEXT
+json_models() {
+    jq -ce 'if type == "array" and all(.[]; type == "string" and (gsub("\\s"; "") | length) > 0)
+        then map(gsub("^\\s+|\\s+$"; "")) | unique else error end' <<< "$1" 2>/dev/null
+}
+
+# The value of modelPicker in settings.json TEXT is, compact: an object whose options are rows with a model of their
+# own, its replaceBuiltInOptions true or false. Fails on anything else. TEXT
+json_picker() {
+    jq -ce 'if type == "object" and (.options | type) == "array"
+        and all(.options[]; type == "object" and (.model | type) == "string" and (.model | length) > 0)
+        and ((.replaceBuiltInOptions // false) | type) == "boolean" then . else error end' <<< "$1" 2>/dev/null
+}
+
+# The variable of the env the field FIELD of a key names, a model name: default_model is ANTHROPIC_DEFAULT_MODEL. Fails
+# for any other field. FIELD
+model_variable() {
+    local var=${1^^}
+    [ "$var" = CLAUDE_CODE_AUTO_MODE_MODEL ] || var=ANTHROPIC_$var
+    jq -en --arg var "$var" --argjson model "$MODEL_ENV" '$var | IN($model[])' >/dev/null || return 1
+    printf '%s\n' "$var"
+}
+
 # Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
 # The fields of the method go as --field ID=VALUE. With --last it ranks after the other accounts of GROUP, a fallback
 # another program adds, until an order of your own names it. With --backup-of a long-lived token is the backup of that
@@ -3850,7 +4121,7 @@ cmd_use() {
 # [--last] [--backup-of ACCOUNT]
 cmd_add() {
     local method="" name="" group=$ACTIVE_GROUP switch="" last="" pair field value var problem file other secret
-    local base="" auth=bearer headers="" extra='{}' backup_of="" backed="" backed_file=""
+    local base="" auth=bearer headers="" extra='{}' backup_of="" backed="" backed_file="" models="" picker=""
     local usage_text="Usage: claude-switch add --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]..."
     usage_text+=" [--switch] [--last] [--backup-of ACCOUNT]"
     while [ $# -gt 0 ]; do
@@ -3881,12 +4152,15 @@ cmd_add() {
                     base_url) base=$value ;;
                     auth) auth=$value ;;
                     custom_headers) headers=$value ;;
+                    models)
+                        [ -z "$value" ] || models=$(json_models "$value") || fail invalid "$MODELS_TEXT"
+                        ;;
+                    model_picker)
+                        [ -z "$value" ] || picker=$(json_picker "$value") || fail invalid "$PICKER_TEXT"
+                        ;;
                     *)
-                        var=${field^^}
-                        [ "$var" = CLAUDE_CODE_AUTO_MODE_MODEL ] || var=ANTHROPIC_$var
-                        jq -en --arg var "$var" --argjson env "$KEY_ENV" --argjson proxy "$PROXY_ENV" \
-                            '$var | IN($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"] | .[])' >/dev/null \
-                            || fail invalid "$field is not a field of a key: base_url, auth, custom_headers or a model name."
+                        var=$(model_variable "$field") || fail invalid \
+                            "$field is not a field of a key: base_url, auth, custom_headers, models, model_picker or a model name."
                         extra=$(jq -c --arg var "$var" --arg value "$value" '. + {($var): $value}' <<< "$extra")
                         ;;
                 esac
@@ -3900,15 +4174,13 @@ cmd_add() {
         claude-ai) fail usage "A claude.ai account signs in: claude-switch login start --method claude-ai" ;;
         long-lived-token|api-key)
             [ "$group" = own ] || fail invalid "The group $group keeps gateway keys only."
-            [ -z "$base$headers" ] && [ "$extra" = '{}' ] && [ "$auth" = bearer ] \
+            [ -z "$base$headers$models$picker" ] && [ "$extra" = '{}' ] && [ "$auth" = bearer ] \
                 || fail invalid "A $method takes no field but its secret."
             ;;
         gateway-key)
             [[ ${base,,} == http://?* || ${base,,} == https://?* ]] \
                 || fail invalid "A gateway key needs its URL, which starts with https:// or http://: --field base_url=URL"
             [ "$auth" = bearer ] || [ "$auth" = x-api-key ] || fail invalid "auth is bearer or x-api-key."
-            [ "$group" = own ] || [ "$extra" = '{}' ] \
-                || fail invalid "The group $group keeps no model name: another program writes them."
             ;;
         *) fail not-found "There is no method $method: claude-ai, long-lived-token, api-key or gateway-key." ;;
     esac
@@ -3946,10 +4218,12 @@ cmd_add() {
         fi
     done
     CLAUDE_SWITCH_TOKEN=$secret jq -n --arg name "$name" --arg id "$(new_id)" --arg group "$group" --arg last "$last" \
-        --arg backed "$backed" \
+        --arg backed "$backed" --arg models "$models" --arg picker "$picker" \
         --arg method "$method" --arg base "$base" --arg auth "$auth" --arg headers "$headers" --argjson extra "$extra" '
         {kind: "key", name: $name, id: $id} + (if $group == "own" then {} else {group: $group} end)
         + (if $last == "" then {} else {last: true} end) + (if $backed == "" then {} else {backup_of: $backed} end)
+        + (if $models == "" then {} else {models: ($models | fromjson)} end)
+        + (if $picker == "" then {} else {model_picker: ($picker | fromjson)} end)
         + {env: (if $method == "long-lived-token" then {CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_SWITCH_TOKEN}
             elif $method == "api-key" then {ANTHROPIC_API_KEY: env.CLAUDE_SWITCH_TOKEN}
             else {(if $auth == "x-api-key" then "ANTHROPIC_API_KEY" else "ANTHROPIC_AUTH_TOKEN" end): env.CLAUDE_SWITCH_TOKEN,
@@ -3972,7 +4246,7 @@ cmd_add() {
         fi
     elif auto_on && [ "$group" = "$ACTIVE_GROUP" ]; then
         printf 'Kept %s. Automatic switching ranks it with the others:\n' "$LABEL"
-        route_and_say
+        route_and_say apply
     else
         printf 'Kept %s.\n' "$LABEL"
     fi
@@ -3988,6 +4262,84 @@ cmd_renew() {
     is_key "$file" || fail invalid "$1 is a claude.ai account: claude-switch login start --renew $1 signs it in again."
     key_renew "$1"
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# Changes what the gateway key NAME holds besides its secret, each --field ID=VALUE, an empty VALUE taking it away: a
+# model name, as add takes them, models, the names of the models it serves, or model_picker, its rows of the /model
+# picker. The key in use has them in settings.json at once. Then the model that applies now is written there: with
+# automatic switching on in the group the machine is on, the model of its list, which the first account gives, the
+# machine moving to an account that serves it when that model changed; with it off, the default model of the key in
+# use. NAME --field ID=VALUE...
+cmd_set() {
+    local usage_text="Usage: claude-switch set NAME --field ID=VALUE..." file pair field value var new removed='[]'
+    local pairs=() before
+    [ $# -ge 3 ] || fail usage "$usage_text"
+    file=$(require_account "$1") || exit 1
+    shift
+    while [ $# -gt 0 ]; do
+        [ "$1" = --field ] && [ $# -ge 2 ] || fail usage "$usage_text"
+        pairs+=("$2")
+        shift 2
+    done
+    read_account "$file"
+    is_gateway "$file" || fail invalid "$LABEL is no gateway key: set changes the models of a gateway key."
+    new=$(jq -c . "$file")
+    for pair in "${pairs[@]}"; do
+        field=${pair%%=*} value=${pair#*=}
+        [ "$pair" != "$field" ] || fail usage "--field takes ID=VALUE."
+        case $field in
+            secret) fail usage "The secret comes on the standard input, never on the command line: claude-switch renew NAME." ;;
+            base_url|auth|custom_headers)
+                fail invalid "set changes the models of a key, not its $field: add the key again for another one."
+                ;;
+            models)
+                [ -z "$value" ] || value=$(json_models "$value") || fail invalid "$MODELS_TEXT"
+                new=$(jq -c --arg value "$value" 'if $value == "" then del(.models) else .models = ($value | fromjson) end' \
+                    <<< "$new")
+                ;;
+            model_picker)
+                [ -z "$value" ] || value=$(json_picker "$value") || fail invalid "$PICKER_TEXT"
+                new=$(jq -c --arg value "$value" \
+                    'if $value == "" then del(.model_picker) else .model_picker = ($value | fromjson) end' <<< "$new")
+                ;;
+            *)
+                var=$(model_variable "$field") || fail invalid \
+                    "$field is not a field set changes: models, model_picker or a model name."
+                new=$(jq -c --arg var "$var" --arg value "$value" \
+                    'if $value == "" then del(.env[$var]) else .env[$var] = $value end' <<< "$new")
+                [ -n "$value" ] || removed=$(jq -c --arg var "$var" '. + [$var] | unique' <<< "$removed")
+                ;;
+        esac
+    done
+    before=$(jq -cS . "$file")
+    if [ "$(jq -cS . <<< "$new")" = "$before" ]; then
+        printf '%s holds that already.\n' "$LABEL"
+    else
+        jq . <<< "$new" > "$file.tmp"
+        mv "$file.tmp" "$file"
+        CHANGED=yes
+        printf 'Changed %s.\n' "$LABEL"
+        # The key in use has its new entries in settings.json at once, and those taken away go.
+        if [ "$(live_key 2>/dev/null || true)" = "$file" ]; then
+            EMPTIED_TOO=$removed set_key_env "$file"
+        fi
+    fi
+    settle_models
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# The model that applies now goes in settings.json, after a change of the models of a key: with automatic switching on in
+# the group the machine is on, the model of its list, the machine moving to an account that serves it when needed; with
+# it off, the model of the account in use, the default model of a gateway key.
+settle_models() {
+    local active
+    use_group "$ACTIVE_GROUP"
+    active=$(active_file || true)
+    if auto_on; then
+        route apply || true
+    elif [ -n "$active" ]; then
+        apply_models "$active"
+    fi
 }
 
 # The groups, or GROUP made the one the machine is on, or the account NAME moved to GROUP.
@@ -4020,7 +4372,7 @@ cmd_group() {
 # was on when it left the group, else the first of the group's order. An empty group is refused: the machine would
 # stay on an account of the other group, whose entries the next switch would save. GROUP
 group_use() {
-    local target="" active last
+    local target="" active last models=""
     require_group "$1"
     use_group "$1"
     [ "${#GROUP_FILES[@]}" -gt 0 ] || fail empty "The group $1 has no account, nothing changed. Add one to it first."
@@ -4030,9 +4382,13 @@ group_use() {
         printf 'The machine is on %s, of the group %s, already.\n' "$LABEL" "$1"
     else
         if auto_on && [ -x "$USAGE_HELPER" ]; then
+            # With rotation on in GROUP, its first account with room that serves the model of its list, on that model.
             "$USAGE_HELPER" read --max-age 240 --timeout 10 "${GROUP_FILES[@]}" 7>&- 2>/dev/null || true
-            target=$("$USAGE_HELPER" best --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) \
-                "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || target=""
+            models=$("$USAGE_HELPER" models --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" \
+                "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || models=""
+            target=$("$USAGE_HELPER" best --models --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" \
+                $(window_flag) "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || target=""
+            [ -n "$target" ] || models=""
         fi
         if [ -z "$target" ]; then
             last=$(head -n 1 "$GROUP_DIR/$LAST" 2>/dev/null || true)
@@ -4045,7 +4401,11 @@ group_use() {
             ordered_accounts
             target=${ORDERED[0]}
         fi
-        switch_to "$target"
+        if [ -n "$models" ]; then
+            SWITCH_MODE=rotation SWITCH_NAMES=$models switch_to "$target"
+        else
+            switch_to "$target"
+        fi
         use_group "$1"
     fi
     active=$(active_file || true)
@@ -4460,6 +4820,7 @@ recover_refreshes
 repair_live
 save_live
 save_live_key
+save_live_model
 ensure_store
 # key import keeps the key settings.json holds under the name it's given.
 [ "${1:-} ${2:-}" = "key import" ] || keep_unkept_key
@@ -4552,6 +4913,10 @@ case ${1:-} in
     renew)
         shift
         cmd_renew "$@"
+        ;;
+    set)
+        shift
+        cmd_set "$@"
         ;;
     group)
         shift

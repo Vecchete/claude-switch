@@ -1363,6 +1363,146 @@ def waiter_checks(m, sessions):
         service.server_close()
 
 
+def model_set_checks(root, port):
+    """The model of a list and the accounts that serve it (dev-ai's model sets, Lucas 2026-12-16: "The rotation now
+    should only happen when the providers and harness support exactly the same model"): the first account gives it,
+    a gateway key's default model, else the person's own, else opus; an account serves it at the same version only,
+    under its own name for it; a gateway key must name a Haiku for a model of Anthropic's; best --models goes to the
+    first that serves it with room. What Claude Code asked Anthropic for, learn keeps, the newest of each tier."""
+    m = Machine(root / "models", port)
+    settings = m.home / ".claude" / "settings.json"
+    learned = m.store / ".anthropic.json"
+    week = now_ms() + 3 * DAY
+    sub1 = m.account("sub1", "one@example.com", "default_claude_max_5x", "S1-token")
+    sub2 = m.account("sub2", "two@example.com", "default_claude_max_5x", "S2-token")
+    tiers = {"ANTHROPIC_DEFAULT_OPUS_MODEL": "vertex_ai/claude-opus-5-5",
+             "ANTHROPIC_DEFAULT_SONNET_MODEL": "vertex_ai/claude-sonnet-5-5",
+             "ANTHROPIC_DEFAULT_HAIKU_MODEL": "vertex_ai/claude-haiku-5-5"}
+    proxy_a = m.key("proxy-a", {"ANTHROPIC_AUTH_TOKEN": "PA-token", "ANTHROPIC_BASE_URL": "https://gw.example", **tiers,
+                                "ANTHROPIC_DEFAULT_MODEL": "openai/gpt-6.2-sol"})
+    data = json.loads(pathlib.Path(proxy_a).read_text())
+    data["models"] = ["vertex_ai/claude-opus-5-5", "vertex_ai/claude-sonnet-5-5", "vertex_ai/claude-haiku-5-5",
+                      "openai/gpt-6.2-sol"]
+    pathlib.Path(proxy_a).write_text(json.dumps(data))
+    proxy_b = m.key("proxy-b", {"ANTHROPIC_AUTH_TOKEN": "PB-token", "ANTHROPIC_BASE_URL": "https://gw.example", **tiers,
+                                "ANTHROPIC_DEFAULT_MODEL": "vertex_ai/claude-sonnet-5-5"})
+    other = m.key("other", {"ANTHROPIC_AUTH_TOKEN": "O-token", "ANTHROPIC_BASE_URL": "https://other.example",
+                            "ANTHROPIC_DEFAULT_OPUS_MODEL": "other/claude-opus-5-5"})
+    files = [sub1, sub2, proxy_a, proxy_b, other]
+    order = m.store / ".order"
+
+    def ordered(*chosen):
+        order.write_text("".join(pathlib.Path(file).name + "\n" for file in chosen))
+
+    def models():
+        rc, out, _ = m.run("models", "--saved", str(order), *files)
+        return json.loads(out) if rc == 0 else None
+
+    def best(*extra):
+        rc, out, _ = m.run("best", *extra, "--saved", str(order), *files)
+        return out.strip() if rc == 0 else None
+
+    ordered(*files)
+    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
+    found = models()
+    check("models: the first account's, opus when the person has none", found and found["model"] == "opus"
+          and found["source"] == "none" and found["resolved"] == "claude-opus-5-5")
+    check("models: the same Opus on both subscriptions and on both proxy keys, not on a key without a Haiku",
+          found and found["serving"] == [sub1, sub2, proxy_a, proxy_b])
+    check("models: left as it is on a subscription, written where the key's default would start another model",
+          found and found["names"] == {sub1: "", sub2: "", proxy_a: "opus", proxy_b: "opus"})
+    settings.write_text(json.dumps({"model": "sonnet"}))
+    found = models()
+    check("models: the person's own model, left as it is where every account resolves it",
+          found and found["model"] == "sonnet" and found["source"] == "own"
+          and found["names"] == {sub1: "", sub2: "", proxy_a: "", proxy_b: ""})
+    (m.store / ".own-model").write_text(json.dumps({"model": "haiku", "modelPicker": None}))
+    found = models()
+    check("models: the person's own kept aside goes before the one claude-switch wrote", found and found["model"] == "haiku")
+    (m.store / ".own-model").unlink()
+    settings.unlink()
+    learned.write_text(json.dumps({"opus": "claude-opus-5-6"}))
+    found = models()
+    check("models: Anthropic serves a newer Opus first: the keys that have 5.5 don't serve it",
+          found and found["resolved"] == "claude-opus-5-6" and found["serving"] == [sub1, sub2])
+    learned.unlink()
+    found = models()
+    check("models: Opus not seen yet on a subscription: its family alone decides",
+          found and found["resolved"] is None and found["serving"] == [sub1, sub2, proxy_a, proxy_b])
+    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
+
+    # A key's default model first: GPT, which no subscription serves; Claude, which a subscription serves by its own
+    # name, the alias where it's the same version there.
+    ordered(proxy_a, sub1, sub2, proxy_b, other)
+    found = models()
+    check("models: the first key's default model, GPT, on the key alone", found and found["model"] == "openai/gpt-6.2-sol"
+          and found["source"] == "default" and found["serving"] == [proxy_a]
+          and found["names"] == {proxy_a: "openai/gpt-6.2-sol"})
+    ordered(proxy_b, sub1, sub2, proxy_a, other)
+    found = models()
+    check("models: a key's Claude default, the same Sonnet on a subscription and on the other key",
+          found and found["model"] == "vertex_ai/claude-sonnet-5-5" and found["serving"] == [proxy_b, sub1, sub2, proxy_a]
+          and found["names"][proxy_a] == "vertex_ai/claude-sonnet-5-5" and found["names"][sub1] == "claude-sonnet-5-5")
+    learned.write_text(json.dumps({"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}))
+    found = models()
+    check("models: the alias on a subscription that resolves it to that same Sonnet", found and found["names"][sub1] == "sonnet")
+
+    # Rotation goes only to an account that serves the model of the list.
+    for file in (sub1, sub2):
+        path = m.store / ".usage" / f"{pathlib.Path(file).stem}.json"
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        path.write_text(json.dumps({"at": now_ms(), "source": "endpoint", "error": None, "scoped": [],
+                                    "weekly": {"used": 100, "resets": week}, "window": None}))
+    ordered(*files)
+    check("best --models: past the subscriptions used up, the first key that serves Opus", best("--models") == proxy_a)
+    refused = m.store / ".usage"
+    for file in (proxy_a, proxy_b):
+        (refused / f"{pathlib.Path(file).stem}.refused.json").write_text(json.dumps(
+            {"until": now_ms() + HOUR, "reason": "budget", "at": now_ms()}))
+    check("best --models: nothing that serves Opus has room: none", best("--models") is None)
+    check("best without --models: the key that doesn't serve it", best() == other)
+    for file in (proxy_a, proxy_b):
+        (refused / f"{pathlib.Path(file).stem}.refused.json").unlink()
+
+    # What list --json says of each account.
+    rc, out, _ = m.run("accounts", sub1, proxy_a, other)
+    answers = json.loads(out) if rc == 0 else []
+    check("accounts: a subscription serves Anthropic's models, and has no default",
+          answers and answers[0]["models"] == ["anthropic"] and answers[0]["default_model"] is None)
+    check("accounts: a key its models and its default model", len(answers) == 3
+          and answers[1]["models"] == data["models"] and answers[1]["default_model"] == "openai/gpt-6.2-sol")
+    check("accounts: a key without models its model names", len(answers) == 3
+          and answers[2]["models"] == ["other/claude-opus-5-5"])
+
+    # learn: the newest model of each tier the main thread asked for since the last switch, under Anthropic's name.
+    learned.unlink()
+    sessions = m.home / ".claude" / "sessions"
+    project = m.home / ".claude" / "projects" / "-work"
+    project.mkdir(parents=True)
+    process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    identifier = f"{process.pid:08d}-0000-4000-8000-000000000001"
+    since = now_ms() - 60000
+
+    def request(model, at, source="repl_main_thread"):
+        return {"type": "api-request", "timestamp": iso(at), "querySource": source, "params": {"model": model}}
+
+    (project / f"{identifier}.jsonl").write_text("".join(json.dumps(item) + "\n" for item in (
+        request("claude-opus-5-7", since - 1000), request("claude-opus-5-5", since + 1000),
+        request("claude-opus-5-6[1m]", since + 2000), request("vertex_ai/claude-opus-5-8", since + 3000),
+        request("opus", since + 4000), request("claude-haiku-5-9", since + 5000, "sdk"),
+        request("claude-sonnet-5-5", since + 6000), request("openai/gpt-6.2-sol", since + 7000))))
+    (sessions / f"{process.pid}.json").write_text(json.dumps({
+        "pid": process.pid, "procStart": start_of(process.pid), "kind": "interactive", "sessionId": identifier}))
+    rc, _, _ = m.run("learn", "--since", str(since))
+    kept = json.loads(learned.read_text()) if learned.exists() else {}
+    check("learn: the newest Opus since the switch, without [1m]", rc == 0 and kept.get("opus") == "claude-opus-5-6")
+    check("learn: Sonnet too, never a gateway's name, an alias, another thread's or an older one",
+          kept.get("sonnet") == "claude-sonnet-5-5" and "haiku" not in kept)
+    check("learn: private", learned.exists() and learned.stat().st_mode & 0o777 == 0o600)
+    process.kill()
+    process.wait()
+
+
 def main():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -1983,6 +2123,7 @@ def main():
         remote_checks(m, sessions)
         model_checks(m, sessions)
         waiter_checks(m, sessions)
+        model_set_checks(pathlib.Path(folder), port)
 
         # No token ever reaches the output.
         everything = "".join(m.run(*command)[1] + m.run(*command)[2] for command in

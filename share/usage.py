@@ -31,8 +31,18 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
     usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
                                           the accounts in the order the best one is taken from, one a line
-    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] FILE...
-                                          the account the machine should be on, exit 1 when none has room
+    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] [--models] FILE...
+                                          the account the machine should be on, exit 1 when none has room. With
+                                          --models, among the accounts that serve the model of the list alone
+    usage.py models [--active FILE] [--order KIND,...] [--saved PATH] FILE...
+                                          the model of the list FILE... make, as JSON: the default model of its
+                                          first account, a gateway key's, else the person's own, else opus; what it
+                                          is exactly there; the accounts that serve it at that same version, each
+                                          with the name it takes for it, "" where the person's own model is it
+    usage.py learn [--since MS]           keep what each tier of Claude Code resolves to on Anthropic's own
+                                          accounts: the newest model of each tier the main thread of a running
+                                          session asked for since MS, a time in milliseconds, under Anthropic's
+                                          own name
     usage.py refuse FILE REASON [MESSAGE] FILE refused a session for REASON: rate_limit, billing_error, budget or
                                           authentication_failed. Prints why, as a phrase
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
@@ -797,6 +807,279 @@ def prioritized(files, accounts, now, order, active, saved):
     return [each for file in ranked if file not in backed for each in [file] + after.get(file, [])]
 
 
+# Model names, by the rule dev-ai's catalog of models keeps too, so both tell two names apart alike. A model's own name is
+# its name without the [1m] that asks for the longer context, the route of a gateway before its last /, and an @... or a
+# :... after it, in lower case. Its stem is its words but its version numbers, a date, 20261101 or 2026-11-01, and a
+# revision, v1. Two names of one stem at one version are one model: vertex_ai/claude-opus-5-5 is claude-opus-5-5, which
+# is no claude-opus-5-6, and claude-opus-5-5-fast is another model.
+NAME_NUMBER = re.compile(r"\d+(?:\.\d+)*")
+NAME_DAY = re.compile(r"(?:19|20)\d{6}")
+NAME_YEAR = re.compile(r"(?:19|20)\d{2}")
+NAME_TWO = re.compile(r"\d{2}")
+NAME_REVISION = re.compile(r"v\d+")
+LONGER = "[1m]"
+# The model names of a gateway key that say what Claude Code's tiers resolve to there.
+TIER_ENV = {family: f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL" for family in FAMILIES}
+# The person's own model and modelPicker of settings.json, which claude-switch keeps aside while it has others there, and
+# what each tier resolved to on Anthropic's own accounts, as learn last saw Claude Code ask for it.
+MODEL_ASIDE = STORE / ".own-model"
+LEARNED = STORE / ".anthropic.json"
+
+
+def without_longer(name):
+    """NAME without the [1m] that asks for the longer context."""
+    text = name.strip()
+    return text[:-len(LONGER)] if text.endswith(LONGER) else text
+
+
+def bare_name(name):
+    """The model's own name: without [1m], the route of a gateway, an @... and a :... after it, in lower case."""
+    return without_longer(name).rsplit("/", 1)[-1].split("@", 1)[0].split(":", 1)[0].strip().lower()
+
+
+def name_parts(name):
+    """(the stem, the version) of the model NAME."""
+    tokens = [token for token in bare_name(name).split("-") if token]
+    stem, version, index = [], [], 0
+    while index < len(tokens):
+        token = tokens[index]
+        if NAME_DAY.fullmatch(token):
+            pass
+        elif NAME_YEAR.fullmatch(token) and index + 1 < len(tokens) and NAME_TWO.fullmatch(tokens[index + 1]):
+            # 2026-11-01: the year and the two-digit parts after it.
+            parts = 1
+            while index + 1 < len(tokens) and NAME_TWO.fullmatch(tokens[index + 1]) and parts < 3:
+                index += 1
+                parts += 1
+        elif NAME_NUMBER.fullmatch(token):
+            version.extend(int(part) for part in token.split("."))
+        elif not NAME_REVISION.fullmatch(token):
+            stem.append(token)
+        index += 1
+    return "-".join(stem), tuple(version)
+
+
+def same_model(first, second):
+    """True when the names FIRST and SECOND are one model at one version."""
+    if not isinstance(first, str) or not isinstance(second, str):
+        return False
+    parts = name_parts(first)
+    return bool(parts[0]) and parts == name_parts(second)
+
+
+def is_alias(name):
+    """True for an alias Claude Code resolves itself, opus, sonnet, default..., with [1m] too."""
+    return isinstance(name, str) and without_longer(name) in ALIASES
+
+
+def tier_of(name):
+    """The tier of Claude Code the model NAME is: opus, fable, sonnet or haiku for an alias of one, best, default and
+    opusplan being opus, or for a model whose stem is claude-TIER. None for any other model."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    text = without_longer(name)
+    if text in ("best", "default", "opusplan"):
+        return "opus"
+    words = name_parts(text)[0].split("-")
+    if words and words[0].endswith("claude"):
+        words = words[1:]
+    return words[0] if len(words) == 1 and words[0] in FAMILIES else None
+
+
+def first_party(account):
+    """True for an account of Anthropic's own, a claude.ai account, a long-lived token or an Anthropic API key, which
+    serves Anthropic's models under their own names."""
+    return protocol_kind(account) != "gateway-key"
+
+
+def picker_rows(account):
+    """The rows of the /model picker the gateway key ACCOUNT holds, its model_picker's options."""
+    picker = account.get("model_picker")
+    options = picker.get("options") if isinstance(picker, dict) else None
+    if not isinstance(options, list):
+        return []
+    return [row for row in options if isinstance(row, dict) and isinstance(row.get("model"), str) and row["model"]]
+
+
+def gateway_names(account):
+    """The names of the models the gateway key ACCOUNT serves: its models, when add or set gave them, else the model
+    names it has, of its tiers, its default, its custom row of /model, auto mode's and its rows of the picker. None for
+    a gateway that names none, which takes Claude Code's own names."""
+    if isinstance(account.get("models"), list):
+        return [name.strip() for name in account["models"] if isinstance(name, str) and name.strip()]
+    env = key_env(account)
+    names = [env.get(name) for name in ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                                        "ANTHROPIC_CUSTOM_MODEL_OPTION", "CLAUDE_CODE_AUTO_MODE_MODEL")]
+    names += [env.get(variable) for variable in TIER_ENV.values()]
+    names += [row["model"] for row in picker_rows(account)]
+    found = [name.strip() for name in dict.fromkeys(names) if isinstance(name, str) and name.strip()]
+    return found or None
+
+
+def models_of(account):
+    """What list --json says ACCOUNT serves: ["anthropic"] for Anthropic's own accounts and for a gateway key that names
+    no model, else the names of the gateway key."""
+    names = None if first_party(account) else gateway_names(account)
+    return ["anthropic"] if names is None else names
+
+
+def default_model_of(account):
+    """The default model of the gateway key ACCOUNT, the one a switch to it by hand starts on, None without one."""
+    return None if first_party(account) else key_env(account).get("ANTHROPIC_DEFAULT_MODEL") or None
+
+
+def learned_models():
+    """What each tier resolved to on Anthropic's own accounts, as learn last saw it: {tier: model}."""
+    data = load(LEARNED)
+    data = data if isinstance(data, dict) else {}
+    return {tier: data[tier] for tier in FAMILIES if isinstance(data.get(tier), str) and data[tier]}
+
+
+def own_model():
+    """The person's own model: the one claude-switch keeps aside while it has another in settings.json, else the one
+    there. None for none."""
+    aside = load(MODEL_ASIDE)
+    data = aside if isinstance(aside, dict) else load(os.path.realpath(SETTINGS))
+    model = data.get("model") if isinstance(data, dict) else None
+    return model.strip() if isinstance(model, str) and model.strip() else None
+
+
+def list_model(account):
+    """The model of a list whose first account is ACCOUNT, and where it comes from: default, the default model of a
+    gateway key; own, the person's own model; none, Claude Code's default on every plan and on the Anthropic API, opus
+    (code.claude.com/docs/en/model-config, 2026-12-16). A model of default is that default too."""
+    default = default_model_of(account)
+    if default:
+        return default, "default"
+    own = own_model()
+    if own and without_longer(own) != "default":
+        return own, "own"
+    return "opus", "none"
+
+
+def resolved_on(account, model, learned):
+    """What MODEL is exactly on ACCOUNT: an alias through the gateway key's own name for its tier, else what Claude Code
+    asked Anthropic for, LEARNED, None while that isn't known. Any other name is itself."""
+    if not is_alias(model):
+        return model
+    tier = tier_of(model)
+    if not first_party(account) and key_env(account).get(TIER_ENV[tier]):
+        return key_env(account)[TIER_ENV[tier]]
+    return learned.get(tier)
+
+
+def names_haiku(account):
+    """True when the gateway key ACCOUNT says where Claude Code's background work goes, its Haiku."""
+    env = key_env(account)
+    if env.get(TIER_ENV["haiku"]) or env.get("ANTHROPIC_SMALL_FAST_MODEL"):
+        return True
+    return any(tier_of(name) == "haiku" for name in gateway_names(account) or ())
+
+
+def served_name(account, model, source, resolved, learned):
+    """The name ACCOUNT, not the first of its list, takes for MODEL, the model of the list, from SOURCE, which RESOLVED
+    is exactly, None while that isn't known: "" where the person's own model is it already, else the name to write in
+    settings.json, an alias where ACCOUNT resolves it to that same model, which running sessions follow by themselves.
+    None when ACCOUNT doesn't serve MODEL at that version."""
+    tier = tier_of(model)
+    longer = LONGER if model.strip().endswith(LONGER) and tier in ("opus", "sonnet") else ""
+    alias = (model if is_alias(model) and without_longer(model) != "default" else tier + longer) if tier else None
+    env = {} if first_party(account) else key_env(account)
+    names = None if first_party(account) else gateway_names(account)
+    name = None
+    if env.get("ANTHROPIC_MODEL"):
+        # ANTHROPIC_MODEL goes before the model of settings.json: the key runs that model alone.
+        pinned = env["ANTHROPIC_MODEL"]
+        if same_model(pinned, resolved) or resolved is None and tier is not None and tier_of(pinned) == tier:
+            name = model
+    elif names is None:
+        # Anthropic's own names, on its own accounts or through a gateway that takes Claude Code's names as they are.
+        if tier is not None:
+            here = learned.get(tier)
+            if not is_alias(model) and bare_name(model) == without_longer(model).lower():
+                # Anthropic's own name for that model already.
+                name = model
+            elif resolved is None or here is None and is_alias(model) or same_model(here, resolved):
+                name = alias
+            elif name_parts(resolved)[1]:
+                name = "claude-%s-%s%s" % (tier, "-".join(str(number) for number in name_parts(resolved)[1]), longer)
+    elif tier is not None:
+        # Claude Code's background work goes to the key's Haiku, which it must name.
+        if names_haiku(account):
+            own = env.get(TIER_ENV[tier])
+            if model in names:
+                # The same name there: running sessions keep it.
+                name = model
+            elif own and (resolved is None or same_model(own, resolved)):
+                name = alias
+            else:
+                name = next((each for each in names if (same_model(each, resolved) if resolved is not None
+                                                        else tier_of(each) == tier)), None)
+    else:
+        name = model if model in names else next((each for each in names if same_model(each, model)), None)
+    if name is None:
+        return None
+    if name == model and (source == "own" or source == "none" and not default_model_of(account)):
+        return ""
+    return name
+
+
+def models_of_list(files, accounts, now, order, active, saved):
+    """The model of the list FILES make in their order, the first account's, and the accounts that serve it."""
+    ranked = [file for file in prioritized(files, accounts, now, order, active, saved) if accounts.get(file)]
+    if not ranked:
+        return {"first": None, "model": None, "source": None, "resolved": None, "serving": [], "names": {}}
+    first = ranked[0]
+    model, source = list_model(accounts[first])
+    learned = learned_models()
+    resolved = resolved_on(accounts[first], model, learned)
+    names = {first: "" if source in ("own", "none") else model}
+    for file in ranked[1:]:
+        name = served_name(accounts[file], model, source, resolved, learned)
+        if name is not None:
+            names[file] = name
+    return {"first": first, "model": model, "source": source, "resolved": resolved,
+            "serving": [file for file in ranked if file in names], "names": names}
+
+
+def command_models(arguments):
+    accounts = {file: load(file) for file in arguments.files}
+    print(json.dumps(models_of_list(arguments.files, accounts, now_ms(), parse_order(arguments.order), arguments.active,
+                                    saved_order(arguments.saved))))
+    return 0
+
+
+def command_learn(arguments):
+    """Keeps what each tier of Claude Code resolves to on Anthropic's own accounts: the newest model of each tier that
+    the main thread of a running session asked for since --since, under Anthropic's own name, as its transcript has
+    it. A name with a gateway's route in it never counts, nor an alias, which the request names resolved."""
+    newest = {}
+    paths = []
+    for session in list(running_sessions()) + waiters():
+        path = transcript_of(session)
+        if path is not None and path not in paths:
+            paths.append(path)
+    for path in paths:
+        for entry in last_entries(path):
+            when = epoch_ms(entry.get("timestamp"))
+            if when is not None and when < arguments.since:
+                break
+            if entry.get("type") != "api-request" or entry.get("querySource") != "repl_main_thread":
+                continue
+            model = (entry.get("params") or {}).get("model")
+            if not isinstance(model, str) or "/" in model or is_alias(model) or tier_of(model) is None:
+                continue
+            tier, version = tier_of(model), name_parts(model)[1]
+            if tier not in newest or version > newest[tier][0]:
+                newest[tier] = (version, without_longer(model))
+    if newest:
+        data = load(LEARNED)
+        data = data if isinstance(data, dict) else {}
+        data.update({tier: name for tier, (_, name) in newest.items()}, at=now_ms())
+        write_private(LEARNED, data)
+    return 0
+
+
 def command_order(arguments):
     now = now_ms()
     accounts = {file: load(file) for file in arguments.files}
@@ -824,6 +1107,11 @@ def command_best(arguments):
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
                                            saved_order(arguments.saved))
               if accounts[file] and usable(file, accounts[file], now, window, shared.get(file, ()))]
+    if arguments.models:
+        # Only an account that serves the model of the list, the one its first account gives, at that same version.
+        serving = models_of_list(list(accounts), accounts, now, order, arguments.active,
+                                 saved_order(arguments.saved))["serving"]
+        ranked = [file for file in ranked if file in serving]
     if not ranked:
         return 1
     print(ranked[0])
@@ -1120,6 +1408,7 @@ def account_answer(file, account, now, window=False, shared=()):
         "backup_dropped": dropped_backup(file, account),
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
         "budget": None if not budget else budget_answer(budget, now),
+        "models": models_of(account), "default_model": default_model_of(account),
         "reading": {"at": seconds(reading.get("at")), "source": reading.get("source"),
                     "error": reading.get("error")},
         "facts": facts,
@@ -2150,11 +2439,12 @@ def main(argv):
         command = commands.add_parser(name)
         command.add_argument("--five-hour", action="store_true")
         command.add_argument("files", nargs="*")
-    for name in ("best", "order"):
+    for name in ("best", "order", "models"):
         command = commands.add_parser(name)
         if name == "best":
             command.add_argument("--hold")
             command.add_argument("--five-hour", action="store_true")
+            command.add_argument("--models", action="store_true")
         command.add_argument("--active")
         command.add_argument("--order", default=",".join(KINDS))
         command.add_argument("--saved")
@@ -2167,6 +2457,8 @@ def main(argv):
     why = commands.add_parser("why")
     why.add_argument("--five-hour", action="store_true")
     why.add_argument("file")
+    learn = commands.add_parser("learn")
+    learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
     remote.add_argument("step", choices=("save", "restore", "held"))
     remote.add_argument("--all", action="store_true")
@@ -2176,8 +2468,8 @@ def main(argv):
         return {"save": command_remote_save, "restore": command_remote_restore,
                 "held": command_remote_held}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
-            "order": command_order, "refuse": command_refuse, "why": command_why,
-            "first": command_first, "accounts": command_accounts}[arguments.command](arguments)
+            "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
+            "accounts": command_accounts, "models": command_models, "learn": command_learn}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

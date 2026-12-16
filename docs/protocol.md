@@ -79,6 +79,7 @@ never repeat the `use`.
 | `use ID --json` | no | the account the AI tool uses now |
 | `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] [--backup-of ID] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
+| `set ID --field K=V... --json` | no | a gateway key with those fields changed, its secret kept, see [Models](#models) |
 | `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
 | `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
 | `login state FLOW --json` | no | where it stands |
@@ -89,7 +90,7 @@ never repeat the `use`.
 | `order [--group G] [ID...] --json` | no | the order of the group, those accounts first |
 | `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
 | `backup ID --of ID --json`, `backup ID --none --json` | no | the long-lived token, the backup of that claude.ai account now, or of none |
-| `auto [on \| off] [--group G] --json` | no | rotation on or off in the group |
+| `auto [on [--now] \| off] [--group G] --json` | no | rotation on or off in the group, on at once |
 | `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
 | `group --json` | no | the groups |
 | `group use G --json` | no | G made the active group |
@@ -122,7 +123,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `model-set` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now` |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -154,7 +155,7 @@ so.
 | Field | Means |
 |---|---|
 | `group` | the active group, or the one `--group` asked for |
-| `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of your own or `kind`, and how many `accounts` it has |
+| `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of your own or `kind`, how many `accounts` it has, and the [model](#models) of its list: `model`, what it is exactly on its first account in `model_resolved`, null while that isn't known, and the ids of the accounts that serve it, in order, in `serving` |
 | `active` | the id of the account the AI tool uses now, or null |
 | `held` | the account a switch by hand holds while rotation is on, or null |
 | `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
@@ -169,6 +170,8 @@ so.
 | `.words` | the switch's own words for the state, 8 at most |
 | `.limits[]` | each limit with the share used and its reset, in the order to show them. `used` is null once its reset passed |
 | `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
+| `.models` | what it serves: `["anthropic"]` for a claude.ai account, a long-lived token, an Anthropic API key and a gateway key that names no model, which takes Claude Code's own names, else the names of a gateway key, its `models` when [`set`](#models) gave them, else the model names it has |
+| `.default_model` | the model a switch to a gateway key by hand starts, its `default_model`, null without one and for the other kinds |
 | `.reading` | when the limits were read, from where, and the last error |
 | `.facts[]` | details, each with `value`, text, or `at`, a moment: `Sign-in ends` of a claude.ai account, `Valid until` of a long-lived token, a year after claude-switch kept it, or after its file last changed for one an older claude-switch kept, `Gateway` of a gateway key |
 
@@ -216,6 +219,80 @@ for that person as other users, whose records the person can't read, says one is
 `claude-switch watch --open`, run as the person, every 5 minutes while such a session runs. The rest goes as the
 timer's watch: nothing without rotation on, else the best account with room. It takes no other option, `usage`
 otherwise.
+
+## Models
+
+Each gateway key can have a model of its own, the model a switch to it by hand starts, and the models it serves.
+Rotation keeps the model of the list it goes through.
+
+### `set`
+
+```bash
+claude-switch set team --field default_model=openai/gpt-6.2-sol \
+    --field 'models=["openai/gpt-6.2-sol", "vertex_ai/claude-opus-5-5"]' --json
+```
+
+`set ID --field K=V...` changes what the gateway key `ID` holds besides its secret, and answers the account as
+`use` does. An empty value takes a field away, and nothing to change answers `"changed": false`. It takes:
+
+- every model name `add` takes: `default_model`, the model a switch to the key by hand starts, the names of the
+  tiers and the rest, see [What is claude-switch's own](#what-is-claude-switchs-own). `model` is `ANTHROPIC_MODEL`,
+  which Claude Code ranks before everything but `--model` and `/model`, so a key that has it serves that model alone.
+- `models`, a JSON array of the names of the models the key serves, `["openai/gpt-6.2-sol"]`.
+- `model_picker`, the rows of the `/model` picker the key shows, as the value of `modelPicker` in `settings.json`:
+  `{"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol", "description": "..."}]}`.
+
+It refuses the secret, `base_url`, `auth` and `custom_headers`, and an account that is no gateway key, `invalid`.
+`add` takes `models` and `model_picker` too, and `protocol` lists both in the fields of `gateway-key`, of type
+`json`.
+
+The key in use has the new values in `settings.json` at once. Then the model that applies now is written there:
+with rotation on in the group the machine is on, the model of its list, the machine moving to an account that
+serves it when that model changed; with rotation off, the default model of the key in use.
+
+### What claude-switch owns, `owns-models`
+
+- A key of `proxy` owns the model names `add` or `set` gave it, besides its token, URL and headers: a switch to it
+  writes them, a switch to a key without them empties them, and they are saved to it when they change in
+  `settings.json`. A key of `proxy` without any stays as it was, its model names the other program's.
+- While a key is in use, claude-switch owns the `model` and the `modelPicker` of `settings.json`, which Claude Code
+  ranks before `ANTHROPIC_DEFAULT_MODEL`: a switch by hand writes the default model of a gateway key that has one,
+  rotation the model of the list, and a gateway key's `model_picker` is its `modelPicker`. A key without rows takes
+  `modelPicker` out.
+- It starts owning them at the first switch to a key that has a `default_model` or a `model_picker`, or at a `set`
+  that gives the key in use one of them. What `settings.json` holds then is the person's own, kept aside and put
+  back once a switch by hand goes to an account of theirs again.
+- A `model` or a `modelPicker` that changes in `settings.json` meanwhile, `/model` for instance, becomes the
+  `default_model` or the `model_picker` of the gateway key in use, and on any other account the person's own.
+- A program that wrote `model` or `modelPicker` itself takes its values away before it gives a key those fields, so
+  they are never kept aside as the person's.
+
+### The model of a list, `model-set`
+
+- The model of a list is the model its first account gives: the `default_model` of a gateway key, else the
+  person's own `model`, else `opus`, Claude Code's default on every plan and on the Anthropic API. With an order by
+  kind, the first account is the one that ranks first at that moment.
+- Rotation goes only to an account that serves that model at the same version, and writes it in `settings.json`
+  under that account's own name. A key's own `default_model` plays no part. `list` gives the model in
+  `groups[].model`, what it is exactly in `groups[].model_resolved`, and the accounts that serve it in
+  `groups[].serving`.
+- Two names are one model at one version once these are set aside: the route of a gateway before the last `/`, an
+  `@...` or a `:...` after it, a date, `20261101` or `2026-11-01`, a revision, `v1`, and `[1m]`. Then their words
+  and their version numbers must agree: `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`, and neither is
+  `claude-opus-5-6`.
+- An alias of Claude Code is what it resolves to on each account: on a gateway key, its name for that tier,
+  `ANTHROPIC_DEFAULT_OPUS_MODEL` for `opus`; on a claude.ai account, a long-lived token or an Anthropic API key, the
+  model Claude Code asked Anthropic for, which claude-switch reads in the transcripts of the running sessions at
+  each check, the newest of each tier. Until a tier has been seen there, its family alone decides.
+- A gateway key serves a model of Anthropic's when it has a name for that tier at that version, or lists one in
+  `models`, and names a Haiku, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, for Claude Code's background work. A key that names
+  no model at all takes Claude Code's own names, and serves Anthropic's models as an Anthropic API key does. Any
+  other model, a key serves when its names hold it. A claude.ai account serves every model of Anthropic's,
+  under Anthropic's own name.
+- When no account that serves the model of the list has room, the machine stays where it is, and says which
+  model nothing with room serves.
+- `auto on`, a new order, `group use` with rotation on and a `set` write the model of the list at once, also when
+  the machine stays on its account. The checks every 5 minutes and the hook write it when they move the machine.
 
 ## `login`
 
@@ -278,10 +355,11 @@ changing either.
 | Group | What it keeps | The entries of `settings.json` a key of it owns |
 |---|---|---|
 | `own` | your accounts: claude.ai accounts, long-lived tokens, Anthropic API keys, gateway keys | every entry of [a gateway key](gateway-keys.md#what-a-key-holds), the claude.ai login |
-| `proxy` | gateway keys another program keeps, which also writes their model names | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS` |
+| `proxy` | gateway keys another program keeps | `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and the model names `add` or `set` gave the key |
 
 A switch to an account of `proxy`, the saving of its entries and the keeping of a key no account keeps touch only
-the four entries `proxy` owns: the model names in `settings.json` stay as the other program wrote them. Before
+the entries `proxy` owns: the model names in `settings.json` stay as the other program wrote them, unless `add` or
+`set` gave the key its own, see [Models](#models). Before
 there were groups, every account was in `own`, and stays there, a key another program wrote included, which that
 program adds to `proxy` too.
 
@@ -305,7 +383,7 @@ The kinds of its accounts, and the ways to add each:
 | `claude-ai` | a Claude subscription, signed in on claude.ai | `code` | `own` | none |
 | `long-lived-token` | the token `claude setup-token` prints | `secret` | `own` | the secret, which starts with `sk-ant-oat` |
 | `api-key` | an Anthropic API key | `secret` | `own` | the secret, which starts with `sk-ant-api` |
-| `gateway-key` | a key of an LLM gateway such as LiteLLM | `secret` | `own`, `proxy` | the secret and `base_url`, then, optional, `auth`, `bearer` or `x-api-key`, `custom_headers`, and in `own` each model name, named after its variable without `ANTHROPIC_`, in lower case: `model`, `small_fast_model`, `default_model`, `default_sonnet_model`, `default_sonnet_model_name`, ..., `claude_code_auto_mode_model` |
+| `gateway-key` | a key of an LLM gateway such as LiteLLM | `secret` | `own`, `proxy` | the secret and `base_url`, then, optional, `auth`, `bearer` or `x-api-key`, `custom_headers`, each model name, named after its variable without `ANTHROPIC_`, in lower case: `model`, `small_fast_model`, `default_model`, `default_sonnet_model`, `default_sonnet_model_name`, ..., `claude_code_auto_mode_model`, and `models` and `model_picker`, see [Models](#models) |
 
 `claude-switch key add` stays for people: it asks for the token on a terminal. Both keep a key the same way.
 

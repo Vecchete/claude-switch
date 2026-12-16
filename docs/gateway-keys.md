@@ -29,8 +29,13 @@ The other entries of `env` and the rest of `settings.json` are yours, not the ke
 them alone. Each key is one file, `~/.claude-accounts/key_<name>.json`, mode 600. The model names are every one
 Claude Code reads, as its [environment variables](https://code.claude.com/docs/en/env-vars) list them.
 
-A key another program keeps can be in the group `proxy` instead, where it owns its token, its URL and its headers
-only, and the model names stay the program's. See [docs/protocol.md](protocol.md#groups).
+A key can also hold the models it serves, and its rows of the `/model` picker, which a switch to it writes as the
+`modelPicker` of `settings.json`. `ANTHROPIC_DEFAULT_MODEL` is its default model: a switch to the key by hand starts
+it. `claude-switch set NAME --field ID=VALUE` changes them, see [docs/protocol.md](protocol.md#models).
+
+A key another program keeps can be in the group `proxy` instead, where it owns its token, its URL, its headers and
+the model names `add` or `set` gave it, and the other model names stay the program's. See
+[docs/protocol.md](protocol.md#groups).
 
 ## Saving a key
 
@@ -174,6 +179,15 @@ Values of your own come back. A model name you set in `settings.json` on a claud
 put back once no key is in use again: at a switch to a claude.ai account, or when the key in use is removed.
 An entry you didn't have stays `""`. A switch from a key to another key keeps them aside, and a value you
 change while a key is in use goes to that key.
+
+Your `model` and `modelPicker` come back too. A switch by hand to a gateway key with a default model writes that
+model as the `model` of `settings.json`, which Claude Code ranks before `ANTHROPIC_DEFAULT_MODEL`, and its rows
+of the picker as the `modelPicker`; a key without rows takes `modelPicker` out. Automatic switching writes the
+model of the list instead, see [auto.md](auto.md#the-model-of-the-list). Yours are kept aside meanwhile, in
+`~/.claude-accounts/.own-model`, and put back once a switch by hand goes to an account of yours. A model you pick
+with `/model` while a gateway key is in use becomes the default model of that key, and its rows of the picker
+the ones you change. A running session lists rows written or taken out at once, checked with Claude Code
+2.1.347.
 
 The model new sessions start on follows a switch to a claude.ai account or a long-lived token, from a key or
 from another claude.ai account, and the removal of the key in use. A `model` in `settings.json` that only a

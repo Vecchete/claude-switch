@@ -45,7 +45,7 @@ account '$(touch PWNED)' x@example.com
 jq -n '{kind: "key", name: "gw", env: {ANTHROPIC_AUTH_TOKEN: "secret"}}' > "$STORE/key_gw.json"
 LAPTOP='my\ laptop' RUN='\$\(touch\ PWNED\)'
 ACCOUNTS=(lucas@example.com work lucas@example.org "$LAPTOP" other@example.net "$RUN" x@example.com gw)
-COMMANDS=(list login key rename delete order backup refresh auto use group help)
+COMMANDS=(list login key set rename delete order backup refresh auto use group help)
 BEFORE=$(cd "$STORE" && ls -A && md5sum ./*.json)
 
 offers "claude-switch " > "$T/got"
@@ -72,7 +72,15 @@ check "order: every account after another" 'expect "${ACCOUNTS[@]}" | diff - "$T
 offers "claude-switch auto " > "$T/got"
 check "auto: on, off, order and 5-hour" 'expect on off order 5-hour | diff - "$T/got"'
 offers "claude-switch auto on " > "$T/got"
-check "auto on: nothing more" '[ ! -s "$T/got" ]'
+check "auto on: --now, which it takes" 'expect --now | diff - "$T/got"'
+offers "claude-switch auto on --now " > "$T/got"
+check "auto on --now: nothing more" '[ ! -s "$T/got" ]'
+offers "claude-switch set " > "$T/got"
+check "set: the gateway keys" 'expect gw | diff - "$T/got"'
+offers "claude-switch set gw " > "$T/got"
+check "set NAME: --field" 'expect --field | diff - "$T/got"'
+offers "claude-switch set gw --field " > "$T/got"
+check "set --field: nothing, its value is free text" '[ ! -s "$T/got" ]'
 offers "claude-switch auto 5-hour " > "$T/got"
 check "auto 5-hour: on and off" 'expect on off | diff - "$T/got"'
 offers "claude-switch auto 5-hour on " > "$T/got"

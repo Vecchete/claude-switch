@@ -55,7 +55,7 @@
       "properties": {
         "id": {"type": "string", "minLength": 1},
         "label": {"type": "string"},
-        "type": {"enum": ["secret", "url", "text", "choice"]},
+        "type": {"enum": ["secret", "url", "text", "choice", "json"]},
         "prefix": {"type": "string"},
         "placeholder": {"type": "string"},
         "optional": {"type": "boolean"},
@@ -116,7 +116,10 @@
         "auto": {"type": "boolean"},
         "five_hour": {"type": "boolean"},
         "order": {"enum": ["own", "kind"]},
-        "accounts": {"type": "integer", "minimum": 0}
+        "accounts": {"type": "integer", "minimum": 0},
+        "model": {"type": ["string", "null"]},
+        "model_resolved": {"type": ["string", "null"]},
+        "serving": {"type": "array", "items": {"type": "string"}}
       }
     },
     "limit": {
@@ -162,6 +165,8 @@
         "words": {"type": ["string", "null"]},
         "limits": {"type": "array", "items": {"$ref": "#/definitions/limit"}},
         "budget": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/budget"}]},
+        "models": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "default_model": {"type": ["string", "null"]},
         "reading": {
           "type": "object",
           "required": ["at", "source", "error"],

@@ -102,6 +102,29 @@ up none: `claude-switch backup TOKEN --of ACCOUNT` or `--none`, or `b` on its ro
 With a Max and an Ultra, each with its token as its backup, and the order Max, then Ultra: the machine is on Max,
 on its token while Max can't sign in, on Ultra or its token once Max is used up, and back on Max once it resets.
 
+### The model of the list
+
+Automatic switching keeps the model of the list, the one its first account gives: the default model of a gateway
+key that has one, see [gateway-keys.md](gateway-keys.md#what-a-key-holds), else your own `model` of
+`settings.json`, else Opus, Claude Code's default on every plan. It goes only to an account that serves that model
+at the same version, and writes it in `settings.json` under the name that account gives it: `opus` stays `opus`
+where both accounts resolve it to the same Opus, and a gateway's `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`
+on a claude.ai account where `opus` is already a newer Opus. The default model of the account it goes to plays no
+part.
+
+- A claude.ai account, a long-lived token and an Anthropic API key serve every model of Anthropic's. What `opus`,
+  `sonnet` or `haiku` resolves to there is what Claude Code last asked Anthropic for, which each check reads in the
+  transcripts of the running sessions. Until a tier has been seen, its family alone decides.
+- A gateway key serves what its names hold, the models `claude-switch set` gave it, else its model names: an
+  alias through its name for that tier. For a model of Anthropic's it must name a Haiku too, which Claude Code's
+  background work goes to. A key that names no model at all serves Anthropic's models under their own names.
+- Two names are one model when their words and their version numbers agree, once the route of a gateway, a date,
+  a revision and `[1m]` are set aside: `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`, not `claude-opus-5-6`.
+
+When no account that serves the model of the list has room, the machine stays where it is, and a notification says
+so, once a day: a switch by hand is the way out, and may change the model. `claude-switch auto on`, a new order and
+a new default model of the first account write the model of the list at once, also where the machine stays.
+
 ### Room
 
 An account has room while:
@@ -342,6 +365,8 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.last` | The account the machine was on when it left the group, which `group use` goes back to |
 | `.groups/proxy/` | The same files of the group `proxy`: `.auto`, `.auto-order`, `.order`, `.auto-5-hour`, `.hold`, `.last` |
 | `.flows/` | The sign-ins `login start` leads, an hour after they end at most |
+| `.own-model`, `.model-written` | Your own `model` and `modelPicker` of `settings.json`, while claude-switch has others there, and the ones it wrote last |
+| `.anthropic.json` | What each tier of Claude Code resolved to on Anthropic's own accounts, as the last check read it |
 
 Outside it, `~/.claude/keybindings.json` gets `Ctrl+X Ctrl+Q` bound to `/remote-control`, the key that
 brings Remote Control back, and `Ctrl+X Ctrl+R` to `/after-switch`, which
