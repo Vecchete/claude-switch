@@ -162,9 +162,13 @@ OWN_ENV=$STORE/.own-env
 # last, which tell a /model made since: see write_models.
 MODEL_ASIDE=$STORE/.own-model
 MODEL_WRITTEN=$STORE/.model-written
+# Your own model and modelPicker as a program that wrote its own in settings.json gave them (own) while none is kept
+# aside: each the value and what settings.json held then. They count as yours until settings.json holds another value
+# than then, a /model of yours, and go aside or back in settings.json at the next write: see own_models.
+OWN_VALUES=$STORE/.own-values
 # The names that are commands of this script, which no account may take: claude-switch NAME switches.
 VERBS="list login key rename delete order backup refresh help auto watch hook remote use add renew group protocol start
-state input cancel worker set"
+state input cancel worker set own"
 
 # The protocol other programs drive claude-switch with, see docs/protocol.md: the commands with --json answer one
 # JSON object on the standard output, and every word for people goes to the standard error.
@@ -332,6 +336,8 @@ Usage:
                                          name, such as default_model, the model a switch to it by hand starts,
                                          models, the JSON list of the models it serves, or model_picker, its
                                          rows of the /model picker in JSON. An empty VALUE takes it away.
+  claude-switch own --field ID=VALUE...  Your own model and model_picker, for a program that wrote its own
+                                         in ~/.claude/settings.json: they come back on your own accounts.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
                                          the first account with room in it.
@@ -1384,13 +1390,21 @@ settings_models() {
 }
 
 # Your own model and modelPicker, as settings_models gives them: those MODEL_ASIDE keeps while claude-switch has others
-# in settings.json, else those settings.json holds.
+# in settings.json, else those settings.json holds, or those a program gave (OWN_VALUES) where settings.json still
+# holds what it did then.
 own_models() {
+    local now
     if [ -f "$MODEL_ASIDE" ] && jq -cS '{model: (.model // null), modelPicker: (.modelPicker // null)}' "$MODEL_ASIDE" \
         2>/dev/null; then
         return 0
     fi
-    settings_models
+    now=$(settings_models)
+    if [ -f "$OWN_VALUES" ] && jq -cS --argjson now "$now" '. as $given | $now | with_entries(
+        if ($given[.key] | type) == "object" and $given[.key].seen == .value then .value = $given[.key].value else . end)' \
+        "$OWN_VALUES" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s\n' "$now"
 }
 
 # Writes MODEL and PICKER as the model and the modelPicker of settings.json, each a JSON value, null for none, or own
@@ -1423,6 +1437,8 @@ write_models() {
         [ -f "$MODEL_ASIDE" ] || printf '%s\n' "$own" > "$MODEL_ASIDE"
         printf '%s\n' "$new" > "$MODEL_WRITTEN"
     fi
+    # The values a program gave are in settings.json or kept aside now.
+    rm -f "$OWN_VALUES"
 }
 
 # The model and the rows of the /model picker the machine runs on FILE, which go in settings.json. A switch by hand: the
@@ -4033,7 +4049,7 @@ cmd_protocol() {
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
                 "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "model-set", "auto-now",
-                "dry-run"],
+                "dry-run", "own-values"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -4427,6 +4443,72 @@ settle_models() {
     elif [ -n "$active" ] && [ "$active" = "$1" ]; then
         KEEP_MODEL=yes apply_models "$active"
     fi
+}
+
+# Your own model and rows of /model, as a program that wrote its own in settings.json gives them, each --field
+# model=NAME or model_picker=JSON, an empty value for none: they take the place of yours kept aside, else they count as
+# yours from now on, unless settings.json holds another value than now by then, a /model of yours. settings.json stays
+# as it is: the next switch writes them there or keeps them aside. With --dry-run nothing is kept. --field ID=VALUE...
+cmd_own() {
+    local usage_text="Usage: claude-switch own --field ID=VALUE..." pair field value key given='{}' now old new held kept=""
+    [ $# -ge 2 ] || fail usage "$usage_text"
+    while [ $# -gt 0 ]; do
+        [ "$1" = --field ] && [ $# -ge 2 ] || fail usage "$usage_text"
+        pair=$2
+        shift 2
+        field=${pair%%=*} value=${pair#*=}
+        [ "$pair" != "$field" ] || fail usage "--field takes ID=VALUE."
+        case $field in
+            model)
+                key=model
+                if [ -z "$value" ]; then
+                    value=null
+                elif [[ $value =~ ^[[:graph:]]{1,200}$ ]]; then
+                    value=$(jq -cn --arg value "$value" '$value')
+                else
+                    fail invalid "model is the name of one model, as settings.json takes it."
+                fi
+                ;;
+            model_picker)
+                key=modelPicker
+                if [ -z "$value" ]; then
+                    value=null
+                else
+                    value=$(json_picker "$value") || fail invalid "$PICKER_TEXT"
+                fi
+                ;;
+            *) fail invalid "own takes model and model_picker, not $field." ;;
+        esac
+        given=$(jq -c --arg key "$key" --argjson value "$value" '.[$key] = $value' <<< "$given")
+    done
+    now=$(settings_models)
+    if [ -f "$MODEL_ASIDE" ]; then
+        old=$(own_models)
+        new=$(jq -cS --argjson given "$given" '. + $given' <<< "$old")
+        held=$new
+        if [ "$new" != "$old" ]; then
+            kept=yes
+            [ -n "$DRY_RUN" ] || printf '%s\n' "$new" > "$MODEL_ASIDE"
+        fi
+    else
+        old=$(jq -cS . "$OWN_VALUES" 2>/dev/null) || old='{}'
+        new=$(jq -cS --argjson given "$given" --argjson now "$now" \
+            'reduce ($given | keys[]) as $key (.; .[$key] = {value: $given[$key], seen: $now[$key]})' <<< "$old")
+        held=$(jq -cS --argjson now "$now" '. as $given | $now | with_entries(
+            if ($given[.key] | type) == "object" and $given[.key].seen == .value then .value = $given[.key].value
+            else . end)' <<< "$new")
+        if [ "$new" != "$old" ]; then
+            kept=yes
+            [ -n "$DRY_RUN" ] || printf '%s\n' "$new" > "$OWN_VALUES"
+        fi
+    fi
+    if [ -n "$kept" ]; then
+        CHANGED=yes
+        printf 'claude-switch keeps these as your own.\n'
+    else
+        printf 'claude-switch keeps these as your own already.\n'
+    fi
+    [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson held "$held" '{own: {model: $held.model, model_picker: $held.modelPicker}}')
 }
 
 # The groups, or GROUP made the one the machine is on, or the account NAME moved to GROUP.
@@ -4857,8 +4939,8 @@ command -v claude >/dev/null || fail not-installed "claude is not in the PATH."
 if [ -n "$DRY_RUN" ]; then
     [ -n "$JSON" ] || fail usage "--dry-run answers with --json."
     case "${1:-} ${2:-}" in
-        "use "?* | "auto on" | "order "* | "set "?*) ;;
-        *) fail usage "--dry-run goes with use, auto on, order and set." ;;
+        "use "?* | "auto on" | "order "* | "set "?* | "own "*) ;;
+        *) fail usage "--dry-run goes with use, auto on, order, set and own." ;;
     esac
 fi
 
@@ -4925,13 +5007,14 @@ keep_live_token
 # An account kept just now counts.
 use_group "$ACTIVE_GROUP"
 
-if [ -n "$DRY_RUN" ]; then
+# own keeps nothing with --dry-run by itself: it never writes settings.json.
+if [ -n "$DRY_RUN" ] && [ "${1:-}" != own ]; then
     cmd_dry_run "$@"
     exit 0
 fi
 # A choice by hand moves the running sessions to a model it changed.
 case ${1:-} in
-    "" | list | login | refresh | key | rename | backup | delete | watch | hook | renew) ;;
+    "" | list | login | refresh | key | rename | backup | delete | watch | hook | renew | own) ;;
     *) MOVE_SESSIONS=yes ;;
 esac
 
@@ -5024,6 +5107,10 @@ case ${1:-} in
     set)
         shift
         cmd_set "$@"
+        ;;
+    own)
+        shift
+        cmd_own "$@"
         ;;
     group)
         shift

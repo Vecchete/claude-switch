@@ -330,6 +330,14 @@
         {"$ref": "#/definitions/envelope"},
         {"required": ["would"], "properties": {"changed": {"const": false}, "would": {"$ref": "#/definitions/would"}}}
       ]
+    },
+    "own": {
+      "description": "own, with --dry-run too: the person's own model and rows of /model as claude-switch holds them then, null for none.",
+      "allOf": [
+        {"$ref": "#/definitions/envelope"},
+        {"required": ["own"], "properties": {"own": {"type": "object", "required": ["model", "model_picker"],
+          "properties": {"model": {"type": ["string", "null"]}, "model_picker": {"type": ["object", "null"]}}}}}
+      ]
     }
   }
 }

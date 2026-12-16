@@ -80,6 +80,7 @@ never repeat the `use`.
 | `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] [--backup-of ID] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
 | `set ID --field K=V... [--dry-run] --json` | no | a gateway key with those fields changed, its secret kept, see [Models](#models) |
+| `own --field K=V... [--dry-run] --json` | no | the person's own `model` and rows of `/model`, see [The person's own](#the-persons-own-model-and-rows-own) |
 | `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
 | `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
 | `login state FLOW --json` | no | where it stands |
@@ -123,7 +124,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `model-set` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `model-set` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run). `own-values` says `own` is taken, see [The person's own](#the-persons-own-model-and-rows-own) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -266,8 +267,26 @@ it was turned off too: a key's default model counts from a switch to it on.
   back once a switch by hand goes to an account of theirs again.
 - A `model` or a `modelPicker` that changes in `settings.json` meanwhile, `/model` for instance, becomes the
   `default_model` or the `model_picker` of the gateway key in use, and on any other account the person's own.
-- A program that wrote `model` or `modelPicker` itself takes its values away before it gives a key those fields, so
-  they are never kept aside as the person's.
+- A program that wrote `model` or `modelPicker` itself gives the person's own with `own` before it gives a key those
+  fields, so that its values are never kept aside as the person's: see below.
+
+### The person's own model and rows, `own`
+
+A switch can come before the program's first `set`, the watch's or the hook's: taking its values out of
+`settings.json` first can't guarantee it. So the program gives the person's own instead, `own --field model=NAME
+--field model_picker=JSON`, an empty value for none. Values given take the place of those kept aside. Where none are
+kept yet, they count as the person's from then on, in place of what `settings.json` holds, unless it holds another
+value by then than at `own`, a `/model` of the person's: the next switch writes them there, or keeps them aside.
+`own` writes nothing in `settings.json`, refuses another field `invalid`, and keeps nothing with `--dry-run`. Its
+answer, whose `changed` is false when claude-switch kept these already:
+
+```json
+{"protocol": 1, "ok": true, "changed": true, "message": "claude-switch keeps these as your own.", "notes": [],
+ "own": {"model": "opus", "model_picker": null}}
+```
+
+`own` gives the person's own model and rows as claude-switch holds them then, null for none. The model of a list whose
+first account has none of its own is the person's own, the one given included.
 
 ### The model of a list, `model-set`
 

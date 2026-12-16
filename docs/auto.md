@@ -376,6 +376,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.groups/proxy/` | The same files of the group `proxy`: `.auto`, `.auto-order`, `.order`, `.auto-5-hour`, `.hold`, `.last` |
 | `.flows/` | The sign-ins `login start` leads, an hour after they end at most |
 | `.own-model`, `.model-written` | Your own `model` and `modelPicker` of `settings.json`, while claude-switch has others there, and the ones it wrote last |
+| `.own-values` | Your own `model` and `modelPicker` as a program that wrote its own in `settings.json` gave them (`own`), until the next switch writes them there or keeps them aside |
 | `.anthropic.json` | What each tier of Claude Code resolved to on Anthropic's own accounts, as the last check read it |
 
 Outside it, `~/.claude/keybindings.json` gets `Ctrl+X Ctrl+Q` bound to `/remote-control`, the key that

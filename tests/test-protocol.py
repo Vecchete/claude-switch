@@ -1423,6 +1423,84 @@ state = next((group for group in (answer or {}).get("groups", []) if group["name
 check("...and every account serves it, the token and the API key too", lambda:
       state["serving"] == [ids[name] for name in ("kx", "a@example.com", "b@example.com", "tx", "ax")])
 
+# The person's own model and rows of /model, as a program that wrote its own in settings.json gives them (dev-ai,
+# 2026-12-16, own-values): they take the place of what claude-switch keeps aside, or count as the person's until its
+# next write, so that the program's own never come back on the person's accounts.
+home = fresh("own-call")
+OWN_SETTINGS = home / ".claude" / "settings.json"
+OWN_ASIDE = home / ".claude-accounts" / ".own-model"
+MINE = {"options": [{"model": "opus", "label": "Opus, mine"}]}
+THEIRS = {"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol"}]}
+
+
+def picked(model, picker):
+    """What a program, or a /model of the person's, writes as the model and the modelPicker of settings.json."""
+    settings = json.loads(OWN_SETTINGS.read_text())
+    for key, value in (("model", model), ("modelPicker", picker)):
+        if value is None:
+            settings.pop(key, None)
+        else:
+            settings[key] = value
+    OWN_SETTINGS.write_text(json.dumps(settings))
+
+
+def own_now():
+    settings = json.loads(OWN_SETTINGS.read_text())
+    return settings.get("model"), settings.get("modelPicker")
+
+
+def aside_now():
+    return json.loads(OWN_ASIDE.read_text()) if OWN_ASIDE.exists() else None
+
+
+OA, OB = "sk-own-a-0123456789abcd", "sk-own-b-0123456789abcd"
+SECRETS.update((OA, OB))
+for name, secret in (("oa", OA), ("ob", OB)):
+    run(home, "add", "--method", "gateway-key", "--name", name, "--group", "proxy", "--field",
+        "base_url=https://gw.example", stdin=f"{secret}\n")
+picked("sonnet", THEIRS)
+GIVE = ("--field", "model=opus", "--field", f"model_picker={json.dumps(MINE)}")
+status, answer = run(home, "own", *GIVE)
+check("own: the person's own model and rows, settings.json as it was, as the schema says", lambda:
+      status == 0 and valid(answer, "own") and answer["changed"] is True
+      and answer["own"] == {"model": "opus", "model_picker": MINE} and own_now() == ("sonnet", THEIRS))
+status, answer = run(home, "own", *GIVE)
+check("own: the same values again change nothing", lambda: status == 0 and answer["changed"] is False)
+status, answer = run(home, "list")
+check("own: the model of the person's list is theirs", lambda: status == 0
+      and next(group for group in answer["groups"] if group["name"] == "own")["model"] == "opus")
+status, _ = run(home, "group", "use", "proxy")
+check("a key without rows of its own: the person's own kept aside, not the program's", lambda: status == 0
+      and aside_now() == {"model": "opus", "modelPicker": MINE} and own_now() == ("opus", None))
+status, _ = run(home, "use", "a@example.com")
+check("back on the person's claude.ai account: their own model and rows", lambda: status == 0
+      and own_now() == ("opus", MINE) and aside_now() is None)
+run(home, "use", "oa")
+status, answer = run(home, "own", "--field", "model=haiku")
+check("own while the person's own are kept aside: the model given in their place", lambda: status == 0
+      and answer["changed"] is True and aside_now() == {"model": "haiku", "modelPicker": MINE}
+      and own_now() == ("opus", None))
+run(home, "use", "a@example.com")
+check("back on the claude.ai account: the model given", lambda: own_now() == ("haiku", MINE))
+picked("sonnet", THEIRS)
+run(home, "own", "--field", "model=opus")
+picked("fable", THEIRS)
+run(home, "use", "oa")
+check("a /model of the person's since own wins over the model given, the rows as settings.json holds them", lambda:
+      aside_now() == {"model": "fable", "modelPicker": THEIRS})
+status, answer = run(home, "own", "--field", "models=[]")
+check("own refuses another field", lambda: status == 1 and answer["error"]["code"] == "invalid")
+status, answer = run(home, "own", "--field", "model_picker=[]")
+check("own refuses rows that are no modelPicker", lambda: status == 1 and answer["error"]["code"] == "invalid")
+status, answer = run(home, "own")
+check("own without a field: a wrong call", lambda: status == 2 and answer["error"]["code"] == "usage")
+kept_before = aside_now()
+status, answer = run(home, "own", "--field", "model=haiku", "--dry-run")
+check("own --dry-run: what it would keep, nothing kept", lambda: status == 0 and valid(answer, "own")
+      and answer["changed"] is True and answer["own"]["model"] == "haiku" and aside_now() == kept_before)
+status, answer = run(home, "protocol")
+check("protocol: own-values", lambda: "own-values" in answer["capabilities"])
+
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")
 (home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))

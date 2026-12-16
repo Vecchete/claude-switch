@@ -824,6 +824,9 @@ TIER_ENV = {family: f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL" for family in FA
 # The person's own model and modelPicker of settings.json, which claude-switch keeps aside while it has others there, and
 # what each tier resolved to on Anthropic's own accounts, as learn last saw Claude Code ask for it.
 MODEL_ASIDE = STORE / ".own-model"
+# The person's own model and modelPicker a program gave (own) while none is kept aside: each the value and what
+# settings.json held then, which counts until settings.json holds another value than then.
+OWN_VALUES = STORE / ".own-values"
 LEARNED = STORE / ".anthropic.json"
 
 
@@ -938,10 +941,14 @@ def learned_models():
 
 def own_model():
     """The person's own model: the one claude-switch keeps aside while it has another in settings.json, else the one
-    there. None for none."""
+    there, or the one a program gave while settings.json still holds what it did then. None for none."""
     aside = load(MODEL_ASIDE)
     data = aside if isinstance(aside, dict) else load(os.path.realpath(SETTINGS))
     model = data.get("model") if isinstance(data, dict) else None
+    given = load(OWN_VALUES) if not isinstance(aside, dict) else None
+    entry = given.get("model") if isinstance(given, dict) else None
+    if isinstance(entry, dict) and entry.get("seen") == model:
+        model = entry.get("value")
     return model.strip() if isinstance(model, str) and model.strip() else None
 
 
