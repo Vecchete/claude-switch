@@ -1773,6 +1773,18 @@ MUTANTS = [
     ("models-learn-a-gateway-name", "usage", "usage", 'or "/" in model or is_alias(model)', "or is_alias(model)"),
     ("models-learn-before-the-switch", "usage", "usage",
      "            if when is not None and when < arguments.since:\n                break\n", ""),
+    # Claude Code's own default, the model of a list where nothing gives one, is written nowhere but on a key that would
+    # run another model, and a move to a subscription takes that away (dev-ai, 2026-12-16): a model in settings.json
+    # goes before an organization's default model.
+    ("models-fallback-written-on-a-subscription", "usage", "usage",
+     '    if source == "none" and first_party(account):\n', "    if False:\n"),
+    ("models-fallback-another-opus-served", "usage", "protocol", '        return "" if name == alias else None\n',
+     '        return ""\n'),
+    ("models-fallback-written-on-a-key", "usage", "protocol",
+     '    if name == model and (source == "own" or source == "none" and not default_model_of(account)):\n',
+     '    if name == model and source == "own":\n'),
+    ("model-of-a-key-kept-on-a-login", "switch", "protocol",
+     '        apply_models "${MODELS_FILE:-$(live_file 2>/dev/null || live_token 2>/dev/null || true)}"\n', ""),
 ]
 
 

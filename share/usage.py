@@ -38,7 +38,8 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           the model of the list FILE... make, as JSON: the default model of its
                                           first account, a gateway key's, else the person's own, else opus; what it
                                           is exactly there; the accounts that serve it at that same version, each
-                                          with the name it takes for it, "" where the person's own model is it
+                                          with the name it takes for it, "" where it writes none: the person's own
+                                          model, or Claude Code's own default where no account gives one
     usage.py learn [--since MS]           keep what each tier of Claude Code resolves to on Anthropic's own
                                           accounts: the newest model of each tier the main thread of a running
                                           session asked for since MS, a time in milliseconds, under Anthropic's
@@ -978,9 +979,11 @@ def names_haiku(account):
 
 def served_name(account, model, source, resolved, learned):
     """The name ACCOUNT, not the first of its list, takes for MODEL, the model of the list, from SOURCE, which RESOLVED
-    is exactly, None while that isn't known: "" where the person's own model is it already, else the name to write in
-    settings.json, an alias where ACCOUNT resolves it to that same model, which running sessions follow by themselves.
-    None when ACCOUNT doesn't serve MODEL at that version."""
+    is exactly, None while that isn't known: "" where the person's own model is it already, or where MODEL is Claude
+    Code's own default, SOURCE none, on an account of Anthropic's or on a key that resolves it alike and has no default
+    model, else the name to write in settings.json, an alias where ACCOUNT resolves it to that same model, which running
+    sessions follow by themselves. None when ACCOUNT doesn't serve MODEL at that version, and when MODEL is Claude Code's
+    own default and ACCOUNT one of Anthropic's that resolves it to another version."""
     tier = tier_of(model)
     longer = LONGER if model.strip().endswith(LONGER) and tier in ("opus", "sonnet") else ""
     alias = (model if is_alias(model) and without_longer(model) != "default" else tier + longer) if tier else None
@@ -1019,6 +1022,12 @@ def served_name(account, model, source, resolved, learned):
         name = model if model in names else next((each for each in names if same_model(each, model)), None)
     if name is None:
         return None
+    if source == "none" and first_party(account):
+        # Claude Code's own default runs there, on an Enterprise plan the organization's default model, which a model
+        # in settings.json would go before (code.claude.com/docs/en/model-config, 2026-12-16): nothing is written. So
+        # an account whose Opus is another version than the first account's doesn't serve the list, as rotation there
+        # would change the version (dev-ai, 2026-12-16).
+        return "" if name == alias else None
     if name == model and (source == "own" or source == "none" and not default_model_of(account)):
         return ""
     return name

@@ -276,6 +276,15 @@ serves it when that model changed; with rotation off, the default model of the k
   under that account's own name. A key's own `default_model` plays no part. `list` gives the model in
   `groups[].model`, what it is exactly in `groups[].model_resolved`, and the accounts that serve it in
   `groups[].serving`.
+- While the model of a list is `opus` because nothing gives one, the person having no `model` and the first account
+  no `default_model`, rotation writes no `model` on a claude.ai account, a long-lived token or an Anthropic API key,
+  and takes none away: Claude Code's own default applies there, an Enterprise organization's default model included,
+  which a `model` of `settings.json` goes before. Such an account serves the list only where `opus` resolves there to
+  the first account's version, or while that isn't known yet, and is not in `serving` otherwise, so rotation never
+  changes the version by going there. Onto a gateway key rotation writes the model of the list only where the key
+  would otherwise run another one: its own `default_model`, its own name for that tier at another version, or where
+  it serves the model under a name of its own alone. The next switch to a claude.ai account, by rotation or by hand,
+  takes it away again.
 - Two names are one model at one version once these are set aside: the route of a gateway before the last `/`, an
   `@...` or a `:...` after it, a date, `20261101` or `2026-11-01`, a revision, `v1`, and `[1m]`. Then their words
   and their version numbers must agree: `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`, and neither is

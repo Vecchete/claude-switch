@@ -1210,6 +1210,140 @@ check("mb first: its default model is the model of the list, written where the m
       and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
 run(home, "auto", "off", "--group", "proxy")
 
+# A home without a model of the person's (dev-ai, 2026-12-16): the model of its lists is Claude Code's own default,
+# which claude-switch doesn't write, as a model in settings.json would go before an organization's default model. auto
+# on, a new order and group use with rotation on leave settings.json without a model and without rows of /model, in own
+# and in proxy. Rotation onto a key with a default model of its own writes the model of the list, so that the key's
+# default starts nothing, and the next move to a subscription takes it away again, by rotation as by hand.
+home = fresh("no-model")
+SETTINGS_FILE = home / ".claude" / "settings.json"
+ASIDE = home / ".claude-accounts" / ".own-model"
+SETTINGS_FILE.write_text(json.dumps({"env": {"ENABLE_TOOL_SEARCH": "true"}}))
+
+
+def week_used(**used):
+    """The weeks of the claude.ai accounts named, used that much, read a moment ago."""
+    moment = int(time.time() * 1000)
+    for name, percent in used.items():
+        reading(home, f"{name}@example.com_org-of-{name}", {"at": moment, "source": "endpoint", "error": None,
+                                                          "weekly": {"used": percent, "resets": moment + 3 * 86400000},
+                                                          "window": None, "scoped": []})
+
+
+def untouched():
+    """settings.json without a model and without rows of /model, and nothing kept aside: as the person left it."""
+    settings = json.loads(SETTINGS_FILE.read_text())
+    return "model" not in settings and "modelPicker" not in settings and not ASIDE.exists()
+
+
+def login_token():
+    return json.loads((home / ".claude" / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+
+
+week_used(a=20, b=40)
+status, answer = run(home, "auto", "on")
+check("no model of the person's: auto on in own writes none, nor rows of /model", lambda: status == 0 and untouched())
+status, answer = run(home, "list")
+state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
+ids = {account["detail"]: account["id"] for account in (answer or {}).get("accounts", [])}
+check("list: the model of own's list is opus, Claude Code's own default, which both accounts serve", lambda:
+      state["model"] == "opus" and state["model_resolved"] is None
+      and sorted(state["serving"]) == sorted(ids.values()) and len(ids) == 2)
+status, answer = run(home, "order", "--group", "own", ids.get("b@example.com", "b"), ids.get("a@example.com", "a"))
+check("a new order: on b, the first with room, no model written", lambda: status == 0 and login_token() == "B-access"
+      and untouched())
+PA, PB, KD = "sk-no-model-a-0123456789", "sk-no-model-b-0123456789", "sk-no-model-d-0123456789"
+SECRETS.update((PA, PB, KD))
+for name, secret in (("pa", PA), ("pb", PB)):
+    run(home, "add", "--method", "gateway-key", "--name", name, "--group", "proxy", "--field",
+        "base_url=https://gw.example", *TIERS, stdin=f"{secret}\n")
+run(home, "order", "--group", "proxy", "pa", "pb")
+run(home, "auto", "on", "--group", "proxy")
+status, answer = run(home, "group", "use", "proxy")
+check("group use proxy with rotation on: on its first key, no model written", lambda: status == 0
+      and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == PA and untouched())
+reading(home, "key_pa.refused", {"until": int(time.time() * 1000) + 3600000, "reason": "budget",
+                                 "at": int(time.time() * 1000)})
+status, answer = run(home, "auto", "on", "--group", "proxy")
+check("rotation in proxy, to a key that resolves Opus alike: no model written", lambda: status == 0
+      and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == PB and untouched())
+status, answer = run(home, "group", "use", "own")
+check("group use own with rotation on: on b, no model written", lambda: status == 0 and login_token() == "B-access"
+      and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+KD_PICKER = {"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol"}]}
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "kd", "--last", "--field",
+                     "base_url=https://gw.example", *TIERS, "--field", "default_model=openai/gpt-6.2-sol", "--field",
+                     f"model_picker={json.dumps(KD_PICKER)}", stdin=f"{KD}\n")
+check("a key with a default model of its own added last: the machine stays on b, nothing written", lambda: status == 0
+      and login_token() == "B-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+
+
+def on_the_key_with_opus():
+    """True when the machine is on kd, on the model of the list rather than kd's default, the person's none aside."""
+    return (env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KD and models_now() == ("opus", KD_PICKER)
+            and json.loads(ASIDE.read_text()) == {"model": None, "modelPicker": None})
+
+
+week_used(a=100, b=100)
+status, answer = run(home, "auto", "on")
+check("rotation onto a key with a default model: the model of the list written, so its default starts nothing",
+      lambda: status == 0 and on_the_key_with_opus())
+week_used(b=40)
+status, answer = run(home, "auto", "on")
+check("...and rotation back to a subscription takes it away again", lambda: status == 0 and login_token() == "B-access"
+      and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+week_used(b=100)
+status, answer = run(home, "auto", "on")
+check("rotation onto that key again: the model of the list written again", lambda: status == 0 and on_the_key_with_opus())
+status, answer = run(home, "use", "a@example.com")
+check("...and a switch by hand to a subscription takes it away again", lambda: status == 0 and login_token() == "A-access"
+      and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+
+# The same home, a key without a default model first, whose Opus is 5.5 while Claude Code ran Opus 5.6 on Anthropic's
+# accounts, as learn last saw: nothing written there would keep 5.5, so the claude.ai accounts, a long-lived token and an
+# Anthropic API key don't serve the list, rotation doesn't go to them, and it says so when nothing that serves the list
+# has room (dev-ai, 2026-12-16: rotation stops between two sides until both have the version). Once they run 5.5 too,
+# they serve it, nothing written.
+home = fresh("no-model-versions")
+SETTINGS_FILE = home / ".claude" / "settings.json"
+ASIDE = home / ".claude-accounts" / ".own-model"
+SETTINGS_FILE.write_text(json.dumps({"env": {"ENABLE_TOOL_SEARCH": "true"}}))
+LEARNED = home / ".claude-accounts" / ".anthropic.json"
+LEARNED.write_text(json.dumps({"opus": "claude-opus-5-6"}))
+KX, TX, AX = "sk-no-model-x-0123456789", "sk-ant-oat01-no-model-0123456789", "sk-ant-api03-no-model-0123456789ab"
+SECRETS.update((KX, TX, AX))
+run(home, "add", "--method", "gateway-key", "--name", "kx", "--field", "base_url=https://gw.example", *TIERS,
+    stdin=f"{KX}\n")
+run(home, "add", "--method", "long-lived-token", "--name", "tx", stdin=f"{TX}\n")
+run(home, "add", "--method", "api-key", "--name", "ax", stdin=f"{AX}\n")
+week_used(a=20, b=40)
+status, answer = run(home, "list")
+ids = {account["name"] or account["detail"]: account["id"] for account in (answer or {}).get("accounts", [])}
+run(home, "order", "--group", "own", *(ids.get(name, name) for name in ("kx", "a@example.com", "b@example.com", "tx",
+                                                                       "ax")))
+status, answer = run(home, "list")
+state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
+check("another Opus on Anthropic's accounts: the key alone serves Claude Code's own default, its 5.5", lambda:
+      len(ids) == 5 and state["model"] == "opus" and state["model_resolved"] == "vertex_ai/claude-opus-5-5"
+      and state["serving"] == [ids["kx"]])
+status, answer = run(home, "auto", "on")
+check("auto on: on the key, nothing written", lambda: status == 0 and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KX
+      and untouched())
+reading(home, "key_kx.refused", {"until": int(time.time() * 1000) + 3600000, "reason": "budget",
+                                 "at": int(time.time() * 1000)})
+status, answer = run(home, "auto", "on")
+check("the key used up: the machine stays, says that nothing that serves opus has room, and writes nothing", lambda:
+      status == 0 and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KX and untouched()
+      and "No account that serves opus has room now." in answer["message"])
+LEARNED.write_text(json.dumps({"opus": "claude-opus-5-5"}))
+status, answer = run(home, "auto", "on")
+check("the same Opus on Anthropic's accounts: rotation goes to the first of them, nothing written", lambda:
+      status == 0 and login_token() == "A-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+status, answer = run(home, "list")
+state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
+check("...and every account serves it, the token and the API key too", lambda:
+      state["serving"] == [ids[name] for name in ("kx", "a@example.com", "b@example.com", "tx", "ax")])
+
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")
 (home / ".claude.json").write_text(json.dumps({"hasCompletedOnboarding": True}))

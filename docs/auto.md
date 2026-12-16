@@ -107,11 +107,21 @@ on its token while Max can't sign in, on Ultra or its token once Max is used up,
 
 Automatic switching keeps the model of the list, the one its first account gives: the default model of a gateway
 key that has one, see [gateway-keys.md](gateway-keys.md#what-a-key-holds), else your own `model` of
-`settings.json`, else Opus, Claude Code's default on every plan. It goes only to an account that serves that model
-at the same version, and writes it in `settings.json` under the name that account gives it: `opus` stays `opus`
-where both accounts resolve it to the same Opus, and a gateway's `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`
-on a claude.ai account where `opus` is already a newer Opus. The default model of the account it goes to plays no
-part.
+`settings.json`, else Claude Code's own default, Opus on every plan and on the Anthropic API. It goes only to an
+account that serves that model at the same version, and writes it in `settings.json` under the name that account
+gives it: `opus` stays `opus` where both accounts resolve it to the same Opus, and a gateway's
+`vertex_ai/claude-opus-5-5` is `claude-opus-5-5` on a claude.ai account where `opus` is already a newer Opus. The
+default model of the account it goes to plays no part.
+
+While the model of the list is Claude Code's own default, since you have no `model` and its first account no default
+model, claude-switch writes no `model` on a claude.ai account, a long-lived token or an Anthropic API key, and takes
+none away: Claude Code's default applies there, on an Enterprise plan the organization's default model, which a
+`model` in `settings.json` would go before. So such an account serves the list only where its Opus is the version of
+the first account's, or while its version isn't known yet: a gateway key first with Opus 5.5, while Claude Code runs
+Opus 5.6 on Anthropic's accounts, keeps automatic switching off them until they run 5.5 too. Onto a gateway key,
+automatic switching writes the model of the list only where the key would otherwise run another one: its own default
+model, its own name for that tier at another version, or where it serves the model under a name of its own alone.
+The next switch to a claude.ai account takes it away again, whether automatic switching or you make it.
 
 - A claude.ai account, a long-lived token and an Anthropic API key serve every model of Anthropic's. What `opus`,
   `sonnet` or `haiku` resolves to there is what Claude Code last asked Anthropic for, which each check reads in the

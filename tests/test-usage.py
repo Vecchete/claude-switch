@@ -1429,6 +1429,28 @@ def model_set_checks(root, port):
     found = models()
     check("models: Opus not seen yet on a subscription: its family alone decides",
           found and found["resolved"] is None and found["serving"] == [sub1, sub2, proxy_a, proxy_b])
+    # Claude Code's own default, its Opus 5.5 on the key first: nothing is written on a subscription, where Claude Code's
+    # default applies, an organization's default model included, so one that runs Opus 5.6 doesn't serve the list, and
+    # one that runs 5.5 serves it as it is (dev-ai, 2026-12-16). A key that resolves it alike without a default model of
+    # its own takes nothing either, one with a default model the alias.
+    learned.write_text(json.dumps({"opus": "claude-opus-5-6"}))
+    data["models"].remove("openai/gpt-6.2-sol")
+    del data["env"]["ANTHROPIC_DEFAULT_MODEL"]
+    pathlib.Path(proxy_a).write_text(json.dumps(data))
+    ordered(other, sub1, sub2, proxy_a, proxy_b)
+    found = models()
+    check("models: Claude Code's own default, another Opus on the subscriptions: they don't serve it, nothing written",
+          found and found["source"] == "none" and found["resolved"] == "other/claude-opus-5-5"
+          and found["serving"] == [other, proxy_a, proxy_b]
+          and found["names"] == {other: "", proxy_a: "", proxy_b: "opus"})
+    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
+    found = models()
+    check("models: Claude Code's own default, the same Opus on the subscriptions: they serve it, nothing written",
+          found and found["serving"] == [other, sub1, sub2, proxy_a, proxy_b]
+          and found["names"] == {other: "", sub1: "", sub2: "", proxy_a: "", proxy_b: "opus"})
+    data["models"].append("openai/gpt-6.2-sol")
+    data["env"]["ANTHROPIC_DEFAULT_MODEL"] = "openai/gpt-6.2-sol"
+    pathlib.Path(proxy_a).write_text(json.dumps(data))
     learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
 
     # A key's default model first: GPT, which no subscription serves; Claude, which a subscription serves by its own
