@@ -235,6 +235,25 @@ carries on. After a switch to another claude.ai account every session gets it, a
 names the sessions whose model claude-switch couldn't change, outside tmux without the service, or with text left
 at the prompt for 15 minutes: `/model` in them picks one of the account.
 
+### A new model, chosen by hand
+
+A choice you make, `claude-switch NAME`, `use`, `auto on`, `order`, `set` or `group use`, can change the model new
+sessions start on: a switch to a gateway key with a [default model](protocol.md#set) of its own, or the model of a
+list that rotation goes back to. The running sessions then move to that model too, as above, at their empty
+prompt: `/model` and the model `settings.json` has now, `openai/gpt-6.2-sol` say. A session on that model already
+stays, and so does one on an alias of its tier. Where the choice keeps the model under another name, the claude.ai
+alias of a gateway's model for instance, each session keeps its family, as above.
+
+A switch the timer or the hook makes keeps the model of the list, under the name of the account it goes to. A
+session stays where that account takes the model it runs on as it is: an alias anywhere, a model of Anthropic's on
+an account of Anthropic's, one of a gateway key's names on that key, or, for a name without a gateway's route, the
+same model at the same version, which is what an alias was asked as on Anthropic's accounts. Elsewhere it takes the
+alias of its family: `bedrock/claude-opus-5-5` on a key whose Opus is `vertex_ai/claude-opus-5-5` becomes `opus`,
+since a gateway's route is its own.
+
+A program can ask what a choice would do to the running sessions before it makes it: see
+[`--dry-run`](protocol.md#what-an-act-would-do-dry-run).
+
 ### The claude-switch-remote service
 
 On Linux, putting a key in a terminal that isn't your own takes root: the `TIOCSTI` call needs

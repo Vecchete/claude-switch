@@ -301,6 +301,35 @@
         {"$ref": "#/definitions/envelope"},
         {"required": ["flow"], "properties": {"flow": {"$ref": "#/definitions/flow"}}}
       ]
+    },
+    "session": {
+      "description": "A running session an act would touch: where it runs, whether the switch reaches it to type /model there, the model it runs and the one it would move to, null where it stays.",
+      "type": "object",
+      "required": ["name", "where", "reached", "from", "to"],
+      "properties": {
+        "name": {"type": "string"},
+        "where": {"enum": ["terminal", "yep-anywhere"]},
+        "reached": {"type": "boolean"},
+        "from": {"type": ["string", "null"]},
+        "to": {"type": ["string", "null"]}
+      }
+    },
+    "would": {
+      "description": "What the act would do: the account the machine would be on, the model new sessions would start on, null for the AI tool's own default, and the running sessions.",
+      "type": "object",
+      "required": ["account", "model", "sessions"],
+      "properties": {
+        "account": {"anyOf": [{"type": "null"}, {"$ref": "#/definitions/id"}]},
+        "model": {"type": ["string", "null"]},
+        "sessions": {"type": "array", "items": {"$ref": "#/definitions/session"}}
+      }
+    },
+    "dry-run": {
+      "description": "use, auto on, order and set with --dry-run: nothing changed, the act's own answer, and what it would do.",
+      "allOf": [
+        {"$ref": "#/definitions/envelope"},
+        {"required": ["would"], "properties": {"changed": {"const": false}, "would": {"$ref": "#/definitions/would"}}}
+      ]
     }
   }
 }

@@ -1155,6 +1155,52 @@ check("protocol: models and model_picker, as JSON, and the model names in both g
                                                                                    ("model_picker", "json")]
     and not any("groups" in field for method in answer["methods"] for field in method["fields"]))
 
+# What use, auto on, order and set would do, without doing it: dev-ai's page asks before an act that moves running
+# sessions to another model (model sets, Lucas's Q6), and only a dry run tells it. The act runs on a copy, which goes.
+check("protocol: dry-run", lambda: "dry-run" in answer["capabilities"])
+
+
+def machine(home):
+    """What a dry run must leave as it was: settings.json, the login, the account in use and its group, each group's
+    rotation and order, the accounts and what each holds."""
+    _, listed = run(home, "list", "--all-groups")
+    store = home / ".claude-accounts"
+    accounts = [path for path in sorted(store.rglob("*.json"))
+                if not any(part.startswith(".") for part in path.relative_to(store).parts)]
+    files = [home / ".claude" / "settings.json", home / ".claude" / ".credentials.json", home / ".claude.json", *accounts]
+    shown = ({group["name"]: (group["active"], group["auto"], group["order"]) for group in listed["groups"]},
+             [(account["id"], account.get("active"), account.get("default_model")) for account in listed["accounts"]])
+    return shown, {str(path): path.read_bytes() for path in files}
+
+
+before = machine(home)
+in_use = next((ident for ident, active, _ in before[0][1] if active), None)
+status, answer = run(home, "use", "ma", "--dry-run")
+would = (answer or {}).get("would") or {}
+check("use --dry-run: the account and the model it would start, no running session here, as the schema says",
+      lambda: status == 0 and valid(answer, "dry-run") and answer["changed"] is False
+      and would == {"account": ma["id"], "model": "openai/gpt-6.2-sol", "sessions": []})
+check("use --dry-run: nothing changed, and no copy left", lambda: machine(home) == before
+      and not list((home / ".claude-accounts").glob(".dry-run.*")))
+status, answer = run(home, "use", "mb", "--dry-run")
+check("use --dry-run of a key without a default: the person's own model", lambda: status == 0
+      and answer["would"]["account"] == mb["id"] and answer["would"]["model"] == "opus")
+status, answer = run(home, "set", "ma", "--field", "default_model=vertex_ai/claude-opus-5-5", "--dry-run")
+check("set --dry-run on a key not in use: the machine and its model stay, the key as it was", lambda: status == 0
+      and answer["would"] == {"account": in_use, "model": "opus", "sessions": []}
+      and stored(home, "ma")["env"]["ANTHROPIC_DEFAULT_MODEL"] == "openai/gpt-6.2-sol")
+status, answer = run(home, "auto", "on", "--group", "proxy", "--dry-run")
+check("auto on --dry-run: rotation stays off", lambda: status == 0 and "would" in answer and machine(home) == before)
+status, answer = run(home, "order", "--group", "proxy", mb["id"], ma["id"], "--dry-run")
+check("order --dry-run: the order stays", lambda: status == 0 and "would" in answer and machine(home) == before)
+status, answer = run(home, "use", "nobody", "--dry-run")
+check("use --dry-run: the refusal the act would meet", lambda: status == 1 and code_of(answer) == "not-found"
+      and machine(home) == before)
+status, answer = run(home, "list", "--dry-run")
+check("--dry-run with another command: refused, a wrong call", lambda: status == 2 and code_of(answer) == "usage")
+check("--dry-run without --json: refused", lambda: "--json" in plain(home, "use", "ma", "--dry-run")
+      and machine(home) == before)
+
 status, answer = run(home, "use", "ma")
 check("by hand to a key with a default model: that model, its rows, its model names", lambda: status == 0
       and models_now() == ("openai/gpt-6.2-sol", PICKER) and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "openai/gpt-6.2-sol"

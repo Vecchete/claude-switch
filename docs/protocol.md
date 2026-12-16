@@ -76,10 +76,10 @@ never repeat the `use`.
 |---|---|---|
 | `protocol --json` | no | the versions, the switch, what it does, its kinds of accounts and the ways to add one |
 | `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
-| `use ID --json` | no | the account the AI tool uses now. With rotation on in its group, rotation off there, which `message` says; with rotation off already, `message` says nothing of it |
+| `use ID [--dry-run] --json` | no | the account the AI tool uses now. With rotation on in its group, rotation off there, which `message` says; with rotation off already, `message` says nothing of it |
 | `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] [--backup-of ID] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
-| `set ID --field K=V... --json` | no | a gateway key with those fields changed, its secret kept, see [Models](#models) |
+| `set ID --field K=V... [--dry-run] --json` | no | a gateway key with those fields changed, its secret kept, see [Models](#models) |
 | `login start --method M [--name NAME] [--group G] [--switch] --json` | no | a sign-in under way |
 | `login start --renew ID --json` | no | a sign-in again to an account whose sign-in ends |
 | `login state FLOW --json` | no | where it stands |
@@ -87,10 +87,10 @@ never repeat the `use`.
 | `login cancel FLOW --json` | no | cancelled |
 | `delete ID --json` | no | forgotten here, never revoked at the vendor |
 | `rename ID NEW --json` | no | renamed |
-| `order [--group G] [ID...] --json` | no | the order of the group, those accounts first |
+| `order [--group G] [ID...] [--dry-run] --json` | no | the order of the group, those accounts first |
 | `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
 | `backup ID --of ID --json`, `backup ID --none --json` | no | the long-lived token, the backup of that claude.ai account now, or of none |
-| `auto [on [--now] \| off] [--group G] --json` | no | rotation on or off in the group, on at once; `off` answers `changed` false where it was off already |
+| `auto [on [--now] [--dry-run] \| off] [--group G] --json` | no | rotation on or off in the group, on at once; `off` answers `changed` false where it was off already |
 | `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
 | `group --json` | no | the groups |
 | `group use G --json` | no | G made the active group |
@@ -123,7 +123,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `model-set` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now` |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `model-set` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -304,6 +304,43 @@ it was turned off too: a key's default model counts from a switch to it on.
   model nothing with room serves.
 - `auto on`, a new order, `group use` with rotation on and a `set` write the model of the list at once, also when
   the machine stays on its account. The checks every 5 minutes and the hook write it when they move the machine.
+
+### The running sessions
+
+A running session keeps its model, whatever `settings.json` says. Where a choice by hand, `use`, `auto on`,
+`order`, `set` or `group use`, changes the model new sessions start on, claude-switch types `/model` and that model
+in each running session it reaches, at its empty prompt, but one that runs it already. Rotation keeps each
+session's model where the account takes it. [switch.md](switch.md#a-new-model-chosen-by-hand) says which session
+it reaches and how.
+
+### What an act would do, `dry-run`
+
+```bash
+claude-switch use team --dry-run --json
+```
+
+```json
+{"protocol": 1, "ok": true, "changed": false, "message": "", "notes": [], "account": {...},
+ "would": {"account": "k7f3a9", "model": "openai/gpt-6.2-sol", "sessions": [
+   {"name": "tests", "where": "terminal", "reached": true, "from": "claude-opus-5-5", "to": "openai/gpt-6.2-sol"},
+   {"name": "/work/api", "where": "yep-anywhere", "reached": false, "from": "claude-opus-5-5",
+    "to": "openai/gpt-6.2-sol"}]}}
+```
+
+`use`, `auto on`, `order` and `set` take `--dry-run` with `--json`: the act runs on a copy of the accounts and of
+Claude Code's files, which goes, and nothing changes. The answer is the act's, with `"changed": false`, its notes,
+and `would`:
+
+- `account`, the id of the account the machine would be on, `model`, the model new sessions would start on, null
+  for Claude Code's own default.
+- `sessions`, each running session: its name, `where` it runs, `terminal`, or `yep-anywhere` for a session Claude
+  Code keeps no record of, `reached`, whether claude-switch would type `/model` there, the model it runs, `from`,
+  null when nothing tells, and the one it would move to, `to`, null where it would stay. claude-switch never reaches
+  a session of Yep Anywhere: the program that runs it may move it, else its next request on a model the account
+  doesn't serve fails.
+
+A refusal is the act's own, `not-found` for an account that doesn't exist for instance, and a store another run holds
+answers 75. The copy has the readings claude-switch has: the Anthropic API isn't asked during a dry run.
 
 ## `login`
 

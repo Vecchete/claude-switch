@@ -207,6 +207,19 @@ SWITCH_MODE=""
 SWITCH_NAMES=""
 # The account file a switch to a login goes to, for the models the login runs on, see apply_models.
 MODELS_FILE=""
+# The model of settings.json before this run first changed it, and whether it did: the running sessions follow at the
+# end, see model_follow. MOVE_SESSIONS is set by a command that chooses by hand, use, NAME, add, auto, order, set and
+# group: where it changed the model, running sessions move to it (dev-ai's model sets, R10 to R12). Rotation's moves
+# keep each session's model where the account takes it.
+MODEL_BEFORE=""
+MODEL_CHANGED=""
+MODEL_FOLLOWED=""
+MOVE_SESSIONS=""
+# Set by --dry-run. DRY is set in the run on a copy --dry-run makes, see cmd_dry_run, where nothing reaches claude.ai
+# in Chrome, Claude Desktop or the sessions. DRY_HOME is that copy, which goes at the end.
+DRY_RUN=""
+DRY=${CLAUDE_SWITCH_DRY:-}
+DRY_HOME=""
 # What each account has left, by file, for list and the prompt.
 declare -A LEFT_OF=()
 # The account files in the order automatic switching takes them, see ordered_accounts.
@@ -241,6 +254,7 @@ cleanup() {
     # Another run may be writing its own under the same names, so only what this one was writing.
     [ "${#WRITING[@]}" -eq 0 ] || rm -f "${WRITING[@]}"
     [ -z "$WEB_AWAY" ] || web_back
+    [ -z "$DRY_HOME" ] || rm -rf "$DRY_HOME"
     [ -z "$JSON_DIR" ] || json_finish "$status"
 }
 
@@ -1332,11 +1346,18 @@ follow_model() {
 }
 
 # A running session keeps its model whatever settings.json says (Claude Code 2.1.345): claude-switch remote moves each
-# one on a model only the gateway served to the claude.ai model of its family, at its prompt, by /model (usage.py remote
-# restore). BEFORE is the model of settings.json before the switch, the one of a session that sent nothing yet. BEFORE
+# one at its prompt, by /model (usage.py remote restore): to the new model of a switch by hand, else off a model the
+# account doesn't take, a gateway's left for a login to the claude.ai model of its family. BEFORE is the model of
+# settings.json before the switch, the one of a session that sent nothing yet. The account is the gateway key the
+# machine went to, none for an account of Anthropic's. BEFORE
 model_follow() {
-    [ -x "$USAGE_HELPER" ] || return 0
-    "$USAGE_HELPER" remote save --model="$1" 9>&- 2>/dev/null || return 0
+    local account
+    MODEL_FOLLOWED=yes
+    [ -z "$DRY" ] && [ -x "$USAGE_HELPER" ] || return 0
+    account=$(active_file 2>/dev/null || true)
+    [ -n "$account" ] && is_gateway "$account" || account=""
+    "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} ${MOVE_SESSIONS:+--by-hand} 9>&- \
+        2>/dev/null || return 0
     remote_follow
 }
 
@@ -1388,6 +1409,10 @@ write_models() {
         model: (if $model == "own" then $own.model else ($model | fromjson) end),
         modelPicker: (if $picker == "own" then $own.modelPicker else ($picker | fromjson) end)}') || return 0
     if [ "$new" != "$current" ]; then
+        if [ -z "$MODEL_CHANGED" ] && [ "$(jq -c .model <<< "$new")" != "$(jq -c .model <<< "$current")" ]; then
+            MODEL_CHANGED=yes
+            MODEL_BEFORE=$(jq -r '.model // ""' <<< "$current")
+        fi
         write_settings 'if $new.model == null then del(.model) else .model = $new.model end
             | if $new.modelPicker == null then del(.modelPicker) else .modelPicker = $new.modelPicker end' \
             --argjson new "$new"
@@ -1891,7 +1916,7 @@ claude_env() {
 # claude.ai in Chrome follows the switch, when the Chrome companion is installed. FILE
 web_switch() {
     local account
-    [ -x "$CHROME_HOST" ] || return 0
+    [ -z "$DRY" ] && [ -x "$CHROME_HOST" ] || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$1")
     [ -n "$account" ] || return 0
     "$CHROME_HOST" --switch "$account" 7>&- 9>&- || warn "Switch claude.ai in Chrome by hand this time."
@@ -1923,7 +1948,7 @@ web_restore() {
 # FILE
 desktop_switch() {
     local account status=0 answer=no
-    [ -x "$DESKTOP_HELPER" ] || return 0
+    [ -z "$DRY" ] && [ -x "$DESKTOP_HELPER" ] || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$1")
     [ -n "$account" ] || return 0
     "$DESKTOP_HELPER" switch "$account" 7>&- 9>&- || status=$?
@@ -2094,7 +2119,7 @@ switch_to() {
 # Remembers the running sessions before a switch to another claude.ai account, and which have Remote Control on:
 # Claude Code drops it within seconds and only /remote-control brings it back. Each gets /after-switch then.
 remote_save() {
-    [ -x "$USAGE_HELPER" ] || return 0
+    [ -z "$DRY" ] && [ -x "$USAGE_HELPER" ] || return 0
     "$USAGE_HELPER" remote save 9>&- 2>/dev/null || true
 }
 
@@ -2102,7 +2127,7 @@ remote_save() {
 # the watch or the hook that switched ends long before the sessions are idle again. It doesn't hold the store.
 remote_follow() {
     local command=(bash "$0" remote)
-    [ -s "$REMOTE" ] && [ -x "$USAGE_HELPER" ] || return 0
+    [ -z "$DRY" ] && [ -s "$REMOTE" ] && [ -x "$USAGE_HELPER" ] || return 0
     if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -e "$XDG_RUNTIME_DIR/systemd/private" ] && command -v systemd-run >/dev/null; then
         command=(systemd-run --user --scope --quiet --collect -- "${command[@]}")
     fi
@@ -2124,7 +2149,7 @@ cmd_remote() {
     done < <("$USAGE_HELPER" remote restore 2>/dev/null || true)
     if [ "${#stuck[@]}" -gt 0 ]; then
         names=$(printf '%s, ' "${stuck[@]}")
-        notify "The gateway's model stays in ${names%, }" "Run /model in the session to pick a model of this account."
+        notify "The model didn't follow in ${names%, }" "Run /model in the session to pick a model of this account."
     fi
     if [ "${#lost[@]}" -gt 0 ]; then
         names=$(printf '%s, ' "${lost[@]}")
@@ -4007,7 +4032,8 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "model-set", "auto-now"],
+                "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "model-set", "auto-now",
+                "dry-run"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -4270,6 +4296,53 @@ cmd_renew() {
     is_key "$file" || fail invalid "$1 is a claude.ai account: claude-switch login start --renew $1 signs it in again."
     key_renew "$1"
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
+}
+
+# What use, auto on, order or set would do, without doing it: a program asks before an act that moves running sessions
+# to another model (dev-ai's model sets, Lucas's Q6). The command runs on a copy of the store and of Claude Code's
+# files, in a HOME of its own in the store that goes once it answered. There nothing reaches claude.ai in Chrome,
+# Claude Desktop, the sessions, the user's timer, a notification or the Anthropic API, and claude is a stand-in that
+# renews no login. The answer is the act's, nothing changed, with would: the account the machine would be on, the
+# model new sessions would start on, null for Claude Code's default, and each running session with the model it would
+# move to, as usage.py remote would has them. A refusal is the act's own. ARGUMENTS...
+cmd_dry_run() {
+    local home answer status=0 file model sessions code message
+    find "$STORE" -maxdepth 1 -name '.dry-run.*' -mmin +10 -exec rm -rf {} + 2>/dev/null || true
+    DRY_HOME=$(mktemp -d "$STORE/.dry-run.XXXXXX") || fail internal "No folder for the copy a dry run makes."
+    home=$DRY_HOME/home
+    (
+        umask 077
+        mkdir -p "$home/.claude" "$home/.claude-accounts" "$home/.local/share" "$DRY_HOME/bin"
+        tar -C "$STORE" --exclude='./.dry-run.*' --exclude='./.refresh.*' --exclude=./.desktop --exclude=./.web \
+            --exclude=./.flows --exclude=./.wake --exclude=./.woken -cf - . 2>/dev/null \
+            | tar -C "$home/.claude-accounts" -xf - 2>/dev/null
+        [ ! -f "$CREDENTIALS" ] || cat "$CREDENTIALS" > "$home/.claude/.credentials.json"
+        [ ! -f "$CONFIG" ] || cat "$CONFIG" > "$home/.claude.json"
+        [ ! -f "$(settings_target)" ] || cat "$(settings_target)" > "$home/.claude/settings.json"
+        ln -s "$(dirname "$USAGE_HELPER")" "$home/.local/share/claude-switch"
+        printf '#!/bin/sh\n[ "$1 $2" != "auth status" ] || echo %s\nexit 0\n' "'{\"loggedIn\": true}'" > "$DRY_HOME/bin/claude"
+        printf '#!/bin/sh\nexit 0\n' > "$DRY_HOME/bin/systemctl"
+        printf '#!/bin/sh\nexit 0\n' > "$DRY_HOME/bin/notify-send"
+        chmod 700 "$DRY_HOME/bin/claude" "$DRY_HOME/bin/systemctl" "$DRY_HOME/bin/notify-send"
+    ) || fail internal "The accounts could not be copied for a dry run."
+    unlock_store
+    answer=$(env -u CLAUDE_CONFIG_DIR HOME="$home" PATH="$DRY_HOME/bin:$PATH" CLAUDE_SWITCH_DRY=1 \
+        CLAUDE_SWITCH_ANTHROPIC_URL=http://127.0.0.1:9 bash "$0" "$@" --json 7>&- 9>&- 2>/dev/null) || status=$?
+    if [ "$status" -ne 0 ] || ! jq -e '.ok == true' <<< "$answer" >/dev/null 2>&1; then
+        code=$(jq -r '.error.code // empty' <<< "$answer" 2>/dev/null) || code=""
+        message=$(jq -r '.error.message // empty' <<< "$answer" 2>/dev/null) || message=""
+        ERROR_ACCOUNT=$(jq -r '.error.account // empty' <<< "$answer" 2>/dev/null) || ERROR_ACCOUNT=""
+        fail "${code:-internal}" "${message:-The dry run stopped before it answered.}"
+    fi
+    file=$(jq -r '.dry.file // empty' <<< "$answer")
+    model=$(jq -r '.dry.model // empty' <<< "$answer")
+    if ! { [ -x "$USAGE_HELPER" ] && sessions=$("$USAGE_HELPER" remote would --target="$model" ${file:+--account="$file"} \
+        --by-hand 7>&- 9>&- 2>/dev/null) && jq -e 'type == "array"' <<< "$sessions" >/dev/null 2>&1; }; then
+        sessions='[]'
+    fi
+    jq -r '.notes[]?' <<< "$answer" >> "$JSON_DIR/notes"
+    ANSWER=$(jq -c --argjson sessions "$sessions" '.dry as $dry | del(.protocol, .ok, .changed, .message, .notes, .dry)
+        + {would: {account: $dry.account, model: $dry.model, sessions: $sessions}}' <<< "$answer")
 }
 
 # Changes what the gateway key NAME holds besides its secret, each --field ID=VALUE, an empty VALUE taking it away: a
@@ -4741,6 +4814,8 @@ arguments=()
 for argument in "$@"; do
     if [ "$argument" = --json ]; then
         JSON=yes
+    elif [ "$argument" = --dry-run ]; then
+        DRY_RUN=yes
     else
         arguments+=("$argument")
     fi
@@ -4778,6 +4853,14 @@ if [ "${1:-}" = protocol ]; then
     exit 0
 fi
 command -v claude >/dev/null || fail not-installed "claude is not in the PATH."
+# --dry-run asks what use, auto on, order or set would do, see cmd_dry_run.
+if [ -n "$DRY_RUN" ]; then
+    [ -n "$JSON" ] || fail usage "--dry-run answers with --json."
+    case "${1:-} ${2:-}" in
+        "use "?* | "auto on" | "order "* | "set "?*) ;;
+        *) fail usage "--dry-run goes with use, auto on, order and set." ;;
+    esac
+fi
 
 case ${1:-} in
     watch)
@@ -4841,6 +4924,16 @@ ensure_store
 keep_live_token
 # An account kept just now counts.
 use_group "$ACTIVE_GROUP"
+
+if [ -n "$DRY_RUN" ]; then
+    cmd_dry_run "$@"
+    exit 0
+fi
+# A choice by hand moves the running sessions to a model it changed.
+case ${1:-} in
+    "" | list | login | refresh | key | rename | backup | delete | watch | hook | renew) ;;
+    *) MOVE_SESSIONS=yes ;;
+esac
 
 case ${1:-} in
     "")
@@ -4946,3 +5039,15 @@ case ${1:-} in
         [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
         ;;
 esac
+
+# A command that changed the model new sessions start on has the running sessions follow it, as a switch between
+# claude.ai logins has them follow at once.
+[ -z "$MODEL_CHANGED" ] || [ -n "$MODEL_FOLLOWED" ] || model_follow "$MODEL_BEFORE"
+# In the run on the copy a dry run makes, the account the machine is on now and the model new sessions start on.
+if [ -n "$DRY" ] && [ -n "$JSON" ]; then
+    dry_file=$(active_file 2>/dev/null || true)
+    ANSWER=$(jq -c --arg file "$dry_file" --arg account "$([ -z "$dry_file" ] || jq -r '.id // ""' "$dry_file")" \
+        --argjson model "$(settings_models | jq -c .model)" '. + {dry: {
+            file: (if $file == "" then null else $file end), account: (if $account == "" then null else $account end),
+            model: $model}}' <<< "${ANSWER:-"{}"}")
+fi

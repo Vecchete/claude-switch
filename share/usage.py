@@ -1959,6 +1959,52 @@ def login_alias(model):
     return next((family for family in FAMILIES if family in name.lower()), "default")
 
 
+def serves_name(account, name):
+    """True when ACCOUNT takes the model NAME as it is: an alias of Claude Code anywhere, which resolves there; a model of
+    Anthropic's, claude-..., on an account of Anthropic's, None, and on a gateway key that names no model; on any other
+    gateway key one of its names, or that same model at that version for a name without a gateway's route, which is
+    what a session's alias was asked as on Anthropic's accounts. A gateway's route is its own."""
+    if not isinstance(name, str) or not name.strip():
+        return False
+    if is_alias(name):
+        return True
+    names = None if account is None or first_party(account) else gateway_names(account)
+    text = without_longer(name).lower()
+    if names is None:
+        return text.startswith("claude-")
+    if "/" not in text and any(same_model(text, known) for known in names):
+        return True
+    return text in (without_longer(known).lower() for known in names)
+
+
+def same_target(first, second):
+    """True when FIRST and SECOND, models of settings.json, None for none, Claude Code's default, are one model: an
+    alias and any name of its tier alike, other names at one version."""
+    first = first if isinstance(first, str) and first.strip() else "default"
+    second = second if isinstance(second, str) and second.strip() else "default"
+    if is_alias(first) or is_alias(second):
+        return tier_of(first) is not None and tier_of(first) == tier_of(second)
+    return same_model(first, second)
+
+
+def model_target(running, target, account=None, move=False):
+    """The model a running session that runs RUNNING moves to by /model once a switch left the machine on ACCOUNT, None
+    for one of Anthropic's, with TARGET the model of settings.json, the one new sessions start on, None for none. None
+    where the session stays. A switch by hand that changed that model, MOVE, moves each session to it, but one that runs
+    it already under a name ACCOUNT takes, an alias of its tier too (dev-ai's model sets, R10, and Lucas's Q6).
+    Otherwise a session keeps its model where ACCOUNT takes it as it is, and moves to the alias of its family where
+    ACCOUNT doesn't, Claude Code's default for a model that is no Claude. A session that sent nothing runs on Claude
+    Code's default, RUNNING None."""
+    target = target.strip() if isinstance(target, str) and target.strip() else None
+    running = running.strip() if isinstance(running, str) and running.strip() else None
+    if move and target is not None:
+        current = running or "default"
+        return None if same_target(current, target) and serves_name(account, current) else target
+    if running is None or serves_name(account, running):
+        return None
+    return login_alias(running) or tier_of(running) or "default"
+
+
 def transcript_of(session):
     """The transcript of the conversation SESSION is on, None while it has none."""
     identifier = session.get("sessionId")
@@ -2179,12 +2225,16 @@ def command_remote_save(arguments):
     whether it has Remote Control on, which the switch takes from it. A session still waiting from a switch before
     stays as it was, unless it has Remote Control on again. Binds the keys that bring Remote Control back and run
     /after-switch, and writes /after-switch when it isn't there: Claude Code reads both before the sessions are idle
-    again. With --model, once the machine left a gateway for a login, each running session is remembered to move off
-    the model of the gateway, with the model settings.json had before, BEFORE, and the one the switch gave it: a
-    session the switch didn't otherwise remember gets /after-switch only once an error stopped its turn since."""
+    again. With --model, once a switch changed the account or the model, each running session is remembered to follow,
+    with the model settings.json had before, BEFORE, the one the switch gave it, and the account it went to, --account,
+    a file of the store, none for one of Anthropic's: to the new model where --by-hand changed it, else off a model the
+    account doesn't take, see model_target. A session the switch didn't otherwise remember gets /after-switch only once
+    an error stopped its turn since."""
     now = now_ms()
     following = arguments.model is not None
     target = settings_model() if following else False
+    move = bool(arguments.by_hand) and isinstance(target, (str, type(None))) \
+        and not same_target(arguments.model or None, target)
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = {entry.get("pid"): entry for entry in (load(REMOTE) or {}).get("sessions", []) if isinstance(entry, dict)}
@@ -2201,7 +2251,8 @@ def command_remote_save(arguments):
                                             "tries": 0, "tell": not following}
             if following:
                 kept[session.get("pid")].update(model="due", before=arguments.model or None, target=target,
-                                                model_since=now, alias=None, model_typed=None, model_tries=0)
+                                                model_since=now, alias=None, model_typed=None, model_tries=0,
+                                                move=move, account=arguments.account or None)
         # The sessions Claude Code keeps no record of, those of Yep Anywhere for instance, known by their waiter alone:
         # no Remote Control or model of theirs to bring back.
         for session in waiters():
@@ -2227,9 +2278,43 @@ def command_remote_held(arguments):
     return 0 if held else 1
 
 
+def reached(session):
+    """True when claude-switch can type in SESSION: in its tmux pane, or through the root service outside tmux, where
+    the session has a terminal of its own."""
+    return in_its_pane(session) or (root_service() and own_terminal(session.get("pid")))
+
+
+def command_remote_would(arguments):
+    """What a switch that leaves the machine on --account, a file of the store, none for an account of Anthropic's,
+    with --target the model of settings.json, would do to the running sessions, as a JSON array: each one's name,
+    where it runs, terminal, or yep-anywhere for a session Claude Code keeps no record of, known by its waiter alone,
+    whether claude-switch reaches it to type /model there, the model it runs and the one it would move to, null where it
+    stays, as model_target has them after a switch by hand, --by-hand, or by rotation. settings.json holds the model
+    before the switch. Nothing changes."""
+    account = load(arguments.account) if arguments.account else None
+    account = account if isinstance(account, dict) else None
+    before = settings_model()
+    before = before if isinstance(before, str) else None
+    move = bool(arguments.by_hand) and not same_target(before, arguments.target)
+    sessions, recorded = [], set()
+    for session in running_sessions():
+        recorded.add(session.get("pid"))
+        running = running_model(session, before)
+        sessions.append({"name": name_of(session), "where": "terminal", "reached": bool(reached(session)),
+                         "from": running, "to": model_target(running, arguments.target, account, move)})
+    for session in waiters():
+        if session.get("pid") in recorded:
+            continue
+        running = running_model(session, before)
+        sessions.append({"name": name_of(session), "where": "yep-anywhere", "reached": False, "from": running,
+                         "to": model_target(running, arguments.target, account, move)})
+    print(json.dumps(sessions))
+    return 0
+
+
 def remote_step(entry, now):
-    """Moves one remembered session on: Remote Control first where the switch took it, then off the model of the
-    gateway the machine left, then /after-switch. Returns back, lost, told or gone once it's done with, None while it
+    """Moves one remembered session on: Remote Control first where the switch took it, then to the model the switch
+    gave it, see model_step, then /after-switch. Returns back, lost, told or gone once it's done with, None while it
     waits."""
     if entry.get("waiter"):
         session = waiter_session(entry.get("pid"), entry.get("start"))
@@ -2262,11 +2347,12 @@ def remote_step(entry, now):
 
 
 def model_step(entry, session, now):
-    """Moves the session of ENTRY off the model of the gateway the machine left, once it waits at its prompt: /model and
-    the alias of its family the login serves (login_alias), typed in its tmux pane where nothing is typed at its prompt,
-    or by the claude-switch-remote service outside tmux, and Yes in the dialog Claude Code opens first while the
-    conversation is cached for the model it leaves. Then settings.json gets back the model the switch gave it, which
-    /model changes too. Returns moved, kept or lost once done with, None while it waits."""
+    """Moves the session of ENTRY to the model a switch gave it, model_target's, once it waits at its prompt: off the
+    model of a gateway the machine left, the alias of its family the login serves, or to the new model of a switch by
+    hand. /model and that model, typed in its tmux pane where nothing is typed at its prompt, or by the
+    claude-switch-remote service outside tmux, and Yes in the dialog Claude Code opens first while the conversation is
+    cached for the model it leaves. Then settings.json gets back the model the switch gave it, which /model changes
+    too. Returns moved, kept or lost once done with, None while it waits."""
     pane, alias, typed = entry.get("pane"), entry.get("alias"), entry.get("model_typed")
     if typed is not None:
         if model_set(session, alias, typed):
@@ -2281,7 +2367,9 @@ def model_step(entry, session, now):
             return None
     elif alias is None or entry.get("model_seen") != session.get("statusUpdatedAt"):
         # What the session runs on, read again whenever its status changed: a turn may have moved it meanwhile.
-        alias = login_alias(running_model(session, entry.get("before")))
+        account = load(entry["account"]) if isinstance(entry.get("account"), str) else None
+        alias = model_target(running_model(session, entry.get("before")), entry.get("target"),
+                             account if isinstance(account, dict) else None, entry.get("move") is True)
         entry.update(alias=alias, model_seen=session.get("statusUpdatedAt"))
     if alias is None:
         return "kept"
@@ -2469,13 +2557,16 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "restore", "held"))
+    remote.add_argument("step", choices=("save", "restore", "held", "would"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--model")
+    remote.add_argument("--target")
+    remote.add_argument("--account")
+    remote.add_argument("--by-hand", action="store_true")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
-        return {"save": command_remote_save, "restore": command_remote_restore,
-                "held": command_remote_held}[arguments.step](arguments)
+        return {"save": command_remote_save, "restore": command_remote_restore, "held": command_remote_held,
+                "would": command_remote_would}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
             "accounts": command_accounts, "models": command_models, "learn": command_learn}[arguments.command](arguments)

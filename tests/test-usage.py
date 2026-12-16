@@ -1101,6 +1101,89 @@ def model_checks(m, sessions):
         keys, _ = sent()
         check("remote restore: settings.json kept where something else changed it since /model",
               keys.get("%47") == typed and model_of() == "haiku")
+
+        # A switch by hand to a gateway key whose own model is another (dev-ai's model sets, R10, and Lucas, 2026-12-16:
+        # "if confirmed it should change the running sessions"): each session moves to that model, but one on it already.
+        # What it would do comes first, as --dry-run asks it, while settings.json still has the model before.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        key = m.store / "key_proxy.json"
+        key.write_text(json.dumps({"kind": "key", "name": "proxy", "id": "kproxy", "env": {
+            "ANTHROPIC_AUTH_TOKEN": "sk-proxy-0123456789", "ANTHROPIC_BASE_URL": "https://gateway.example",
+            "ANTHROPIC_DEFAULT_MODEL": "openai/gpt-6.2-sol", "ANTHROPIC_DEFAULT_OPUS_MODEL": "vertex_ai/claude-opus-5-5",
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL": "vertex_ai/claude-haiku-5-5"}}))
+        gpt = "openai/gpt-6.2-sol"
+        settings.write_text(json.dumps({"model": "opus"}))
+        session("fixed", "claude-opus-5-5", "%41")
+        session("anthropic", gpt, "%42")
+        session("routed", "vertex_ai/claude-opus-5-5", "%45")
+        session("nowhere", "claude-opus-5-5")
+        session("elsewhere", "claude-opus-5-5")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        rc, out = run("would", f"--target={gpt}", "--by-hand", f"--account={key}")
+        would = {item["name"]: item for item in json.loads(out or "[]")}
+        check("remote would: each running session, where it runs, the model it runs and the one it would move to",
+              rc == 0 and would.get("fixed") == {"name": "fixed", "where": "terminal", "reached": True,
+                                                 "from": "claude-opus-5-5", "to": gpt}
+              and would.get("routed", {}).get("to") == gpt)
+        check("remote would: a session on that model already stays", would.get("anthropic", {}).get("to", 0) is None)
+        check("remote would: outside tmux, reached through the root service where the session has a terminal",
+              would.get("elsewhere", {}).get("reached") is True and would.get("nowhere", {}).get("reached") is False)
+        check("remote would: nothing remembered", not (m.store / ".remote.json").exists())
+        rc, out = run("would", f"--target={gpt}", f"--account={key}")
+        check("remote would: rotation keeps each session's model where the key takes it",
+              rc == 0 and all(item["to"] is None for item in json.loads(out or "[{}]") if item["name"] != "elsewhere"))
+        for name in ("nowhere", "elsewhere"):
+            records.pop(name).unlink()
+        settings.write_text(json.dumps({"model": gpt}))
+        rc, _ = run("save", "--model=opus", f"--account={key}", "--by-hand")
+        remote = m.store / ".remote.json"
+        state = {item["name"]: item for item in json.loads(remote.read_text())["sessions"]} if remote.exists() else {}
+        check("remote save --by-hand: a new model, each session to move to it, on the key", rc == 0 and len(state) == 3
+              and all(item["move"] is True and item["account"] == str(key) for item in state.values()))
+        restore()
+        keys, _ = sent()
+        moved = [["-l", f"/model {gpt}"], ["Enter"]]
+        check("remote restore: by hand, /model and the new model in each session on another one",
+              keys.get("%41") == moved and keys.get("%45") == moved)
+        check("remote restore: by hand, nothing in a session on the new model already", "%42" not in keys)
+        check("remote restore: by hand, settings.json keeps the new model", model_of() == gpt)
+
+        # By hand, but the model the same, its name another: each session keeps its family, as between two logins.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        settings.write_text(json.dumps({"model": "opus[1m]"}))
+        session("busy", "vertex_ai/claude-sonnet-5-5", "%46")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save", "--model=vertex_ai/claude-opus-5-5[1m]", "--by-hand")
+        restore()
+        keys, _ = sent()
+        check("remote restore: by hand to the same model under another name, a session keeps its family",
+              keys.get("%46") == [["-l", "/model sonnet"], ["Enter"]])
+
+        # Rotation onto the key, which keeps the model of the list under the key's own name: a session keeps its model
+        # where the key takes that name, Anthropic's own name of a model at the version the key serves too, which an
+        # alias was asked as there; elsewhere the alias of its family, as a gateway's route is the gateway's own.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        settings.write_text(json.dumps({"model": "vertex_ai/claude-opus-5-5"}))
+        session("fixed", "claude-opus-5-5", "%41")
+        session("anthropic", "vertex_ai/claude-opus-5-5", "%42")
+        session("routed", "bedrock/claude-opus-5-5", "%45")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save", "--model=opus", f"--account={key}")
+        restore()
+        keys, _ = sent()
+        check("remote restore: rotation onto a key, nothing where the key takes the session's model",
+              "%41" not in keys and "%42" not in keys)
+        check("remote restore: rotation onto a key, the alias of its family for a model of another gateway's route",
+              keys.get("%45") == [["-l", "/model opus"], ["Enter"]])
     finally:
         for process in processes.values():
             process.kill()
@@ -1341,6 +1424,11 @@ def waiter_checks(m, sessions):
         erred = remembered().get(pids["erred"], {})
         check("remote save --model: no model to follow in a session Claude Code keeps no record of",
               erred.get("waiter") is True and erred.get("model") is None and erred.get("tell") is False)
+        rc, out = run("would", "--target=openai/gpt-6.2-sol", "--by-hand")
+        would = {item["name"]: item for item in json.loads(out or "[]")}
+        check("remote would: a session known by its waiter alone runs in Yep Anywhere, out of claude-switch's reach",
+              rc == 0 and would.get("/work/erred", {}).get("where") == "yep-anywhere"
+              and would["/work/erred"]["reached"] is False)
         transcript("erred", prompt(now_ms()), failed(now_ms() + 10))
         outcomes, out = restore()
         check("remote restore: an error after the switch, /after-switch handed over", handed.get("erred") == words)

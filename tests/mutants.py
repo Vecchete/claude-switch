@@ -124,11 +124,11 @@ MUTANTS = [
      "LOGIN_KEYS='[\"claudeAiOauth\", \"designOauth\", \"cloudSessionsOauth\"]'"),
     ("old-name-in-hints", "switch", "switch", "Add it with: claude-switch login", "Add it with: claude-switch.sh login"),
     ("web-by-organization", "switch", "switch-chrome",
-     "    [ -x \"$CHROME_HOST\" ] || return 0\n    account=$(jq -r '.oauthAccount.accountUuid // empty' \"$1\")",
-     "    [ -x \"$CHROME_HOST\" ] || return 0\n    account=$(jq -r '.oauthAccount.organizationUuid // empty' \"$1\")"),
+     "    [ -z \"$DRY\" ] && [ -x \"$CHROME_HOST\" ] || return 0\n    account=$(jq -r '.oauthAccount.accountUuid // empty' \"$1\")",
+     "    [ -z \"$DRY\" ] && [ -x \"$CHROME_HOST\" ] || return 0\n    account=$(jq -r '.oauthAccount.organizationUuid // empty' \"$1\")"),
     ("desktop-by-organization", "switch", "switch-desktop",
-     "    [ -x \"$DESKTOP_HELPER\" ] || return 0\n    account=$(jq -r '.oauthAccount.accountUuid // empty' \"$1\")",
-     "    [ -x \"$DESKTOP_HELPER\" ] || return 0\n    account=$(jq -r '.oauthAccount.organizationUuid // empty' \"$1\")"),
+     "    [ -z \"$DRY\" ] && [ -x \"$DESKTOP_HELPER\" ] || return 0\n    account=$(jq -r '.oauthAccount.accountUuid // empty' \"$1\")",
+     "    [ -z \"$DRY\" ] && [ -x \"$DESKTOP_HELPER\" ] || return 0\n    account=$(jq -r '.oauthAccount.organizationUuid // empty' \"$1\")"),
     # The reminder of the sign-ins that end.
     ("reminder-not-in-list", "switch", "switch",
      '    [ -z "$live" ] || remind_overrides "$live"\n    remind_signins\n}\n',
@@ -1629,15 +1629,14 @@ MUTANTS = [
     # Lucas (2026-12-11): a running session follows too, "take the current model running and make the best effort
     # conversion and then change the model in runtime", and one already on a model of Anthropic's is left as it is.
     ("model-sessions-left-behind", "switch", "keys", '    model_follow "$before"\n', ""),
-    ("model-followed-without-before", "switch", "keys", '    "$USAGE_HELPER" remote save --model="$1" 9>&- 2>/dev/null',
-     '    "$USAGE_HELPER" remote save --model= 9>&- 2>/dev/null'),
+    ("model-followed-without-before", "switch", "keys", 'remote save --model="$1" ${account:+',
+     'remote save --model= ${account:+'),
     ("model-save-forgets", "usage", "usage", '            if following:\n                kept[session.get("pid")].update(',
      '            if False:\n                kept[session.get("pid")].update('),
     ("model-remote-control-brought-back", "usage", "usage", '"remote": remote and not following,', '"remote": remote,'),
     ("model-never-followed", "usage", "usage",
      '    if entry.get("model") == "due":\n        outcome = model_step(entry, session, now)\n', '    if False:\n        outcome = None\n'),
-    ("model-of-anthropic-moved", "usage", "usage", '    if name in ALIASES or name.startswith("claude-"):\n',
-     "    if name in ALIASES:\n"),
+    ("model-of-anthropic-moved", "usage", "usage", '        return text.startswith("claude-")\n', "        return False\n"),
     ("model-family-lost", "usage", "usage",
      '    return next((family for family in FAMILIES if family in name.lower()), "default")\n', '    return "default"\n'),
     ("model-picked-overridden", "usage", "usage",
@@ -1809,6 +1808,29 @@ MUTANTS = [
      '            SWITCH_MODE=rotation SWITCH_NAMES=$models apply_models "$best"\n', '            :\n'),
     ("cases-by-hand-leaves-rotation-on", "switch", "model-sets", '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n',
      '    CHANGED=yes\n'),
+    # A choice by hand that changes the model moves the running sessions to it, but those on it already; rotation keeps
+    # each session's model where the account takes it, a gateway's route being its own (dev-ai's model sets, R10, Q6).
+    ("model-by-hand-moves-every-session", "usage", "usage",
+     "        return None if same_target(current, target) and serves_name(account, current) else target\n",
+     "        return target\n"),
+    ("model-by-hand-same-model-moves", "usage", "usage",
+     "    move = bool(arguments.by_hand) and isinstance(target, (str, type(None))) \\\n"
+     "        and not same_target(arguments.model or None, target)\n",
+     "    move = bool(arguments.by_hand)\n"),
+    ("model-route-taken-anywhere", "usage", "usage",
+     '    if "/" not in text and any(same_model(text, known) for known in names):\n',
+     "    if any(same_model(text, known) for known in names):\n"),
+    ("would-reaches-yep-anywhere", "usage", "usage", '"where": "yep-anywhere", "reached": False,',
+     '"where": "yep-anywhere", "reached": True,'),
+    ("model-changed-not-followed", "switch", "keys",
+     '[ -z "$MODEL_CHANGED" ] || [ -n "$MODEL_FOLLOWED" ] || model_follow "$MODEL_BEFORE"\n', ""),
+    ("by-hand-not-said", "switch", "keys", ' ${MOVE_SESSIONS:+--by-hand}', ""),
+    # --dry-run does the act on a copy, which goes, and answers its refusal.
+    ("dry-run-on-the-store", "switch", "protocol", 'env -u CLAUDE_CONFIG_DIR HOME="$home"',
+     'env -u CLAUDE_CONFIG_DIR HOME="$HOME"'),
+    ("dry-run-copy-kept", "switch", "protocol", '    [ -z "$DRY_HOME" ] || rm -rf "$DRY_HOME"\n', ""),
+    ("dry-run-refusal-passed-over", "switch", "protocol",
+     '        fail "${code:-internal}" "${message:-The dry run stopped before it answered.}"\n', "        :\n"),
 ]
 
 

@@ -340,8 +340,9 @@ check "the key in use removed: the login's opus" '[ "$(jq -r .model "$SETTINGS")
 
 # Running sessions follow too, at their prompt (Lucas, 2026-12-11): each switch that leaves a key for a login or a
 # long-lived token, or moves between logins, has the usage helper remember them with the model settings.json had before,
-# for claude-switch remote to move each one off the gateway's model, and starts it. A switch to a key leaves them alone.
-# A stand-in of the helper logs what it's asked.
+# for claude-switch remote to move each one off the gateway's model, and starts it. A switch to a key that keeps the
+# model leaves them alone. One by hand says so, and moves them to a model it changed (dev-ai's model sets, R10), with
+# the key it went to. A stand-in of the helper logs what it's asked.
 fresh model-follow
 mkdir -p "$HOME/.local/share/claude-switch"
 printf '#!/bin/sh\necho "$*" >> %q\n' "$T/helper" > "$HOME/.local/share/claude-switch/usage.py"
@@ -350,14 +351,20 @@ asked() { grep -c -xF -- "$1" "$T/helper" 2>/dev/null || true; }
 set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
 "$SCRIPT" a@example.com >/dev/null 2>&1
 check "a key left for the login: the sessions remembered to follow, with the model before" \
-    '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m]")" = 1 ]'
+    '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m] --by-hand")" = 1 ]'
 : > "$T/helper"
 "$SCRIPT" b@example.com >/dev/null 2>&1
 check "between two logins: remembered too, here with the model of a login" \
-    '[ "$(asked "remote save --model=opus[1m]")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
+    '[ "$(asked "remote save --model=opus[1m] --by-hand")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
 : > "$T/helper"
 "$SCRIPT" gw1 >/dev/null 2>&1
-check "to a key: nothing to follow" '! grep -q -- --model "$T/helper"'
+check "to a key that keeps the model: nothing to follow" '! grep -q -- --model "$T/helper"'
+"$SCRIPT" set gw2 --field default_model=openai/gpt-6.2-sol >/dev/null 2>&1
+: > "$T/helper"
+"$SCRIPT" use gw2 >/dev/null 2>&1
+check "by hand to a key of another model: remembered to move, with the model before and the key" \
+    '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw2.json --by-hand")" = 1 ]'
+"$SCRIPT" gw1 >/dev/null 2>&1
 set_env 'del(.model)'
 "$SCRIPT" key remove gw1 >/dev/null 2>&1
 check "the key in use removed: remembered, with no model before" '[ "$(asked "remote save --model=")" = 1 ]'

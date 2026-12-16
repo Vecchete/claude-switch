@@ -141,7 +141,7 @@ After a switch to another claude.ai account, claude-switch brings Remote Control
 run in tmux, and asks each of them for its last reply again, which the Claude app may miss. For those in
 another terminal, over SSH or in the terminal of VS Code, install the claude-switch-remote service, which
 runs as root to press the keys there, answers Claude Code's question about the account there with `strace`,
-and types `/model` there after a switch that leaves a gateway key, as in tmux:
+and types `/model` there after a switch that leaves a gateway key or changes the model by hand, as in tmux:
 
 ```bash
 sudo ./install.sh --root
@@ -425,9 +425,10 @@ report a problem.
   waits. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change its words or turn it off.
 - After a switch that leaves a gateway key, each running session it can reach on a model only the gateway
   serves gets `/model` and the claude.ai model of its family typed at its empty prompt, which also saves that
-  model for new sessions, so claude-switch puts back the `model` of `settings.json` after it. A session with
-  text left at its prompt, or outside tmux without the service, keeps the gateway's model, and a notification
-  names it.
+  model for new sessions, so claude-switch puts back the `model` of `settings.json` after it. A choice by hand
+  that changes the model new sessions start on, a gateway key with a default model of its own for instance,
+  moves each running session it can reach to that model the same way. A session with text left at its prompt,
+  or outside tmux without the service, keeps its model, and a notification names it.
 - What a subscription has left comes from an endpoint Anthropic doesn't document. When it changes, `list`
   shows `-` and automatic switching moves on only when a session meets a limit.
 - Automatic switching wakes a session through a `StopFailure` hook with `asyncRewake`, checked with Claude
