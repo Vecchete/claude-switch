@@ -1792,6 +1792,13 @@ MUTANTS = [
      '    if name == model and source == "own":\n'),
     ("model-of-a-key-kept-on-a-login", "switch", "protocol",
      '        apply_models "${MODELS_FILE:-$(live_file 2>/dev/null || live_token 2>/dev/null || true)}"\n', ""),
+    # Rotation off, a key's default model counts from a switch to it on, and only a new default model of the key in use
+    # replaces the model rotation wrote before (dev-ai, 2026-12-16: D3, D4).
+    ("model-of-another-key-written", "switch", "protocol",
+     '    elif [ -n "$active" ] && [ "$active" = "$1" ] && [ "$2" = model ]; then\n',
+     '    elif [ -n "$active" ] && [ "$2" = model ]; then\n'),
+    ("model-rewritten-by-other-names", "switch", "protocol",
+     '    [ -z "${KEEP_MODEL:-}" ] || model=$(settings_models | jq -c .model)\n', ""),
     # The cases dev-ai shares, which its decision function answers, catch the rules of model sets too.
     ("cases-version-not-compared", "usage", "model-sets",
      "    return bool(parts[0]) and parts == name_parts(second)\n",

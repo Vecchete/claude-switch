@@ -248,7 +248,9 @@ It refuses the secret, `base_url`, `auth` and `custom_headers`, and an account t
 
 The key in use has the new values in `settings.json` at once. Then the model that applies now is written there:
 with rotation on in the group the machine is on, the model of its list, the machine moving to an account that
-serves it when that model changed; with rotation off, the default model of the key in use.
+serves it when that model changed. With rotation off and the machine on that key, its rows of the picker, and its
+default model when that one changed. Otherwise the model stays as it is, the model of the list rotation wrote before
+it was turned off too: a key's default model counts from a switch to it on.
 
 ### What claude-switch owns, `owns-models`
 

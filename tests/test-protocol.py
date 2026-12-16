@@ -1222,6 +1222,22 @@ check("mb serves GPT now: the machine moves to it, on GPT, under mb's name", lam
 status, answer = run(home, "set", "mb", "--field", "default_model=vertex_ai/claude-sonnet-5-5")
 check("a default model for mb, which isn't first: the model of the list stays", lambda: status == 0
       and models_now()[0] == "openai/gpt-6.2-sol")
+# Rotation off, the machine still on the model rotation wrote (dev-ai, 2026-12-16: D3, D4): another key's default model
+# counts from a switch to it on, and only a new default model of the key in use replaces that model.
+run(home, "auto", "off", "--group", "proxy")
+status, answer = run(home, "set", "ma", "--field", "default_model=openai/gpt-6.1-terra")
+check("rotation off, the default model of a key not in use changes: the model rotation wrote stays", lambda:
+      status == 0 and answer["changed"] and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB
+      and models_now()[0] == "openai/gpt-6.2-sol")
+status, answer = run(home, "set", "mb", "--field",
+                     'models=["openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
+check("...and the models of the key in use change but its default model: that model stays too", lambda: status == 0
+      and answer["changed"] and models_now()[0] == "openai/gpt-6.2-sol")
+run(home, "set", "mb", "--field", 'models=["openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
+run(home, "set", "ma", "--field", "default_model=openai/gpt-6.2-sol")
+status, answer = run(home, "auto", "on", "--group", "proxy")
+check("rotation on again: still on mb, on GPT", lambda: status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB
+      and models_now()[0] == "openai/gpt-6.2-sol")
 status, answer = run(home, "order", "--group", "proxy", "mb", "ma")
 check("mb first: its default model is the model of the list, written where the machine stays", lambda: status == 0
       and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "vertex_ai/claude-sonnet-5-5")

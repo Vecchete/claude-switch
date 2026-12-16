@@ -1402,7 +1402,8 @@ write_models() {
 
 # The model and the rows of the /model picker the machine runs on FILE, which go in settings.json. A switch by hand: the
 # default model of a gateway key that has one, else yours. Automatic switching: the model of the list, in the name FILE
-# takes for it, which SWITCH_NAMES gives, "" for yours. The rows of a gateway key's picker, or none, else yours. FILE
+# takes for it, which SWITCH_NAMES gives, "" for yours. With KEEP_MODEL, the model settings.json has. The rows of a
+# gateway key's picker, or none, else yours. FILE
 apply_models() {
     local file=$1 model=own picker=own name
     [ -n "$file" ] && [ -f "$file" ] || return 0
@@ -1419,6 +1420,7 @@ apply_models() {
             model=$(jq -cn --arg name "$name" '$name')
         fi
     fi
+    [ -z "${KEEP_MODEL:-}" ] || model=$(settings_models | jq -c .model)
     write_models "$model" "$picker"
 }
 
@@ -4278,7 +4280,7 @@ cmd_renew() {
 # use. NAME --field ID=VALUE...
 cmd_set() {
     local usage_text="Usage: claude-switch set NAME --field ID=VALUE..." file pair field value var new removed='[]'
-    local pairs=() before
+    local pairs=() before settle=rows
     [ $# -ge 3 ] || fail usage "$usage_text"
     file=$(require_account "$1") || exit 1
     shift
@@ -4318,6 +4320,8 @@ cmd_set() {
         esac
     done
     before=$(jq -cS . "$file")
+    [ "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // ""' <<< "$new")" = \
+        "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // ""' <<< "$before")" ] || settle=model
     if [ "$(jq -cS . <<< "$new")" = "$before" ]; then
         printf '%s holds that already.\n' "$LABEL"
     else
@@ -4330,21 +4334,25 @@ cmd_set() {
             EMPTIED_TOO=$removed set_key_env "$file"
         fi
     fi
-    settle_models
+    settle_models "$file" "$settle"
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
 }
 
-# The model that applies now goes in settings.json, after a change of the models of a key: with automatic switching on in
-# the group the machine is on, the model of its list, the machine moving to an account that serves it when needed; with
-# it off, the model of the account in use, the default model of a gateway key.
+# The model that applies now goes in settings.json, after a change of the models of the key FILE: with automatic
+# switching on in the group the machine is on, the model of its list, the machine moving to an account that serves it
+# when needed; with it off and the machine on FILE, its rows of /model, and its default model when that one changed
+# (model) rather than its other names (rows). The model rotation wrote before it was turned off stays otherwise: the
+# default model of a key counts from a switch to it on (dev-ai, 2026-12-16: D3, D4). FILE model|rows
 settle_models() {
     local active
     use_group "$ACTIVE_GROUP"
     active=$(active_file || true)
     if auto_on; then
         route apply || true
-    elif [ -n "$active" ]; then
+    elif [ -n "$active" ] && [ "$active" = "$1" ] && [ "$2" = model ]; then
         apply_models "$active"
+    elif [ -n "$active" ] && [ "$active" = "$1" ]; then
+        KEEP_MODEL=yes apply_models "$active"
     fi
 }
 
