@@ -89,6 +89,11 @@ refused() { [ -f "$STORE/.usage/$1.refused.json" ]; }
 stale() { jq '.at = 0' "$STORE/.usage/$1.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$1.json"; }
 # The last switch, a minute ago: a hook's session failed after it.
 old_switch() { printf '%s\n' $(($(now) - 60000)) > "$STORE/.switched"; }
+# Puts the machine on the account NAME by hand, then turns automatic switching on again without moving the machine, as
+# the checks after it need: a switch by hand turns it off (Lucas, 2026-12-16), and auto on would go to the best account.
+by_hand() { "$SCRIPT" "$1" > /dev/null 2>&1; : > "$STORE/.auto"; }
+# The same, and the account FILE held by hand, as an earlier claude-switch held a switch by hand. NAME FILE
+held_before() { by_hand "$1"; printf '%s\n' "$2" > "$STORE/.hold"; }
 
 # A machine on a@example.com (Max, with a 5-hour window), with an Ultra account, a gateway key with a budget
 # and an Anthropic API key kept beside it.
@@ -247,18 +252,34 @@ week_passed "$U"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: back to Ultra once its week reset" '[ "$(live_access)" = U-token ] && [ -z "$(env_token)" ] && marked ultra'
 
-# A switch typed by hand holds while its account has room.
+# A switch typed by hand turns automatic switching off, and says so (Lucas, 2026-12-16: "when a provider is manually
+# selected by the auto rotate should be disabled"). auto on goes back to the first account with room at once.
 old_switch
 "$SCRIPT" a@example.com > "$T/out" 2>&1
 check "by hand: switched" 'marked a@example.com'
-check "by hand: held" '[ "$(cat "$STORE/.hold")" = "$A.json" ]'
+check "by hand: automatic switching off, and said, nothing held" '[ ! -e "$STORE/.auto" ] && [ ! -e "$STORE/.hold" ] \
+    && grep -qx "Automatic switching is off now, since you chose a@example.com yourself: claude-switch auto on turns it on again." "$T/out"'
 check "by hand: the time of the switch, for the hook" '[ "$(cat "$STORE/.switched")" -gt $(($(now) - 30000)) ]'
-"$SCRIPT" watch > "$T/out" 2>&1
-check "by hand: the watch keeps it" 'marked a@example.com && [ ! -s "$T/out" ]'
+check "by hand: the hook and the timer go" '! jq -e ".hooks.StopFailure[]? | select(.hooks[0].command | endswith(\" hook\"))" \
+    "$SETTINGS" >/dev/null && [ "$(tail -n 1 "$T/systemctl.log")" = "--user disable --now claude-switch-watch.timer" ]'
 answer /api/oauth/usage A-token 200 "$(week 100 $(($(now) + 3 * DAY)) 10)"
 stale "$A"
 "$SCRIPT" watch > "$T/out" 2>&1
-check "by hand: let go once it runs out" 'marked ultra && [ ! -e "$STORE/.hold" ]'
+check "by hand: the machine stays, also once that account runs out" 'marked a@example.com && [ ! -s "$T/out" ]'
+"$SCRIPT" auto on > "$T/out" 2>&1
+check "by hand: auto on goes to the first account with room at once" 'marked ultra && grep -q "^Switched to ultra: " "$T/out"'
+# A hold an earlier claude-switch made with automatic switching on keeps its account while that has room, and goes once
+# it runs out.
+answer /api/oauth/usage A-token 200 "$(week 60 $(($(now) + 3 * DAY)) 10)"
+stale "$A"
+held_before a@example.com "$A.json"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "held before: the watch keeps it" 'marked a@example.com && [ ! -s "$T/out" ] && [ -f "$STORE/.hold" ]'
+answer /api/oauth/usage A-token 200 "$(week 100 $(($(now) + 3 * DAY)) 10)"
+stale "$A"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "held before: let go once it runs out" 'marked ultra && [ ! -e "$STORE/.hold" ]'
+"$SCRIPT" auto on > /dev/null 2>&1
 
 # Nothing has room: the machine stays, one notification a day.
 answer /api/oauth/usage U-token 200 "$(week 100 $(($(now) + 2 * DAY)))"
@@ -313,8 +334,7 @@ hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2", error: "unkn
 check "an old error in the transcript: this failure still refuses" '[ "$RC" -eq 2 ] && refused key_gw'
 rm -f "$STORE/.usage/key_gw.refused.json"
 answer /key/info G-secret 200 "$(budget 3.2 $(($(now) + 10 * DAY)))"
-"$SCRIPT" gw > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand gw
 
 # A gateway's budget comes back as an unknown error.
 hook '{"session_id": "s3", "error": "unknown", "last_assistant_message": "API Error: 500 something else"}'
@@ -356,8 +376,7 @@ check "3 wakes in 10 minutes: no fourth" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ]'
 
 # Not logged in: the session found no credential, so the API key never went out, as with a key Claude Code hasn't
 # approved or whose approval a session wrote over. It is approved again and the session woken, never refused.
-"$SCRIPT" api > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand api
 jq '.customApiKeyResponses = {approved: [], rejected: ["K-secret"]}' "$HOME/.claude.json" > "$T/c" && mv "$T/c" "$HOME/.claude.json"
 old_switch
 hook '{"session_id": "s10", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}'
@@ -379,21 +398,18 @@ check "a budget another key spent: woken" \
 check "a budget another key spent: the active key isn't refused" '! refused key_api && [ "$(env_token)" = K-secret ]'
 check "a budget another key spent: that key is refused" 'refused key_spent'
 rm -f "$STORE/.usage/key_spent.refused.json"
-"$SCRIPT" spent > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand spent
 old_switch
 hook "$(jq -c '.session_id = "s12"' <<< "$SPENT")"
 check "a budget the active key spent: refused, the machine moves on" \
     '[ "$RC" -eq 2 ] && refused key_spent && [ "$(env_token)" != S-secret-m2Kp ]'
 # On a claude.ai account, Not logged in is about its sign-in: refused as before.
-"$SCRIPT" a@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand a@example.com
 old_switch
 hook '{"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"}'
 check "not logged in on a claude.ai account: refused" 'refused "$A"'
 rm -f "$STORE/key_spent.json" "$STORE/.usage/key_spent.json" "$STORE/.usage"/*.refused.json
-"$SCRIPT" a@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand a@example.com
 # A proxy key another tool wrote in settings.json, kept by no account, spent: kept first, then refused like any key,
 # so it doesn't hold the machine.
 jq --arg base "http://127.0.0.1:$PORT/proxy" '.env += {ANTHROPIC_AUTH_TOKEN: "P-secret-wxyz", ANTHROPIC_BASE_URL: $base}' \
@@ -404,8 +420,7 @@ check "an unkept proxy key: kept as an account" '[ "$(jq -r .env.ANTHROPIC_AUTH_
 check "an unkept proxy key: refused, the machine moves on, the session woken" \
     '[ "$RC" -eq 2 ] && refused key_127.0.0.1 && [ "$(env_token)" != P-secret-wxyz ]'
 rm -f "$STORE/key_127.0.0.1.json" "$STORE/.usage/key_127.0.0.1.json" "$STORE/.usage"/*.refused.json
-"$SCRIPT" a@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand a@example.com
 
 # The order the kinds of account rank in.
 "$SCRIPT" auto order > "$T/out" 2>&1
@@ -474,8 +489,8 @@ week_passed "$U"
 check "a tie: the Ultra in use stays, though another resets sooner" 'marked u2@example.com && [ ! -s "$T/out" ]'
 
 # An account added with --switch is used at once, and nothing holds it there, not even the account a switch by hand
-# held before: the next check moves the machine on when another account comes first.
-"$SCRIPT" a@example.com > /dev/null 2>&1
+# held before, with an earlier claude-switch: the next check moves the machine on when another account comes first.
+held_before a@example.com "$A.json"
 check "adding with --switch: a hold before" '[ -f "$STORE/.hold" ]'
 answer /key/info G3-secret 200 "$(budget 1.0 $(($(now) + 10 * DAY)))"
 printf 'G3-secret\n' | "$SCRIPT" key add gw3 --base-url "http://127.0.0.1:$PORT/gw3" --switch > "$T/out" 2>&1
@@ -487,8 +502,8 @@ check "adding with --switch: says the next check may move on" \
 "$SCRIPT" watch > "$T/out" 2>&1
 check "adding with --switch: the next check moves on to the best" \
     'marked ultra && [ -z "$(env_token)" ] && grep -q "^Switched to ultra: " "$T/out"'
-# Added without a switch while an account is held: it stays held.
-"$SCRIPT" a@example.com > /dev/null 2>&1
+# Added without a switch while an account is held, as an earlier claude-switch held it: it stays held.
+held_before a@example.com "$A.json"
 printf 'G4-secret\n' | "$SCRIPT" key add gw4 --base-url "http://127.0.0.1:$PORT/gw4" > "$T/out" 2>&1
 check "adding while an account is held: it stays" \
     'marked a@example.com && grep -q "^It stays on a@example.com, chosen by hand, until it runs out.$" "$T/out"'
@@ -612,14 +627,13 @@ close_session
 plain_session plain-terminal-2
 "$SCRIPT" a@example.com > "$T/out" 2>&1
 check "outside tmux: a switch typed by hand goes" 'marked a@example.com'
-rm -f "$STORE/.hold"
+: > "$STORE/.auto"
 old_switch
 hook '{"session_id": "s9", "error": "rate_limit", "last_assistant_message": "You have hit your limit"}'
 check "outside tmux: a switch the limit forces goes" '[ "$RC" -eq 2 ] && ! marked a@example.com'
 # A key leaves the login, and Remote Control with it, as they are: going to one doesn't wait.
 rm -f "$STORE"/.usage/*.refused.json
-"$SCRIPT" a@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand a@example.com
 answer /api/oauth/usage U-token 200 "$(week 100 $(($(now) + 2 * DAY)))"
 answer /api/oauth/usage U2-access 200 "$(week 100 $(($(now) + DAY)))"
 answer /key/info G-secret 200 "$(budget 3.2 $(($(now) + 10 * DAY)))"
@@ -677,8 +691,7 @@ answer /api/oauth/usage V-token 200 "$(week 20 $(($(now) + 2 * DAY)))"
 answer /key/info G5-secret 200 "$(budget 3.2 $(($(now) + 10 * DAY)))"
 "$SCRIPT" auto on > "$T/out" 2>&1
 check "order setup: by kind, to the Ultra" 'marked ultra2'
-"$SCRIPT" m@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand m@example.com
 "$SCRIPT" order > "$T/out" 2>&1
 check "order: by kind until you set one" \
     'grep -qx "Automatic switching takes the first account with room in this order, by kind: ultra2, then gw5, then m@example.com." "$T/out"'
@@ -724,10 +737,13 @@ check "list: a 5-hour limit used up, and until when" \
     'grep -E "^  m@example.com " "$T/out" | grep -q " 5-hour limit until $(at_time "$WINDOW_ENDS")$"'
 "$SCRIPT" auto > "$T/out" 2>&1
 check "auto: the 5-hour limit counts" 'grep -qx "The 5-hour limit counts too: an account that used up its 5 hours waits until they reset." "$T/out"'
-# While the 5-hour limit counts, a switch typed by hand doesn't hold: the 5 hours of the plans that have them steer.
+# While the 5-hour limit counts too, a switch typed by hand turns automatic switching off, and auto on brings it back.
 "$SCRIPT" ultra2 > "$T/out" 2>&1
-check "5-hour limit: a switch by hand doesn't hold, and says so" '[ ! -e "$STORE/.hold" ] && marked ultra2 \
-    && grep -qx "Automatic switching is on: at its next check it goes to the best account with room, which may be another one." "$T/out"'
+check "5-hour limit: a switch by hand turns automatic switching off, and says so" '[ ! -e "$STORE/.auto" ] \
+    && [ ! -e "$STORE/.hold" ] && marked ultra2 \
+    && grep -qx "Automatic switching is off now, since you chose ultra2 yourself: claude-switch auto on turns it on again." "$T/out"'
+"$SCRIPT" auto on > /dev/null 2>&1
+check "5-hour limit: auto on keeps the machine where the 5 hours steer" 'marked ultra2 && [ -f "$STORE/.auto-5-hour" ]'
 before=$(requests)
 jq '.at = (.at - 300000)' "$STORE/.usage/$M.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$M.json"
 "$SCRIPT" watch > "$T/out" 2>&1
@@ -773,8 +789,7 @@ check "order: by kind again" 'grep -q "in this order, by kind: ultra2, then gw6,
 
 # An account signed in again comes back among those automatic switching takes at once, as one added does: here the Max
 # in use used up its week while the Ultra was signed out, and the key spent its budget.
-"$SCRIPT" m@example.com > /dev/null 2>&1
-rm -f "$STORE/.hold"
+by_hand m@example.com
 jq '.dead = "07/12/2026"' "$STORE/$V.json" > "$T/v" && mv "$T/v" "$STORE/$V.json"
 answer /api/oauth/usage M5-token 200 "$(windowed 100 $(($(now) + 3 * DAY)) 0 $(($(now) + 5 * 3600000)))"
 answer /key/info G6-secret 200 "$(budget 25.0 $(($(now) + DAY)))"
@@ -886,7 +901,7 @@ answer_made() {
 answer_made QT-secret org-q-0000
 "$SCRIPT" backup qtok --of q@example.com > /dev/null 2>&1
 "$SCRIPT" auto on > /dev/null 2>&1
-"$SCRIPT" qtok > /dev/null 2>&1
+held_before qtok key_qtok.json
 check "backup: the token chosen by hand, which holds it" 'marked qtok && [ "$(cat "$STORE/.hold")" = key_qtok.json ]'
 # q signed out, as a login that ended leaves it.
 sign_out_q() { jq '.dead = "10/12/2026"' "$STORE/$Q.json" > "$T/q" && cat "$T/q" > "$STORE/$Q.json"; }
@@ -909,7 +924,7 @@ check "a token that backs up no account: the machine stays on it when an account
     '[ "$rc" -eq 0 ] && marked qtok && grep -qx "q@example.com was already here, its login is renewed." "$T/out"'
 "$SCRIPT" backup qtok --of q@example.com > /dev/null 2>&1
 "$SCRIPT" auto on > /dev/null 2>&1
-"$SCRIPT" qtok > /dev/null 2>&1
+held_before qtok key_qtok.json
 open_session
 "$SCRIPT" watch > "$T/out" 2>&1
 check "backup: a token held by hand gives way to its account once that one can take requests, the hold with it" \

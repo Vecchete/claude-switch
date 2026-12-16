@@ -399,21 +399,26 @@ drive "$KEYS" '\e[F' "$KEYS" ' ' "$KEYS" q
 check "Space on the second checkbox: the 5-hour limit counts" \
     '[ -f "$STORE/.auto-5-hour" ] && plain | grep -q "^The 5-hour limit counts now" \
     && plain | grep -qx "     > \[x\] Switch at the 5-hour limit too"'
-# While the 5-hour limit counts, a switch from the list doesn't hold either.
+# A switch from the list turns automatic switching off, while the 5-hour limit counts too (Lucas, 2026-12-16).
 drive "$KEYS" 3 "$KEYS" '\n'
-check "a switch from the list while the 5-hour limit counts: no hold, and said" \
-    '[ "$(env_token)" = G-secret ] && [ ! -e "$STORE/.hold" ] \
-    && plain | grep -qx "Automatic switching is on: at its next check it goes to the best account with room, which may be another one."'
+check "a switch from the list: automatic switching off, and said" \
+    '[ "$(env_token)" = G-secret ] && [ ! -e "$STORE/.auto" ] && [ ! -e "$STORE/.hold" ] \
+    && plain | grep -qx "Automatic switching is off now, since you chose gw yourself: claude-switch auto on turns it on again."'
 drive "$KEYS" '\e[F' "$KEYS" '\n' "$KEYS" q
 check "Enter on the second checkbox again: only the week counts" '[ ! -e "$STORE/.auto-5-hour" ]'
+# Automatic switching on again, the machine left where it is, for the checks below.
+: > "$STORE/.auto"
 # Moves with automatic switching on: it goes by the new order once, as the prompt ends.
 drive "$KEYS" 2 "$KEYS" '\e[1;2A' "$KEYS" q
 check "moves with automatic switching on: the order said, and the machine on its first with room, once" \
     'plain | grep -qx "Automatic switching takes the first account with room in your order now: a@example.com, then ultra, then gw, then p1@example.com." \
     && [ "$(plain | grep -c "^Switched to ")" = 1 ] && plain | grep -q "^Switched to a@example.com: " && marked a@example.com'
+# An account held by hand, as an earlier claude-switch held a switch by hand while automatic switching was on.
 "$SCRIPT" gw > /dev/null 2>&1
+: > "$STORE/.auto"
+printf 'key_gw.json\n' > "$STORE/.hold"
 drive "$KEYS" q
-check "a switch by hand with automatic switching on: shown" 'rows first 4 | grep " gw " | grep -qE " active, chosen by hand$"'
+check "an account held by hand with automatic switching on: shown" 'rows first 4 | grep " gw " | grep -qE " active, chosen by hand$"'
 COLUMNS_=110 drive "$KEYS" q
 check "rows a little wider than the terminal: the URL cut first" \
     'rows first 4 | grep " gw " | grep -qF "http://127.0.0...  key " && rows first 4 | grep " ultra " | grep -q " u@example.com  " \
@@ -436,7 +441,9 @@ check "Enter on it: the hold goes, and the machine to the first account with roo
     && plain | grep -q "^Switched to a@example.com: "'
 check "let go: the line goes from the list" '! plain | tac | sed "/^Claude Code accounts$/q" | grep -q "Let go of"'
 drive "$KEYS" 1 "$KEYS" '\n'
-check "a switch from the prompt holds too" '[ "$(cat "$STORE/.hold")" = "$A" ] && marked a@example.com'
+check "a switch from the prompt turns automatic switching off, nothing held" '[ ! -e "$STORE/.auto" ] \
+    && [ ! -e "$STORE/.hold" ] && marked a@example.com \
+    && plain | grep -qx "Automatic switching is off now, since you chose a@example.com yourself: claude-switch auto on turns it on again."'
 
 # Drawing: without a terminal that takes escape sequences, each block goes below the last one. In a narrow terminal each
 # line is cut to its width, so none wraps.

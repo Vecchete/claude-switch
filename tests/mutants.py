@@ -136,8 +136,8 @@ MUTANTS = [
     ("reminder-not-in-prompt", "switch", "switch", "    remind_signins\n    printf '\\n'\n    DRAWN=0\n",
      "    printf '\\n'\n    DRAWN=0\n"),
     ("reminder-not-after-switch", "switch", "switch",
-     '        use_group "$(group_of "$file")"\n        hold_account "$file"\n        remind_signins\n',
-     '        use_group "$(group_of "$file")"\n        hold_account "$file"\n'),
+     '        use_group "$(group_of "$file")"\n        chosen_by_hand "$file"\n        remind_signins\n',
+     '        use_group "$(group_of "$file")"\n        chosen_by_hand "$file"\n'),
     ("reminder-unnamed", "switch", "switch",
      "    printf 'claude-switch login %q' \"$LABEL\"\n", "    printf 'claude-switch login'\n"),
     ("reminder-any-time", "switch", "switch",
@@ -504,10 +504,15 @@ MUTANTS = [
      '    if [ -x "$DESKTOP_HELPER" ] && "$DESKTOP_HELPER" inside 9>&- 2>/dev/null; then\n', "    if false; then\n"),
     # Automatic switching, from claude-switch.
     ("auto-hold-ignored", "switch", "auto", '    hold=$(held_file || true)\n', '    hold=""\n'),
-    # A switch by hand holds only while the 5-hour limit doesn't count: a hold on the Ultra kept the machine there long
+    # A switch typed by hand turns automatic switching off, and says so (Lucas, 2026-12-16). A hold an earlier
+    # claude-switch made holds only while the 5-hour limit doesn't count: a hold on the Ultra kept the machine there long
     # after the 5 hours of the Max came back (07/12/2026).
-    ("hold-while-five-hour-counts", "switch", "auto", '    if [ -f "$FIVE_HOUR_FLAG" ]; then\n        rm -f "$HOLD"\n',
-     '    if false; then\n        rm -f "$HOLD"\n'),
+    ("by-hand-leaves-rotation-on", "switch", "auto", '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n', '    CHANGED=yes\n'),
+    ("by-hand-unsaid", "switch", "auto", "since you chose %s yourself: claude-switch auto on turns it on again.",
+     "since you chose %s yourself."),
+    ("by-hand-keeps-the-hook", "switch", "auto",
+     '    if ! any_auto; then\n        ! hook_in_settings || set_auto_hook off\n        systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true\n    fi\n    read_account "$1"\n',
+     '    read_account "$1"\n'),
     ("hold-from-before-kept", "switch", "auto",
      '    [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"\n    hold=$(held_file || true)\n', '    hold=$(held_file || true)\n'),
     ("held-whatever-the-five-hour-limit", "switch", "auto",
@@ -639,7 +644,7 @@ MUTANTS = [
     ("prompt-delete-on-a-checkbox", "switch", "prompt",
      '                [ "$selected" -lt "$count" ] || [ "$count" -eq 0 ] || continue\n', ""),
     ("prompt-rename-another", "switch", "prompt", '                prompt_rename "$chosen"\n', '                prompt_rename "${files[0]}"\n'),
-    ("prompt-switch-unheld", "switch", "prompt", '                    hold_account "${files[selected]}"\n', ""),
+    ("prompt-switch-leaves-rotation-on", "switch", "prompt", '                    chosen_by_hand "${files[selected]}"\n', ""),
     # The line of the list that lets go of the account a switch by hand holds.
     ("prompt-let-go-unseen", "switch", "prompt", '    if [ -n "$held" ]; then\n        mark=" "\n',
      '    if false; then\n        mark=" "\n'),

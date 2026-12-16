@@ -231,7 +231,7 @@ tail ~/.claude-accounts/.auto.log
 
 `claude-switch auto` says when the hook went missing from `~/.claude/settings.json`, and `claude-switch
 auto on` puts it back. The watch reads the accounts only while a Claude Code session is open. A switch you typed
-holds its account until it runs out.
+turned automatic switching off: `claude-switch auto` says so, and `claude-switch auto on` turns it on again.
 
 ### A session stopped on a limit and didn't carry on
 

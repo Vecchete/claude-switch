@@ -390,9 +390,9 @@ or in the list claude-switch opens. Until you set one, it's an Ultra subscriptio
 then another plan, unless claude-switch auto order says otherwise, and between accounts of the same
 kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
 claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
-its limit resets. A switch typed by hand stays while automatic switching is on, until that account
-runs out or the list lets go of it. While the 5-hour limit counts, it doesn't stay: the next check
-goes to the best account with room, so back to a plan as soon as its 5 hours are back.
+its limit resets. A switch typed by hand turns automatic switching off and says so: the machine stays
+on the account you chose until claude-switch auto on, which goes at once to the first account with
+room.
 
 Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
 account ranks with the others, after them in an order of your own: added without --switch, the
@@ -2624,22 +2624,28 @@ auto_on() {
     [ -f "$AUTO_FLAG" ]
 }
 
-# A switch typed by hand holds its account while automatic switching is on, until that account runs out. Not while the
-# 5-hour limit counts: the 5 hours of the plans that have them steer then, and a hold on an account without them, an
-# Ultra, would keep the machine there long after the 5 hours of the account before it came back.
-# FILE
-hold_account() {
+# A switch typed by hand turns automatic switching off in the group of the account chosen, and says so: the machine
+# stays there, also once that account runs out, until automatic switching is on again, which goes at once to the first
+# account with room that serves the model of the list. Lucas, 2026-12-16: "when a provider is manually selected by the
+# auto rotate should be disabled (and disabled in the ui as well automatically)". The hook and the timer go as with
+# claude-switch auto off, unless the other group rotates. FILE
+chosen_by_hand() {
+    use_group "$(group_of "$1")"
     auto_on || return 0
-    if [ -f "$FIVE_HOUR_FLAG" ]; then
-        rm -f "$HOLD"
-        printf 'Automatic switching is on: at its next check it goes to the best account with room, which may be another one.\n'
-    else
-        printf '%s\n' "${1##*/}" > "$HOLD"
+    rm -f "$AUTO_FLAG" "$HOLD"
+    CHANGED=yes
+    if ! any_auto; then
+        ! hook_in_settings || set_auto_hook off
+        systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true
     fi
+    read_account "$1"
+    printf 'Automatic switching%s is off now, since you chose %s yourself: claude-switch auto on turns it on again.\n' \
+        "$(in_group)" "$LABEL"
 }
 
-# The account a switch typed by hand holds, while automatic switching is on and the 5-hour limit doesn't count. Fails
-# when none does.
+# The account a switch typed by hand holds, while automatic switching is on and the 5-hour limit doesn't count: one
+# made before a switch by hand turned automatic switching off, which stays until its account runs out. Fails when none
+# does.
 held_file() {
     local file
     auto_on && [ ! -f "$FIVE_HOUR_FLAG" ] && [ -f "$HOLD" ] || return 1
@@ -3887,7 +3893,7 @@ cmd_prompt() {
                     menu_leave
                     lock_store
                     switch_to "${files[selected]}"
-                    hold_account "${files[selected]}"
+                    chosen_by_hand "${files[selected]}"
                     return 0
                 fi
                 if [ "$selected" -eq $((count + 2)) ]; then
@@ -4081,7 +4087,7 @@ cmd_use() {
     file=$(require_account "$1") || exit 1
     switch_to "$file"
     use_group "$(group_of "$file")"
-    hold_account "$file"
+    chosen_by_hand "$file"
     remind_signins
     [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
 }
@@ -4927,7 +4933,7 @@ case ${1:-} in
         file=$(require_account "$1") || exit 1
         switch_to "$file"
         use_group "$(group_of "$file")"
-        hold_account "$file"
+        chosen_by_hand "$file"
         remind_signins
         [ -z "$JSON" ] || ANSWER=$(jq -cn --argjson account "$(entry_of "$file")" '{account: $account}')
         ;;

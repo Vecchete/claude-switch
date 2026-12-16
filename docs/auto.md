@@ -81,8 +81,9 @@ account a new token backs up, `b` on a token changes it, and the token's row say
 - A sign-in again of ACCOUNT, `claude-switch login` or another program's `login start --renew`, takes the machine
   off the token at once, with automatic switching on or off: Remote Control and the connectors of claude.ai run
   on the claude.ai login, never on a token. A `/login` in Claude Code puts the login in place itself.
-- The token chosen by hand holds the machine while ACCOUNT can't sign in. Once ACCOUNT can take requests again,
-  the hold goes to ACCOUNT, and the machine with it: the subscription chosen stays.
+- A token an earlier claude-switch held by hand holds the machine while ACCOUNT can't sign in. Once ACCOUNT can
+  take requests again, the hold goes to ACCOUNT, and the machine with it: the subscription chosen stays. A switch by
+  hand turns automatic switching off now, see [A switch you make yourself](#a-switch-you-make-yourself).
 - They share one subscription, so a limit either one meets, or a reading that shows it used up, holds for both:
   automatic switching goes on to the next account, and comes back to ACCOUNT once the subscription has room again.
 
@@ -167,24 +168,23 @@ reset. A key an earlier claude-switch refused for a budget counts as stopped by 
 
 ### A switch you make yourself
 
-A switch you type, `claude-switch NAME` or Enter on an account in the list, stays while automatic switching is on
-and that account has room. Once it runs out, automatic switching takes over again. Meanwhile the list shows a line
-under its checkboxes, `Let go of NAME, chosen by hand`: Enter there gives the machine back to automatic switching
-at once, and so does `claude-switch auto on`.
+A switch you type, `claude-switch NAME`, `claude-switch use NAME` or Enter on an account in the list, turns
+automatic switching off in the list of that account, and says so. The machine stays on the account you chose, also
+once it runs out, and the hook and the timer go as with `claude-switch auto off`. `claude-switch auto on`, or the
+first checkbox of the list, turns it on again and goes at once to the first account with room that serves the model
+of the list. To keep an account with automatic switching on, move it up in your order.
 
-While the 5-hour limit counts, a switch you type doesn't stay. The 5 hours of Max, Pro and the other plans steer
-then. The machine goes to the account you chose, and at its next check, within 5 minutes, automatic switching goes
-to the first account with room again. So it goes back to a plan as soon as its 5 hours are back, where a switch that
-stayed on an Ultra account, which has no 5-hour limit, would keep the machine there until its week ran out. To keep
-an account, move it up in your order.
+A switch you typed with an earlier claude-switch, while automatic switching was on, still holds its account until it
+runs out: the list shows a line under its checkboxes, `Let go of NAME, chosen by hand`, and Enter there gives the
+machine back to automatic switching at once, as `claude-switch auto on` does.
 
 ### An account you add
 
 Adding an account, with `claude-switch login`, `claude-switch key add` or `a` in the prompt, doesn't switch to
 it. With automatic switching on, the new account is read and ranked with the others at once, and the machine
 goes to it when it comes first. Added with `--switch`, or with yes to `Switch to it once it's added?` in the
-prompt, the machine goes to it right away, and nothing holds it there, not even an account a switch by hand
-held before: the next check moves the machine on when another account comes first.
+prompt, the machine goes to it right away, and nothing holds it there, not even an account an earlier
+claude-switch held by hand: the next check moves the machine on when another account comes first.
 
 The same goes for an account you sign in again with `claude-switch login NAME`, once its sign-in ended or was
 refused: automatic switching couldn't take it while it was signed out, and the account in use may have met its
@@ -356,7 +356,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.auto-5-hour` | There while the 5-hour limit counts |
 | `.usage/<account>.json` | The last reading of an account |
 | `.usage/<account>.refused.json` | Until when the account waits after a session met its limit |
-| `.hold` | The account a switch you typed holds, while the 5-hour limit doesn't count |
+| `.hold` | The account a switch typed with an earlier claude-switch holds, while the 5-hour limit doesn't count |
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
 | `.wake/` | The waiter of each running Claude Code process: what it knows of its session, and the FIFO it waits on |

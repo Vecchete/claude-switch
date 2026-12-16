@@ -193,7 +193,7 @@ a temporary increase of it included while it lasts. See [docs/auto.md](docs/auto
 
 | Command | What it does |
 |---|---|
-| `claude-switch` | Opens the list of the accounts, see [The list](#the-list): Enter switches to the one chosen, Shift+Up and Shift+Down move it in the order, `a` adds an account, a subscription, a key or a long-lived token, `r` renames it, `b` says which claude.ai account a long-lived token backs up, `d` deletes it, `q` quits. Two checkboxes turn automatic switching and its 5-hour limit on and off, and a line under them lets go of an account a switch by hand holds. |
+| `claude-switch` | Opens the list of the accounts, see [The list](#the-list): Enter switches to the one chosen, Shift+Up and Shift+Down move it in the order, `a` adds an account, a subscription, a key or a long-lived token, `r` renames it, `b` says which claude.ai account a long-lived token backs up, `d` deletes it, `q` quits. Two checkboxes turn automatic switching and its 5-hour limit on and off. A switch with Enter turns automatic switching off. |
 | `claude-switch NAME` | Switches to the account `NAME`, a name or an email. |
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
@@ -247,7 +247,8 @@ Claude Code accounts
 | `q`, Esc, Ctrl+D | Ends it. With automatic switching on, after a move, the machine goes to the first account with room in the new order then, not at each move. |
 
 The first checkbox is `claude-switch auto on` and `off`, the second `claude-switch auto 5-hour on` and
-`off`. While a switch you typed holds an account, a line under them, `Let go of NAME, chosen by hand`,
+`off`. A switch you make there turns automatic switching off, as `claude-switch NAME` does. While a switch
+an earlier claude-switch held still holds its account, a line under them, `Let go of NAME, chosen by hand`,
 gives the machine back to automatic switching with Enter. In a terminal narrower than a row, the email or
 URL is cut first, then left out, then until when the sign-in lasts and the plan, so what is left and the
 active mark stay.
@@ -346,9 +347,8 @@ From then on, the machine stays on the best account that has room left:
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better
   one once its limit resets, or once a limit reset, `Reset for free` in the Usage settings of Claude, gives
   it room before then.
-- A switch you type stays while its account has room, or until you let go of it in the list. While the
-  5-hour limit counts it doesn't stay: the next check goes back to the first account with room, so to a
-  plan as soon as its 5 hours are back.
+- A switch you type turns automatic switching off, and says so: the machine stays on the account you chose
+  until `claude-switch auto on`, which goes at once to the first account with room.
 - An account you add, or sign in again once it was signed out, is ranked with the others at once, and the
   machine goes to it when it comes first. Added with `--switch`, the machine goes to it right away, and the
   next check moves on when another account comes first.

@@ -157,7 +157,7 @@ so.
 | `group` | the active group, or the one `--group` asked for |
 | `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of your own or `kind`, how many `accounts` it has, and the [model](#models) of its list: `model`, what it is exactly on its first account in `model_resolved`, null while that isn't known, and the ids of the accounts that serve it, in order, in `serving` |
 | `active` | the id of the account the AI tool uses now, or null |
-| `held` | the account a switch by hand holds while rotation is on, or null |
+| `held` | the account a switch by hand an earlier claude-switch made holds while rotation is on, or null: a switch by hand turns rotation off in its group now, `use` too |
 | `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
 | `.position` | 1 for the first in the order of its group |
 | `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order of the person's own names it |
