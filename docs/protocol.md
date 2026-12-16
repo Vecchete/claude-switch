@@ -76,7 +76,7 @@ never repeat the `use`.
 |---|---|---|
 | `protocol --json` | no | the versions, the switch, what it does, its kinds of accounts and the ways to add one |
 | `list --json [--group G \| --all-groups] [--refresh]` | no | the groups and the accounts |
-| `use ID --json` | no | the account the AI tool uses now |
+| `use ID --json` | no | the account the AI tool uses now. With rotation on in its group, rotation off there, which `message` says; with rotation off already, `message` says nothing of it |
 | `add --method M --name NAME [--group G] [--field K=V]... [--switch] [--last] [--backup-of ID] --json` | the secret | the account added |
 | `renew ID --json` | the new secret | a key or a token with its new secret, its other entries kept |
 | `set ID --field K=V... --json` | no | a gateway key with those fields changed, its secret kept, see [Models](#models) |
@@ -90,7 +90,7 @@ never repeat the `use`.
 | `order [--group G] [ID...] --json` | no | the order of the group, those accounts first |
 | `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
 | `backup ID --of ID --json`, `backup ID --none --json` | no | the long-lived token, the backup of that claude.ai account now, or of none |
-| `auto [on [--now] \| off] [--group G] --json` | no | rotation on or off in the group, on at once |
+| `auto [on [--now] \| off] [--group G] --json` | no | rotation on or off in the group, on at once; `off` answers `changed` false where it was off already |
 | `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
 | `group --json` | no | the groups |
 | `group use G --json` | no | G made the active group |

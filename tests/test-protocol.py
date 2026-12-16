@@ -534,6 +534,23 @@ check("auto off in the last group: the timer and the hook go",
       "--user disable --now claude-switch-watch.timer" in (T / "systemctl.log").read_text()
       and "StopFailure" not in json.dumps(json.loads((home / ".claude" / "settings.json").read_text())))
 
+# dev-ai's Use turns rotation off in the group of the account chosen itself, then switches, and shows the message of use
+# as it is (dev-ai, 2026-12-16): with rotation off already, use says nothing of rotation and names no command, and auto
+# off again changes nothing.
+used = fresh("use-after-auto-off")
+run(used, "auto", "on")
+run(used, "auto", "off", "--group", "own")
+status, answer = run(used, "auto", "off", "--group", "own")
+check("auto off with rotation off already: nothing changed, as the schema says", lambda: status == 0
+      and valid(answer, "auto") and answer["changed"] is False and not answer["group"]["auto"])
+status, answer = run(used, "use", "b@example.com")
+check("use with rotation off: switched, as the schema says, its message without a word of rotation or a command",
+      lambda: status == 0 and valid(answer, "account-answer") and answer["changed"] and answer["account"]["active"]
+      and "utomatic switching" not in answer["message"] and "claude-switch" not in answer["message"])
+status, answer = run(used, "list")
+check("...and rotation stays off in its group", lambda: status == 0
+      and [group["auto"] for group in answer["groups"] if group["name"] == "own"] == [False])
+
 # Renewing a key.
 NEW = "sk-p1-renewed-0123456789wxyz"
 SECRETS.add(NEW)

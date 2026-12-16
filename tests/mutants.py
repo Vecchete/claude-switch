@@ -510,6 +510,13 @@ MUTANTS = [
     ("by-hand-leaves-rotation-on", "switch", "auto", '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n', '    CHANGED=yes\n'),
     ("by-hand-unsaid", "switch", "auto", "since you chose %s yourself: claude-switch auto on turns it on again.",
      "since you chose %s yourself."),
+    # dev-ai's Use turns rotation off itself before use, and shows what use says (dev-ai, 2026-12-16): use says nothing
+    # of rotation when it's off already, and auto off again changes nothing.
+    ("by-hand-said-with-rotation-off", "switch", "protocol",
+     '    auto_on || return 0\n    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n', '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n'),
+    ("auto-off-again-changed", "switch", "protocol",
+     '            [ ! -f "$AUTO_FLAG" ] || CHANGED=yes\n            rm -f "$AUTO_FLAG" "$HOLD"\n',
+     '            CHANGED=yes\n            rm -f "$AUTO_FLAG" "$HOLD"\n'),
     ("by-hand-keeps-the-hook", "switch", "auto",
      '    if ! any_auto; then\n        ! hook_in_settings || set_auto_hook off\n        systemctl --user disable --now "$WATCH_TIMER" >/dev/null 2>&1 || true\n    fi\n    read_account "$1"\n',
      '    read_account "$1"\n'),
