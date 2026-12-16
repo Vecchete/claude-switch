@@ -1803,6 +1803,8 @@ MUTANTS = [
     ("cases-version-not-compared", "usage", "model-sets",
      "    return bool(parts[0]) and parts == name_parts(second)\n",
      "    return bool(parts[0]) and parts[0] == name_parts(second)[0]\n"),
+    ("cases-fallback-another-opus-served", "usage", "model-sets", '        return "" if name == alias else None\n',
+     '        return ""\n'),
     ("cases-model-of-the-list-unwritten", "switch", "model-sets",
      '            SWITCH_MODE=rotation SWITCH_NAMES=$models apply_models "$best"\n', '            :\n'),
     ("cases-by-hand-leaves-rotation-on", "switch", "model-sets", '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n',

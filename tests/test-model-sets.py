@@ -2,7 +2,7 @@
 """Usage: test-model-sets.py SCRIPT USAGE [CASES]. The cases of model sets that dev-ai shares with claude-switch: what
 follows an event on a list of accounts, as dev-ai's decision function answers it (dev_ai_providers/model_sets.py,
 written by `python -m dev_ai_providers.model_sets cases` into tests/fixtures/model_sets/cases.json). This copy comes
-from dev-ai's commit de82be4c. Each case that names claude-switch in its "for" gets a scratch HOME where its list is,
+from dev-ai's commit 9a7157c8. Each case that names claude-switch in its "for" gets a scratch HOME where its list is,
 its event goes through claude-switch's own command, and what follows is compared with what the case expects: the
 account in use, rotation, the model of settings.json, the model of the list, what it is exactly and the accounts that
 serve it, as list --json gives them, the model the notice of a wait names, the order, the keys' own models, a refusal,
