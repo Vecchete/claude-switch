@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs every suite against the files of this checkout, never against the installed ones.
 # Usage: tests/run.sh [SUITE...], where SUITE is switch, refresh, keys, usage, wake, auto, prompt, protocol,
-# chrome-host, switch-chrome, worker, desktop, switch-desktop, completion, install or remote-keys.
+# model-sets, chrome-host, switch-chrome, worker, desktop, switch-desktop, completion, install or remote-keys.
 set -u
 TESTS=$(dirname "$(readlink -f "$0")")
 ROOT=$(dirname "$TESTS")
@@ -20,8 +20,8 @@ run() {
 
 PASSED=()
 FAILED=()
-[ $# -gt 0 ] || set -- switch refresh keys usage wake auto prompt protocol chrome-host switch-chrome worker desktop \
-    switch-desktop completion install remote-keys
+[ $# -gt 0 ] || set -- switch refresh keys usage wake auto prompt protocol model-sets chrome-host switch-chrome worker \
+    desktop switch-desktop completion install remote-keys
 for suite in "$@"; do
     case $suite in
         switch) run switch "$TESTS/test-switch.sh" "$ROOT/bin/claude-switch" ;;
@@ -33,6 +33,8 @@ for suite in "$@"; do
         prompt) run prompt "$TESTS/test-prompt.sh" "$ROOT/bin/claude-switch" "$ROOT/share/usage.py" ;;
         protocol) run protocol python3 -I "$TESTS/test-protocol.py" "$ROOT/bin/claude-switch" "$ROOT/share/usage.py" \
             "$ROOT/share/signin.py" ;;
+        model-sets) run model-sets python3 -I "$TESTS/test-model-sets.py" "$ROOT/bin/claude-switch" \
+            "$ROOT/share/usage.py" ;;
         chrome-host) run chrome-host python3 -I "$TESTS/test-chrome-host.py" "$ROOT/share/chrome-host.py" ;;
         switch-chrome) run switch-chrome python3 -I "$TESTS/test-switch-chrome.py" "$ROOT/bin/claude-switch" \
             "$ROOT/share/chrome-host.py" ;;

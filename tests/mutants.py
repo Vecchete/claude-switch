@@ -1792,6 +1792,14 @@ MUTANTS = [
      '    if name == model and source == "own":\n'),
     ("model-of-a-key-kept-on-a-login", "switch", "protocol",
      '        apply_models "${MODELS_FILE:-$(live_file 2>/dev/null || live_token 2>/dev/null || true)}"\n', ""),
+    # The cases dev-ai shares, which its decision function answers, catch the rules of model sets too.
+    ("cases-version-not-compared", "usage", "model-sets",
+     "    return bool(parts[0]) and parts == name_parts(second)\n",
+     "    return bool(parts[0]) and parts[0] == name_parts(second)[0]\n"),
+    ("cases-model-of-the-list-unwritten", "switch", "model-sets",
+     '            SWITCH_MODE=rotation SWITCH_NAMES=$models apply_models "$best"\n', '            :\n'),
+    ("cases-by-hand-leaves-rotation-on", "switch", "model-sets", '    rm -f "$AUTO_FLAG" "$HOLD"\n    CHANGED=yes\n',
+     '    CHANGED=yes\n'),
 ]
 
 
@@ -1807,6 +1815,7 @@ def suite_command(suite, target, path):
         "auto": ["bash", TESTS / "test-auto.sh", files["switch"], files["usage"]],
         "prompt": ["bash", TESTS / "test-prompt.sh", files["switch"], files["usage"]],
         "protocol": [sys.executable, "-I", TESTS / "test-protocol.py", files["switch"], files["usage"], files["signin"]],
+        "model-sets": [sys.executable, "-I", TESTS / "test-model-sets.py", files["switch"], files["usage"]],
         "chrome-host": [sys.executable, "-I", TESTS / "test-chrome-host.py", files["host"]],
         "switch-chrome": [sys.executable, "-I", TESTS / "test-switch-chrome.py", files["switch"], files["host"]],
         "install": ["bash", TESTS / "test-install.sh", files["install"]],
