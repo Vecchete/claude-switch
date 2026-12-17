@@ -4368,11 +4368,11 @@ cmd_set() {
             # Any other account has a default model of its own, the one a session opened there starts with.
             [ "$field" = default_model ] || fail invalid "$LABEL is no gateway key: set changes its default_model alone."
             # One of the models it offers: an alias of /model or a claude- model of Anthropic's, never a gateway's.
+            # The refusal is dev-ai's own words, which its page shows as they are.
             case ${value%\[1m\]} in
                 "" | default | best | opusplan | opus | fable | sonnet | haiku) ;;
-                claude-*) [[ $value =~ ^[[:alnum:]._-]{1,200}(\[1m\])?$ ]] \
-                    || fail invalid "$value is no model of $LABEL: an alias of /model or a claude- model of Anthropic's." ;;
-                *) fail invalid "$value is no model of $LABEL: an alias of /model or a claude- model of Anthropic's." ;;
+                claude-*) [[ $value =~ ^[[:alnum:]._-]{1,200}(\[1m\])?$ ]] || fail invalid "$LABEL has no model $value." ;;
+                *) fail invalid "$LABEL has no model $value." ;;
             esac
             new=$(jq -c --arg value "$value" 'if $value == "" then del(.default_model) else .default_model = $value end' \
                 <<< "$new")

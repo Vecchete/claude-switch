@@ -1566,6 +1566,8 @@ for field, why in (("models=[\"opus\"]", "another field"), ("default_model=two w
                    ("default_model=vertex_ai/claude-opus-5-5", "a gateway's model")):
     status, answer = run(home, "set", "a@example.com", "--field", field)
     check(f"set on a subscription refuses {why}", lambda: status == 1 and code_of(answer) == "invalid")
+check("...a model it doesn't take in dev-ai's own words", lambda:
+      answer["error"]["message"] == "a@example.com has no model vertex_ai/claude-opus-5-5.")
 
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")
