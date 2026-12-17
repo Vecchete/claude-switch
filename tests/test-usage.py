@@ -992,6 +992,9 @@ def model_checks(m, sessions):
         return json.loads(settings.read_text()).get("model", "none")
 
     typed = [["-l", "/model opus"], ["Enter"]]
+    # Anthropic's accounts run the versions of the gateway: a session keeps its model under the alias of its tier there.
+    learned = m.store / ".anthropic.json"
+    learned.write_text(json.dumps({"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}))
     try:
         # The switch left the gateway: settings.json has the model of its family already, as the switch gives it.
         settings.write_text(json.dumps({"env": {"ANTHROPIC_BASE_URL": ""}, "model": "opus[1m]"}))
@@ -1048,8 +1051,8 @@ def model_checks(m, sessions):
         check("remote restore: what it typed before text at the prompt taken back, and never sent",
               keys.get("%44", [])[:2] == [["-l", "/model opus"], ["BSpace"] * len("/model opus")]
               and ["Enter"] not in keys.get("%44", []) and shown["%44"]["line"] == chr(0x276F) + " abc")
-        check("remote restore: default for a model of the gateway whose name tells no family",
-              keys.get("%45") == [["-l", "/model default"], ["Enter"]] and shown["%45"].get("models") == ["default"])
+        check("remote restore: nothing in a session on a model of the gateway that no Claude names: it stops at its "
+              "next request (R9')", "%45" not in keys and not shown["%45"].get("models"))
         check("remote restore: a busy session moves once it waits at its prompt",
               keys.get("%46") == [["-l", "/model sonnet"], ["Enter"]] and set(statuses.get("%46", [])) == {"idle"})
         check("remote restore: outside tmux the root service runs /model",
@@ -1058,8 +1061,8 @@ def model_checks(m, sessions):
                   [item for item in service.emails if item[0] == pids["elsewhere"]])] == [("m", "haiku")])
         check("remote restore: no /after-switch where the turn stopped before the switch",
               keys.get("%48") == typed)
-        check("remote restore: a session that sent nothing yet runs on the model settings.json had before",
-              keys.get("%49") == typed)
+        check("remote restore: a session that sent nothing yet runs on the model settings.json had before, typed "
+              "without [1m]", keys.get("%49") == typed)
         check("remote restore: nothing where /model picked a model of the login since", "%50" not in keys)
         stuck = sorted(name for outcome, name in lines if outcome == "stuck")
         check("remote restore: stuck where the gateway's model stays, nothing reaches it or text waits at the prompt",
@@ -1102,9 +1105,9 @@ def model_checks(m, sessions):
         check("remote restore: settings.json kept where something else changed it since /model",
               keys.get("%47") == typed and model_of() == "haiku")
 
-        # A switch by hand to a gateway key whose own model is another (dev-ai's model sets, R10, and Lucas, 2026-12-16:
-        # "if confirmed it should change the running sessions"): each session moves to that model, but one on it already.
-        # What it would do comes first, as --dry-run asks it, while settings.json still has the model before.
+        # A switch to a gateway key whose own model is another, by hand as by rotation (Lucas, 2026-12-17: the default is
+        # the model new sessions start on, nothing else): no session moves to it, each keeps its model under the key's
+        # name for it. What it would do comes first, as --dry-run asks it, while settings.json still has the model before.
         for path in records.values():
             path.unlink(missing_ok=True)
         records.clear()
@@ -1118,40 +1121,44 @@ def model_checks(m, sessions):
         settings.write_text(json.dumps({"model": "opus"}))
         session("fixed", "claude-opus-5-5", "%41")
         session("anthropic", gpt, "%42")
-        session("routed", "vertex_ai/claude-opus-5-5", "%45")
+        session("routed", "bedrock/claude-opus-5-5", "%45")
         session("nowhere", "claude-opus-5-5")
         session("elsewhere", "claude-opus-5-5")
         (fake / "panes.json").write_text(json.dumps(panes))
-        rc, out = run("would", f"--target={gpt}", "--by-hand", f"--account={key}")
+        rc, out = run("would", f"--account={key}")
         would = {item["name"]: item for item in json.loads(out or "[]")}
-        check("remote would: each running session, where it runs, the model it runs and the one it would move to",
+        check("remote would: each running session, where it runs, the model it runs and the key's name for it",
               rc == 0 and would.get("fixed") == {"name": "fixed", "where": "terminal", "reached": True,
-                                                 "from": "claude-opus-5-5", "to": gpt}
-              and would.get("routed", {}).get("to") == gpt)
-        check("remote would: a session on that model already stays", would.get("anthropic", {}).get("to", 0) is None)
+                                                 "from": "claude-opus-5-5", "to": "opus", "stops": False}
+              and would.get("routed", {}).get("to") == "opus")
+        check("remote would: no session to the key's own model, one on it already stays too, and none stops",
+              all(item["to"] != gpt and item["stops"] is False for item in would.values())
+              and would.get("anthropic", {}).get("to", 0) is None)
+        rc, out = run("would")
+        would = {item["name"]: item for item in json.loads(out or "[]")}
+        check("remote would: to a login, a session on GPT stops at its next request, one on Opus goes on",
+              rc == 0 and would.get("anthropic", {}).get("to", 0) is None and would["anthropic"]["stops"] is True
+              and would.get("fixed", {}).get("to", 0) is None and would["fixed"]["stops"] is False)
         check("remote would: outside tmux, reached through the root service where the session has a terminal",
               would.get("elsewhere", {}).get("reached") is True and would.get("nowhere", {}).get("reached") is False)
         check("remote would: nothing remembered", not (m.store / ".remote.json").exists())
-        rc, out = run("would", f"--target={gpt}", f"--account={key}")
-        check("remote would: rotation keeps each session's model where the key takes it",
-              rc == 0 and all(item["to"] is None for item in json.loads(out or "[{}]") if item["name"] != "elsewhere"))
         for name in ("nowhere", "elsewhere"):
             records.pop(name).unlink()
         settings.write_text(json.dumps({"model": gpt}))
-        rc, _ = run("save", "--model=opus", f"--account={key}", "--by-hand")
+        rc, _ = run("save", "--model=opus", f"--account={key}")
         remote = m.store / ".remote.json"
         state = {item["name"]: item for item in json.loads(remote.read_text())["sessions"]} if remote.exists() else {}
-        check("remote save --by-hand: a new model, each session to move to it, on the key", rc == 0 and len(state) == 3
-              and all(item["move"] is True and item["account"] == str(key) for item in state.values()))
+        check("remote save: each session to follow, on the key", rc == 0 and len(state) == 3
+              and all(item["account"] == str(key) and "move" not in item for item in state.values()))
         restore()
         keys, _ = sent()
-        moved = [["-l", f"/model {gpt}"], ["Enter"]]
-        check("remote restore: by hand, /model and the new model in each session on another one",
-              keys.get("%41") == moved and keys.get("%45") == moved)
-        check("remote restore: by hand, nothing in a session on the new model already", "%42" not in keys)
-        check("remote restore: by hand, settings.json keeps the new model", model_of() == gpt)
+        check("remote restore: no session moved to the key's own model, Anthropic's Opus under the key's name",
+              keys.get("%41") == [["-l", "/model opus"], ["Enter"]] and "%42" not in keys)
+        check("remote restore: a model of another gateway's route under the key's name",
+              keys.get("%45") == [["-l", "/model opus"], ["Enter"]])
+        check("remote restore: settings.json keeps the key's own model for new sessions", model_of() == gpt)
 
-        # By hand, but the model the same, its name another: each session keeps its family, as between two logins.
+        # The same model under another name, a gateway's and a login's: each session keeps its own, as between two logins.
         for path in records.values():
             path.unlink(missing_ok=True)
         records.clear()
@@ -1159,15 +1166,15 @@ def model_checks(m, sessions):
         settings.write_text(json.dumps({"model": "opus[1m]"}))
         session("busy", "vertex_ai/claude-sonnet-5-5", "%46")
         (fake / "panes.json").write_text(json.dumps(panes))
-        run("save", "--model=vertex_ai/claude-opus-5-5[1m]", "--by-hand")
+        run("save", "--model=vertex_ai/claude-opus-5-5[1m]")
         restore()
         keys, _ = sent()
-        check("remote restore: by hand to the same model under another name, a session keeps its family",
+        check("remote restore: a gateway's Sonnet under the login's alias, not the model new sessions start on",
               keys.get("%46") == [["-l", "/model sonnet"], ["Enter"]])
 
-        # Rotation onto the key, which keeps the model of the list under the key's own name: a session keeps its model
-        # where the key takes that name, Anthropic's own name of a model at the version the key serves too, which an
-        # alias was asked as there; elsewhere the alias of its family, as a gateway's route is the gateway's own.
+        # Rotation onto the key: a session keeps its model where the key takes that name, and elsewhere takes the key's
+        # name for it, from a subscription as from another gateway, whose route is its own (Lucas, 2026-12-17: "if with
+        # subscription is claude-sonnet-5.5 it will change to vertex.../claude-sonnet-5.5").
         for path in records.values():
             path.unlink(missing_ok=True)
         records.clear()
@@ -1180,10 +1187,41 @@ def model_checks(m, sessions):
         run("save", "--model=opus", f"--account={key}")
         restore()
         keys, _ = sent()
-        check("remote restore: rotation onto a key, nothing where the key takes the session's model",
-              "%41" not in keys and "%42" not in keys)
-        check("remote restore: rotation onto a key, the alias of its family for a model of another gateway's route",
+        check("remote restore: rotation onto a key, nothing where the key takes the session's model as it is",
+              "%42" not in keys)
+        check("remote restore: rotation onto a key, the key's name for Anthropic's Opus of a subscription",
+              keys.get("%41") == [["-l", "/model opus"], ["Enter"]])
+        check("remote restore: rotation onto a key, the alias of its tier for that model on another gateway's route",
               keys.get("%45") == [["-l", "/model opus"], ["Enter"]])
+
+        # Another version (dev-ai's model sets, R9', Q2): a session keeps its own, under Anthropic's own name for it on
+        # a login whose opus is newer, and gets nothing on a key that doesn't serve it: it stops at its next request.
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        learned.write_text(json.dumps({"opus": "claude-opus-5-6"}))
+        settings.write_text(json.dumps({"model": "claude-opus-5-5"}))
+        session("fixed", "vertex_ai/claude-opus-5-5", "%41")
+        session("routed", "openai/gpt-6.2-sol", "%45")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save", "--model=vertex_ai/claude-opus-5-5")
+        restore()
+        keys, _ = sent()
+        check("remote restore: rotation to a login whose opus is newer, Anthropic's own name of the session's version",
+              keys.get("%41") == [["-l", "/model claude-opus-5-5"], ["Enter"]])
+        check("remote restore: rotation to a login, nothing in a session on a model no Claude names", "%45" not in keys)
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        settings.write_text(json.dumps({"model": "opus"}))
+        session("fixed", "claude-opus-5-6", "%41")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save", "--model=opus", f"--account={key}")
+        restore()
+        keys, _ = sent()
+        check("remote restore: rotation onto a key without the session's version, nothing typed", "%41" not in keys)
     finally:
         for process in processes.values():
             process.kill()
@@ -1424,11 +1462,11 @@ def waiter_checks(m, sessions):
         erred = remembered().get(pids["erred"], {})
         check("remote save --model: no model to follow in a session Claude Code keeps no record of",
               erred.get("waiter") is True and erred.get("model") is None and erred.get("tell") is False)
-        rc, out = run("would", "--target=openai/gpt-6.2-sol", "--by-hand")
+        rc, out = run("would")
         would = {item["name"]: item for item in json.loads(out or "[]")}
         check("remote would: a session known by its waiter alone runs in Yep Anywhere, out of claude-switch's reach",
               rc == 0 and would.get("/work/erred", {}).get("where") == "yep-anywhere"
-              and would["/work/erred"]["reached"] is False)
+              and would["/work/erred"]["reached"] is False and isinstance(would["/work/erred"]["stops"], bool))
         transcript("erred", prompt(now_ms()), failed(now_ms() + 10))
         outcomes, out = restore()
         check("remote restore: an error after the switch, /after-switch handed over", handed.get("erred") == words)
@@ -1452,13 +1490,11 @@ def waiter_checks(m, sessions):
 
 
 def model_set_checks(root, port):
-    """The model of a list and the accounts that serve it (dev-ai's model sets, Lucas 2026-12-16: "The rotation now
-    should only happen when the providers and harness support exactly the same model"): the first account gives it,
-    a gateway key's default model, else the person's own, else opus; an account serves it at the same version only,
-    under its own name for it; a gateway key must name a Haiku for a model of Anthropic's; best --models goes to the
-    first that serves it with room. What Claude Code asked Anthropic for, learn keeps, the newest of each tier."""
+    """Rotation by room (dev-ai's model sets, R8'): best goes to the first account with room, whatever models it
+    serves; a move writes the default of the account it goes to, as a switch by hand does, which the switch's own suites
+    check, and each running session keeps its model, see model_checks. What list --json says of each account's models,
+    and what Claude Code asked Anthropic for, which learn keeps, the newest of each tier."""
     m = Machine(root / "models", port)
-    settings = m.home / ".claude" / "settings.json"
     learned = m.store / ".anthropic.json"
     week = now_ms() + 3 * DAY
     sub1 = m.account("sub1", "one@example.com", "default_claude_max_5x", "S1-token")
@@ -1482,95 +1518,25 @@ def model_set_checks(root, port):
     def ordered(*chosen):
         order.write_text("".join(pathlib.Path(file).name + "\n" for file in chosen))
 
-    def models():
-        rc, out, _ = m.run("models", "--saved", str(order), *files)
-        return json.loads(out) if rc == 0 else None
-
     def best(*extra):
         rc, out, _ = m.run("best", *extra, "--saved", str(order), *files)
         return out.strip() if rc == 0 else None
 
+    # Rotation goes to the first account with room, whatever models it serves.
     ordered(*files)
-    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
-    found = models()
-    check("models: the first account's, opus when the person has none", found and found["model"] == "opus"
-          and found["source"] == "none" and found["resolved"] == "claude-opus-5-5")
-    check("models: the same Opus on both subscriptions and on both proxy keys, not on a key without a Haiku",
-          found and found["serving"] == [sub1, sub2, proxy_a, proxy_b])
-    check("models: left as it is on a subscription, written where the key's default would start another model",
-          found and found["names"] == {sub1: "", sub2: "", proxy_a: "opus", proxy_b: "opus"})
-    settings.write_text(json.dumps({"model": "sonnet"}))
-    found = models()
-    check("models: the person's own model, left as it is where every account resolves it",
-          found and found["model"] == "sonnet" and found["source"] == "own"
-          and found["names"] == {sub1: "", sub2: "", proxy_a: "", proxy_b: ""})
-    (m.store / ".own-model").write_text(json.dumps({"model": "haiku", "modelPicker": None}))
-    found = models()
-    check("models: the person's own kept aside goes before the one claude-switch wrote", found and found["model"] == "haiku")
-    (m.store / ".own-model").unlink()
-    settings.unlink()
-    learned.write_text(json.dumps({"opus": "claude-opus-5-6"}))
-    found = models()
-    check("models: Anthropic serves a newer Opus first: the keys that have 5.5 don't serve it",
-          found and found["resolved"] == "claude-opus-5-6" and found["serving"] == [sub1, sub2])
-    learned.unlink()
-    found = models()
-    check("models: Opus not seen yet on a subscription: its family alone decides",
-          found and found["resolved"] is None and found["serving"] == [sub1, sub2, proxy_a, proxy_b])
-    # Claude Code's own default, its Opus 5.5 on the key first: nothing is written on a subscription, where Claude Code's
-    # default applies, an organization's default model included, so one that runs Opus 5.6 doesn't serve the list, and
-    # one that runs 5.5 serves it as it is (dev-ai, 2026-12-16). A key that resolves it alike without a default model of
-    # its own takes nothing either, one with a default model the alias.
-    learned.write_text(json.dumps({"opus": "claude-opus-5-6"}))
-    data["models"].remove("openai/gpt-6.2-sol")
-    del data["env"]["ANTHROPIC_DEFAULT_MODEL"]
-    pathlib.Path(proxy_a).write_text(json.dumps(data))
-    ordered(other, sub1, sub2, proxy_a, proxy_b)
-    found = models()
-    check("models: Claude Code's own default, another Opus on the subscriptions: they don't serve it, nothing written",
-          found and found["source"] == "none" and found["resolved"] == "other/claude-opus-5-5"
-          and found["serving"] == [other, proxy_a, proxy_b]
-          and found["names"] == {other: "", proxy_a: "", proxy_b: "opus"})
-    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
-    found = models()
-    check("models: Claude Code's own default, the same Opus on the subscriptions: they serve it, nothing written",
-          found and found["serving"] == [other, sub1, sub2, proxy_a, proxy_b]
-          and found["names"] == {other: "", sub1: "", sub2: "", proxy_a: "", proxy_b: "opus"})
-    data["models"].append("openai/gpt-6.2-sol")
-    data["env"]["ANTHROPIC_DEFAULT_MODEL"] = "openai/gpt-6.2-sol"
-    pathlib.Path(proxy_a).write_text(json.dumps(data))
-    learned.write_text(json.dumps({"opus": "claude-opus-5-5"}))
-
-    # A key's default model first: GPT, which no subscription serves; Claude, which a subscription serves by its own
-    # name, the alias where it's the same version there.
-    ordered(proxy_a, sub1, sub2, proxy_b, other)
-    found = models()
-    check("models: the first key's default model, GPT, on the key alone", found and found["model"] == "openai/gpt-6.2-sol"
-          and found["source"] == "default" and found["serving"] == [proxy_a]
-          and found["names"] == {proxy_a: "openai/gpt-6.2-sol"})
-    ordered(proxy_b, sub1, sub2, proxy_a, other)
-    found = models()
-    check("models: a key's Claude default, the same Sonnet on a subscription and on the other key",
-          found and found["model"] == "vertex_ai/claude-sonnet-5-5" and found["serving"] == [proxy_b, sub1, sub2, proxy_a]
-          and found["names"][proxy_a] == "vertex_ai/claude-sonnet-5-5" and found["names"][sub1] == "claude-sonnet-5-5")
-    learned.write_text(json.dumps({"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}))
-    found = models()
-    check("models: the alias on a subscription that resolves it to that same Sonnet", found and found["names"][sub1] == "sonnet")
-
-    # Rotation goes only to an account that serves the model of the list.
+    check("best: the first with room, a subscription", best() == sub1)
     for file in (sub1, sub2):
         path = m.store / ".usage" / f"{pathlib.Path(file).stem}.json"
         path.parent.mkdir(mode=0o700, exist_ok=True)
         path.write_text(json.dumps({"at": now_ms(), "source": "endpoint", "error": None, "scoped": [],
                                     "weekly": {"used": 100, "resets": week}, "window": None}))
     ordered(*files)
-    check("best --models: past the subscriptions used up, the first key that serves Opus", best("--models") == proxy_a)
+    check("best: past the subscriptions used up, the first key", best() == proxy_a)
     refused = m.store / ".usage"
     for file in (proxy_a, proxy_b):
         (refused / f"{pathlib.Path(file).stem}.refused.json").write_text(json.dumps(
             {"until": now_ms() + HOUR, "reason": "budget", "at": now_ms()}))
-    check("best --models: nothing that serves Opus has room: none", best("--models") is None)
-    check("best without --models: the key that doesn't serve it", best() == other)
+    check("best: the next with room, a key that doesn't serve Opus", best() == other)
     for file in (proxy_a, proxy_b):
         (refused / f"{pathlib.Path(file).stem}.refused.json").unlink()
 
@@ -1585,7 +1551,7 @@ def model_set_checks(root, port):
           and answers[2]["models"] == ["other/claude-opus-5-5"])
 
     # learn: the newest model of each tier the main thread asked for since the last switch, under Anthropic's name.
-    learned.unlink()
+    learned.unlink(missing_ok=True)
     sessions = m.home / ".claude" / "sessions"
     project = m.home / ".claude" / "projects" / "-work"
     project.mkdir(parents=True)

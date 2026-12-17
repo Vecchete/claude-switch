@@ -183,11 +183,11 @@ change while a key is in use goes to that key.
 Your `model` and `modelPicker` come back too. A switch by hand to a gateway key with a default model writes that
 model as the `model` of `settings.json`, which Claude Code ranks before `ANTHROPIC_DEFAULT_MODEL`, and its rows
 of the picker as the `modelPicker`; a key without rows takes `modelPicker` out. Automatic switching writes the
-model of the list instead, see [auto.md](auto.md#the-model-of-the-list). Yours are kept aside meanwhile, in
-`~/.claude-accounts/.own-model`, and put back once a switch by hand goes to an account of yours. A model you pick
-with `/model` while a gateway key is in use becomes the default model of that key, and its rows of the picker
-the ones you change. A running session lists rows written or taken out at once, checked with Claude Code
-2.1.347.
+same, see [auto.md](auto.md#the-model-of-each-session): the default model is what new sessions start on, and no
+running session moves to it. Yours are kept aside meanwhile, in `~/.claude-accounts/.own-model`, and put back once
+a switch goes to an account of yours. A model you pick with `/model` while a gateway key is in use becomes the
+default model of that key, and its rows of the picker the ones you change. A running session lists rows written or
+taken out at once, checked with Claude Code 2.1.347.
 
 The model new sessions start on follows a switch to a claude.ai account or a long-lived token, from a key or
 from another claude.ai account, and the removal of the key in use. A `model` in `settings.json` that only a
@@ -205,10 +205,12 @@ alias, the `model` of `settings.json` it started on, an `ANTHROPIC_MODEL` or one
 it whatever `settings.json` says: seen with Claude Code 2.1.345 against a stand-in API, a session started on
 `opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the gateway's names were emptied, one
 started on `vertex_ai/claude-opus-5-5[1m]` stayed on it. So after a switch to a claude.ai account or a
-long-lived token, `claude-switch remote` types `/model` and the alias of its family at the prompt of each
-running session it reaches, in tmux and through the claude-switch-remote service outside it, and puts back the
-`model` of `settings.json`, which `/model` changes too: [switch.md](switch.md#the-model-of-a-gateway) says how.
-Four things don't follow:
+long-lived token, `claude-switch remote` types `/model` and the account's name for the same model at its version
+at the prompt of each running session it reaches, the alias of its tier where Claude Code runs that version there,
+else Anthropic's own name of it, in tmux and through the claude-switch-remote service outside it, and puts back
+the `model` of `settings.json`, which `/model` changes too: [switch.md](switch.md#the-model-of-a-gateway) says
+how. A session on a model the account doesn't serve gets nothing, and stops at its next request. Four things
+don't follow:
 
 - A turn already under way keeps the model it started with. Its next request fails on the gateway's model,
   and the session moves once it waits at its prompt, then carries on with `/after-switch`.

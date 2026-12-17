@@ -199,26 +199,18 @@ DEAD=0
 AUTO=""
 # Set when Claude Desktop stayed on its account because it runs this, one of its Code sessions for instance.
 DESKTOP_KEPT=""
-# The account the last route went to, and why, for the hook, the sessions it stayed for, and the model of the list when
-# no account that serves it had room.
+# The account the last route went to, and why, for the hook, and the sessions it stayed for.
 ROUTED_TO=""
 ROUTED_WHY=""
 ROUTED_HELD=""
-ROUTED_NONE=""
-# Set to rotation while automatic switching moves the machine, SWITCH_NAMES then holding usage.py models' answer: the
-# model of the list goes with the switch, in the names of the account it goes to. A switch by hand leaves it empty.
-SWITCH_MODE=""
-SWITCH_NAMES=""
 # The account file a switch to a login goes to, for the models the login runs on, see apply_models.
 MODELS_FILE=""
 # The model of settings.json before this run first changed it, and whether it did: the running sessions follow at the
-# end, see model_follow. MOVE_SESSIONS is set by a command that chooses by hand, use, NAME, add, auto, order, set and
-# group: where it changed the model, running sessions move to it (dev-ai's model sets, R10 to R12). Rotation's moves
-# keep each session's model where the account takes it.
+# end, see model_follow, each keeping its own model under the name of the account the machine is on (Lucas,
+# 2026-12-17: the model new sessions start on is theirs alone).
 MODEL_BEFORE=""
 MODEL_CHANGED=""
 MODEL_FOLLOWED=""
-MOVE_SESSIONS=""
 # Set by --dry-run. DRY is set in the run on a copy --dry-run makes, see cmd_dry_run, where nothing reaches claude.ai
 # in Chrome, Claude Desktop or the sessions. DRY_HOME is that copy, which goes at the end.
 DRY_RUN=""
@@ -388,7 +380,7 @@ A switch to a gateway key puts its entries in the env of ~/.claude/settings.json
 claude.ai account empties them again, which running sessions follow too. The model of
 settings.json new sessions start on follows the claude.ai account then: a model of the gateway
 there becomes the claude.ai one of its family, opus, fable, sonnet or haiku as its name says. A
-running session on a model of the gateway moves to its family too, at its empty prompt: claude-switch
+running session keeps its model, under the account's name for it, at its empty prompt: claude-switch
 types /model there in its tmux pane, or has the claude-switch-remote service do it outside tmux. A
 switch to an Anthropic API key also approves it for Claude Code, as Use custom API key in /config
 does. claude.ai in Chrome and Claude Desktop stay on their account. A gateway key settings.json
@@ -398,12 +390,13 @@ names instead.
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, list, the
 prompt and a switch say when it ends, with the claude-switch login that renews it.
 
-Automatic switching keeps the model of the list: the default model of its first account when that is a
-gateway key with one, else your own model, else Opus. It only goes to an account that serves that model
-at the same version, and writes it there under that account's own name. A switch by hand starts the
-default model of a gateway key that has one, and shows its rows of /model. Meanwhile your own model
-and rows of /model are kept aside, and come back once you switch to an account of yours by hand. A
-/model you pick while a gateway key is in use becomes the default model of that key.
+Automatic switching goes to the first account with room, whatever models it serves. Through a switch,
+automatic or by hand, each running session keeps its model, under the account's own name for it; one
+whose model the account doesn't serve stops at its next request. New sessions start on the default of
+the account: the default model of a gateway key that has one, which shows its rows of /model too, else
+your own. Meanwhile your own model and rows of /model are kept aside, and come back once the machine
+is on an account of yours again. A /model you pick while a gateway key is in use becomes the default
+model of that key.
 
 The best account with room is the first one with room in the order you set, with claude-switch order
 or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
@@ -1351,19 +1344,18 @@ follow_model() {
     model_follow "$before"
 }
 
-# A running session keeps its model whatever settings.json says (Claude Code 2.1.345): claude-switch remote moves each
-# one at its prompt, by /model (usage.py remote restore): to the new model of a switch by hand, else off a model the
-# account doesn't take, a gateway's left for a login to the claude.ai model of its family. BEFORE is the model of
-# settings.json before the switch, the one of a session that sent nothing yet. The account is the gateway key the
-# machine went to, none for an account of Anthropic's. BEFORE
+# A running session keeps its model whatever settings.json says (Claude Code 2.1.345), and keeps it through a switch:
+# claude-switch remote moves each one whose model the account takes under another name to that name, at its prompt,
+# by /model (usage.py remote restore), and leaves one whose model the account doesn't serve, which stops at its next
+# request. BEFORE is the model of settings.json before the switch, the one of a session that sent nothing yet. The
+# account is the gateway key the machine went to, none for an account of Anthropic's. BEFORE
 model_follow() {
     local account
     MODEL_FOLLOWED=yes
     [ -z "$DRY" ] && [ -x "$USAGE_HELPER" ] || return 0
     account=$(active_file 2>/dev/null || true)
     [ -n "$account" ] && is_gateway "$account" || account=""
-    "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} ${MOVE_SESSIONS:+--by-hand} 9>&- \
-        2>/dev/null || return 0
+    "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} 9>&- 2>/dev/null || return 0
     remote_follow
 }
 
@@ -1441,25 +1433,17 @@ write_models() {
     rm -f "$OWN_VALUES"
 }
 
-# The model and the rows of the /model picker the machine runs on FILE, which go in settings.json. A switch by hand: the
-# default model of a gateway key that has one, else yours. Automatic switching: the model of the list, in the name FILE
-# takes for it, which SWITCH_NAMES gives, "" for yours. With KEEP_MODEL, the model settings.json has. The rows of a
-# gateway key's picker, or none, else yours. FILE
+# The model and the rows of the /model picker the machine runs on FILE, which go in settings.json, at a switch by hand
+# and by rotation alike: the default model of a gateway key that has one, else yours. It is what new sessions start
+# on, nothing else (Lucas, 2026-12-17). With KEEP_MODEL, the model settings.json has. The rows of a gateway key's
+# picker, or none, else yours. FILE
 apply_models() {
-    local file=$1 model=own picker=own name
+    local file=$1 model=own picker=own
     [ -n "$file" ] && [ -f "$file" ] || return 0
     if is_gateway "$file"; then
         picker=$(jq -c '.model_picker // null' "$file")
         model=$(jq -c '.env.ANTHROPIC_DEFAULT_MODEL // "" | if . == "" then null else . end' "$file")
         [ "$model" != null ] || model=own
-    fi
-    if [ "$SWITCH_MODE" = rotation ] \
-        && name=$(jq -er --arg file "$file" '.names[$file] | strings' <<< "$SWITCH_NAMES" 2>/dev/null); then
-        if [ -z "$name" ]; then
-            model=own
-        else
-            model=$(jq -cn --arg name "$name" '$name')
-        fi
     fi
     [ -z "${KEEP_MODEL:-}" ] || model=$(settings_models | jq -c .model)
     write_models "$model" "$picker"
@@ -1500,7 +1484,7 @@ save_live_model() {
 
 # FILE PREVIOUS
 switch_to_key() {
-    local file=$1
+    local file=$1 before
     require_kept_key
     if [ "$(live_key || true)" = "$file" ]; then
         # A key put in settings.json some other way may never have been approved.
@@ -1510,8 +1494,12 @@ switch_to_key() {
         landed "$file" "$2"
         return 0
     fi
+    # The model new sessions started on before, for the sessions that sent nothing yet.
+    before=$(jq -r '.model // empty | strings' "$(settings_target)" 2>/dev/null) || before=""
     set_key_env "$file"
     apply_models "$file"
+    # Each running session keeps its model, under the name the key gives it.
+    model_follow "$before"
     CHANGED=yes
     landed "$file" "$2"
     note_switch
@@ -2669,7 +2657,7 @@ auto_on() {
 
 # A switch typed by hand turns automatic switching off in the group of the account chosen, and says so: the machine
 # stays there, also once that account runs out, until automatic switching is on again, which goes at once to the first
-# account with room that serves the model of the list. Lucas, 2026-12-16: "when a provider is manually selected by the
+# account with room. Lucas, 2026-12-16: "when a provider is manually selected by the
 # auto rotate should be disabled (and disabled in the ui as well automatically)". The hook and the timer go as with
 # claude-switch auto off, unless the other group rotates. FILE
 chosen_by_hand() {
@@ -2849,28 +2837,25 @@ existing_groups() {
     done
 }
 
-# Where GROUP stands, as protocol answers give it, with the model of its list, which its first account gives, what that
-# model is exactly there, and the ids of the accounts that serve it, in order: see usage.py models. GROUP
+# Where GROUP stands, as protocol answers give it: waiting is "" while its rotation is on and none of its accounts has
+# room, rotation then staying where it is (dev-ai's model sets, R13'), else null. GROUP
 group_state() {
-    local dir auto="" five="" ranking=kind files=() serving=() models='{}' current=$GROUP active
+    local dir auto="" five="" ranking=kind files=() current=$GROUP waiting=""
     dir=$(group_dir "$1")
     mapfile -t files < <(group_files "$1")
     [ ! -f "$dir/.auto" ] || auto=yes
     [ ! -f "$dir/.auto-5-hour" ] || five=yes
     ! own_order "$dir/.order" || ranking=own
-    if [ "${#files[@]}" -gt 0 ] && [ -x "$USAGE_HELPER" ]; then
-        active=$(active_file 2>/dev/null || true)
+    if [ -n "$auto" ] && [ "${#files[@]}" -gt 0 ] && [ -x "$USAGE_HELPER" ]; then
         group_settings "$1"
-        models=$("$USAGE_HELPER" models ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
-            --saved "$ACCOUNT_ORDER" "${files[@]}" 7>&- 2>/dev/null) || models='{}'
+        "$USAGE_HELPER" best --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) "${files[@]}" \
+            7>&- >/dev/null 2>&1 || waiting=yes
         group_settings "$current"
-        mapfile -t serving < <(jq -r '.serving[]?' <<< "$models" 2>/dev/null)
     fi
     jq -cn --arg name "$1" --arg active "$ACTIVE_GROUP" --arg auto "$auto" --arg five "$five" --arg order "$ranking" \
-        --argjson accounts "${#files[@]}" --argjson models "$models" \
-        --argjson serving "$(ids_of ${serving[@]+"${serving[@]}"})" '{name: $name, active: ($name == $active),
+        --argjson accounts "${#files[@]}" --arg waiting "$waiting" '{name: $name, active: ($name == $active),
             auto: ($auto != ""), five_hour: ($five != ""), order: $order, accounts: $accounts,
-            model: ($models.model // null), model_resolved: ($models.resolved // null), serving: $serving}'
+            waiting: (if $waiting == "" then null else "" end)}'
 }
 
 # The ids of the account files FILE..., in their order, as a JSON array. FILE...
@@ -3113,7 +3098,7 @@ cmd_auto() {
             fi
             printf 'Automatic switching is on%s: the machine goes to the best account with room, every 5 minutes while a session is open and as soon as a session meets a limit.\n' \
                 "$(in_group)"
-            # Only the group the machine is on rotates, at once, on the model of the list.
+            # Only the group the machine is on rotates, at once, keeping each session's model (R11').
             [ "$GROUP" != "$ACTIVE_GROUP" ] || route_and_say apply
             ;;
         off)
@@ -3195,15 +3180,15 @@ remote_holds() {
     printf '%s\n' "${names//$'\n'/, }"
 }
 
-# Puts the machine on the best account that has room, when the active one isn't that account, and says
-# so. ROUTED_TO and ROUTED_WHY tell where it went and why, ROUTED_HELD the sessions it stays for. Only an account that
-# serves the model of the list, the one its first account gives, at that same version, and the switch writes that model
-# in the names of the account it goes to, see usage.py models. With apply, the machine that stays takes that model too:
-# rotation turned on, a new order, a new default model. Fails when no account has room, ROUTED_NONE naming the model
-# of the list when other accounts have room but none that serves it. [apply]
+# Puts the machine on the best account that has room, the first in its order whatever models it serves, when the
+# active one isn't that account, and says so. ROUTED_TO and ROUTED_WHY tell where it went and why, ROUTED_HELD the
+# sessions it stays for. A move writes the default of the account it goes to, as a switch by hand does, and each
+# running session keeps its model (dev-ai's model sets, R8', R9'; Lucas, 2026-12-17). Where the machine stays nothing
+# changes, but with apply on an account held by hand, which takes its model. Fails when no account has room (R13').
+# [apply]
 route() {
-    local active best hold="" why models apply=${1:-}
-    ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD="" ROUTED_NONE=""
+    local active best hold="" why apply=${1:-}
+    ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
     # A group without an account has nothing to go to, and nothing to say about it.
     [ "${#GROUP_FILES[@]}" -gt 0 ] || return 1
     active=$(active_file || true)
@@ -3213,22 +3198,10 @@ route() {
     # No switch by hand holds while the 5-hour limit counts, not even one made before it did.
     [ ! -f "$FIVE_HOUR_FLAG" ] || rm -f "$HOLD"
     hold=$(held_file || true)
-    models=$("$USAGE_HELPER" models ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
-        --saved "$ACCOUNT_ORDER" "${GROUP_FILES[@]}" 2>/dev/null) || models='{}'
-    if ! best=$("$USAGE_HELPER" best --models ${hold:+--hold "$hold"} ${active:+--active "$active"} \
+    if ! best=$("$USAGE_HELPER" best ${hold:+--hold "$hold"} ${active:+--active "$active"} \
         --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" $(window_flag) \
         ${GROUP_FILES[@]+"${GROUP_FILES[@]}"}); then
-        if "$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
-            --saved "$ACCOUNT_ORDER" $(window_flag) "${GROUP_FILES[@]}" >/dev/null 2>&1; then
-            # Room elsewhere, on accounts that don't serve the model of the list: the machine stays, and says so.
-            ROUTED_NONE=$(jq -r '.model // empty' <<< "$models" 2>/dev/null || true)
-            if [ -n "$active" ]; then
-                read_account "$active"
-                notify_once "nothing-serves" "No account with room serves $ROUTED_NONE" "It stays on $LABEL until one of them has room again, or until you switch by hand."
-            fi
-        else
-            nothing_left
-        fi
+        nothing_left
         return 1
     fi
     # A hold ends with its account's room. One on a backup goes to the account it backs up once that one can take
@@ -3241,11 +3214,9 @@ route() {
         fi
     fi
     if [ "$best" = "$active" ]; then
-        # The model of the list where the machine stays, or the model of an account chosen by hand.
+        # The model of an account chosen by hand where the machine stays; rotation changes nothing there (R11', R12').
         if [ -n "$apply" ] && [ "$best" = "$hold" ]; then
             apply_models "$best"
-        elif [ -n "$apply" ]; then
-            SWITCH_MODE=rotation SWITCH_NAMES=$models apply_models "$best"
         fi
         return 0
     fi
@@ -3270,23 +3241,15 @@ route() {
     fi
     ROUTED_WHY=$why
     AUTO=yes
-    if [ "$best" = "$hold" ]; then
-        switch_to "$best" >> "$AUTO_LOG" 2>&1
-    else
-        SWITCH_MODE=rotation SWITCH_NAMES=$models switch_to "$best" >> "$AUTO_LOG" 2>&1
-    fi
+    switch_to "$best" >> "$AUTO_LOG" 2>&1
     AUTO=""
     printf 'Switched to %s: %s.\n' "$ROUTED_TO" "$ROUTED_WHY"
     notify "Switched to $ROUTED_TO" "$ROUTED_WHY.${DESKTOP_KEPT:+ Claude Desktop stays on its account: close it and run claude-switch $(printf '%q' "$ROUTED_TO") to bring it along.}"
 }
 
-# What a route that failed says: no account has room, or none that serves the model of the list.
+# What a route that failed says: no account has room.
 say_no_room() {
-    if [ -n "$ROUTED_NONE" ]; then
-        printf 'No account that serves %s has room now.\n' "$ROUTED_NONE"
-    else
-        printf 'No account has room now.\n'
-    fi
+    printf 'No account has room now.\n'
 }
 
 # route, and what came of it when the machine stays. [apply]
@@ -4048,8 +4011,8 @@ cmd_protocol() {
         ($env - $proxy - ["CLAUDE_CODE_OAUTH_TOKEN"]) as $models
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
-                "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "model-set", "auto-now",
-                "dry-run", "own-values"],
+                "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "session-models",
+                "auto-now", "dry-run", "own-values"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -4352,8 +4315,8 @@ cmd_dry_run() {
     fi
     file=$(jq -r '.dry.file // empty' <<< "$answer")
     model=$(jq -r '.dry.model // empty' <<< "$answer")
-    if ! { [ -x "$USAGE_HELPER" ] && sessions=$("$USAGE_HELPER" remote would --target="$model" ${file:+--account="$file"} \
-        --by-hand 7>&- 9>&- 2>/dev/null) && jq -e 'type == "array"' <<< "$sessions" >/dev/null 2>&1; }; then
+    if ! { [ -x "$USAGE_HELPER" ] && sessions=$("$USAGE_HELPER" remote would ${file:+--account="$file"} 7>&- 9>&- \
+        2>/dev/null) && jq -e 'type == "array"' <<< "$sessions" >/dev/null 2>&1; }; then
         sessions='[]'
     fi
     jq -r '.notes[]?' <<< "$answer" >> "$JSON_DIR/notes"
@@ -4363,10 +4326,9 @@ cmd_dry_run() {
 
 # Changes what the gateway key NAME holds besides its secret, each --field ID=VALUE, an empty VALUE taking it away: a
 # model name, as add takes them, models, the names of the models it serves, or model_picker, its rows of the /model
-# picker. The key in use has them in settings.json at once. Then the model that applies now is written there: with
-# automatic switching on in the group the machine is on, the model of its list, which the first account gives, the
-# machine moving to an account that serves it when that model changed; with it off, the default model of the key in
-# use. NAME --field ID=VALUE...
+# picker. The key in use has them in settings.json at once. With automatic switching on in the group the machine is
+# on, the machine first goes where rotation goes; then, on the key changed, its default model goes in settings.json
+# when that one changed, rotation on or off (dev-ai's model sets, D3), see settle_models. NAME --field ID=VALUE...
 cmd_set() {
     local usage_text="Usage: claude-switch set NAME --field ID=VALUE..." file pair field value var new removed='[]'
     local pairs=() before settle=rows
@@ -4428,19 +4390,18 @@ cmd_set() {
 }
 
 # The model that applies now goes in settings.json, after a change of the models of the key FILE: with automatic
-# switching on in the group the machine is on, the model of its list, the machine moving to an account that serves it
-# when needed; with it off and the machine on FILE, its rows of /model, and its default model when that one changed
-# (model) rather than its other names (rows). The model rotation wrote before it was turned off stays otherwise: the
-# default model of a key counts from a switch to it on (dev-ai, 2026-12-16: D3, D4). FILE model|rows
+# switching on in the group the machine is on, the machine moves first where it must. Then, with the machine on FILE,
+# its rows of /model, and its default model when that one changed (model) rather than its other names (rows), by hand
+# or by rotation alike (dev-ai, 2026-12-16: D3). Another key keeps its default for a switch to it (D4). FILE model|rows
 settle_models() {
     local active
     use_group "$ACTIVE_GROUP"
+    ! auto_on || route apply || true
     active=$(active_file || true)
-    if auto_on; then
-        route apply || true
-    elif [ -n "$active" ] && [ "$active" = "$1" ] && [ "$2" = model ]; then
+    [ -n "$active" ] && [ "$active" = "$1" ] || return 0
+    if [ "$2" = model ]; then
         apply_models "$active"
-    elif [ -n "$active" ] && [ "$active" = "$1" ]; then
+    else
         KEEP_MODEL=yes apply_models "$active"
     fi
 }
@@ -4541,7 +4502,7 @@ cmd_group() {
 # was on when it left the group, else the first of the group's order. An empty group is refused: the machine would
 # stay on an account of the other group, whose entries the next switch would save. GROUP
 group_use() {
-    local target="" active last models=""
+    local target="" active last
     require_group "$1"
     use_group "$1"
     [ "${#GROUP_FILES[@]}" -gt 0 ] || fail empty "The group $1 has no account, nothing changed. Add one to it first."
@@ -4551,13 +4512,10 @@ group_use() {
         printf 'The machine is on %s, of the group %s, already.\n' "$LABEL" "$1"
     else
         if auto_on && [ -x "$USAGE_HELPER" ]; then
-            # With rotation on in GROUP, its first account with room that serves the model of its list, on that model.
+            # With rotation on in GROUP, its first account with room (dev-ai's model sets, R8').
             "$USAGE_HELPER" read --max-age 240 --timeout 10 "${GROUP_FILES[@]}" 7>&- 2>/dev/null || true
-            models=$("$USAGE_HELPER" models --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" \
-                "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || models=""
-            target=$("$USAGE_HELPER" best --models --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" \
+            target=$("$USAGE_HELPER" best --order "$(auto_order | tr ' ' ,)" --saved "$ACCOUNT_ORDER" \
                 $(window_flag) "${GROUP_FILES[@]}" 7>&- 2>/dev/null) || target=""
-            [ -n "$target" ] || models=""
         fi
         if [ -z "$target" ]; then
             last=$(head -n 1 "$GROUP_DIR/$LAST" 2>/dev/null || true)
@@ -4570,11 +4528,7 @@ group_use() {
             ordered_accounts
             target=${ORDERED[0]}
         fi
-        if [ -n "$models" ]; then
-            SWITCH_MODE=rotation SWITCH_NAMES=$models switch_to "$target"
-        else
-            switch_to "$target"
-        fi
+        switch_to "$target"
         use_group "$1"
     fi
     active=$(active_file || true)
@@ -5012,12 +4966,6 @@ if [ -n "$DRY_RUN" ] && [ "${1:-}" != own ]; then
     cmd_dry_run "$@"
     exit 0
 fi
-# A choice by hand moves the running sessions to a model it changed.
-case ${1:-} in
-    "" | list | login | refresh | key | rename | backup | delete | watch | hook | renew | own) ;;
-    *) MOVE_SESSIONS=yes ;;
-esac
-
 case ${1:-} in
     "")
         if [ -t 0 ] && [ -t 1 ] && [ -z "$JSON" ]; then

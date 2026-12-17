@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Usage: test-model-sets.py SCRIPT USAGE [CASES]. The cases of model sets that dev-ai shares with claude-switch: what
 follows an event on a list of accounts, as dev-ai's decision function answers it (dev_ai_providers/model_sets.py,
-written by `python -m dev_ai_providers.model_sets cases` into tests/fixtures/model_sets/cases.json). This copy comes
-from dev-ai's commit 9a7157c8. Each case that names claude-switch in its "for" gets a scratch HOME where its list is,
-its event goes through claude-switch's own command, and what follows is compared with what the case expects: the
-account in use, rotation, the model of settings.json, the model of the list, what it is exactly and the accounts that
-serve it, as list --json gives them, the model the notice of a wait names, the order, the keys' own models, a refusal,
-and the words of a switch by hand that turned rotation off. A list of gateway keys alone runs in both groups.
+written by `python -m dev_ai_providers.model_sets cases` into tests/fixtures/model_sets/cases.json, format 2). This copy
+comes from dev-ai's commit c5862ac4. Each case that names claude-switch in its "for" gets a scratch HOME where its list
+is, its event goes through claude-switch's own command, and what follows is compared with what the case expects: the
+account in use, rotation, the model of settings.json, whether rotation waits with no account that has room, as list
+--json gives it, the order, the keys' own models, a refusal, and the words of a switch by hand that turned rotation
+off. A list of gateway keys alone runs in both groups.
 
 A case's list is a group: its entries in their order are an order of your own, its rotation the group's automatic
 switching, the entry in use the account the machine is on, its model settings.json's model, the person's own model
@@ -275,19 +275,6 @@ def event_of(case, group):
     raise ValueError(f"no command for the event {kind}")
 
 
-def waiting_of(said, notices, list_model):
-    """The model claude-switch says it waits for, from what it printed or a desktop notice: the model it names, the
-    model of the list when it says no account has room at all, None when it waits for nothing."""
-    for line in said.splitlines() + notices.splitlines():
-        for start, end in (("No account that serves ", " has room now."), ("No account with room serves ", "\t")):
-            if start in line:
-                rest = line.split(start, 1)[1]
-                return rest.split(end, 1)[0] if end in rest else rest.strip()
-        if "No account has room now." in line or "No Claude account has room" in line:
-            return list_model
-    return None
-
-
 def run_case(case, group, templates):
     """The differences between what CASE expects and what claude-switch did, in GROUP: [] when none."""
     try:
@@ -296,7 +283,6 @@ def run_case(case, group, templates):
         return [f"setup: {error}"]
     command, stdin = event_of(case, group)
     status, said, answer = claude_switch(home, *command, stdin=stdin)
-    notices = (home / "notices").read_text() if (home / "notices").exists() else ""
     words = said + ((answer or {}).get("message") or "")
     _, listed_text, listed = claude_switch(home, "list", "--json", "--all-groups")
     if listed is None:
@@ -308,10 +294,7 @@ def run_case(case, group, templates):
         "in_use": name_of.get(listed["active"], listed["active"]),
         "rotation": state["auto"],
         "model": settings.get("model"),
-        "list_model": state["model"],
-        "resolved": state["model_resolved"],
-        "serving": [name_of.get(ident, ident) for ident in state["serving"]],
-        "waiting": waiting_of(words, notices, state["model"]),
+        "waiting": state.get("waiting"),
         "order": [account["name"] for account in listed["accounts"] if account.get("group", "own") == group],
     }
     expect = case["expect"]

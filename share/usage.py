@@ -31,15 +31,9 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
     usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
                                           the accounts in the order the best one is taken from, one a line
-    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] [--models] FILE...
-                                          the account the machine should be on, exit 1 when none has room. With
-                                          --models, among the accounts that serve the model of the list alone
-    usage.py models [--active FILE] [--order KIND,...] [--saved PATH] FILE...
-                                          the model of the list FILE... make, as JSON: the default model of its
-                                          first account, a gateway key's, else the person's own, else opus; what it
-                                          is exactly there; the accounts that serve it at that same version, each
-                                          with the name it takes for it, "" where it writes none: the person's own
-                                          model, or Claude Code's own default where no account gives one
+    usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] FILE...
+                                          the account the machine should be on, the first with room in that order,
+                                          whatever models it serves; exit 1 when none has room
     usage.py learn [--since MS]           keep what each tier of Claude Code resolves to on Anthropic's own
                                           accounts: the newest model of each tier the main thread of a running
                                           session asked for since MS, a time in milliseconds, under Anthropic's
@@ -52,16 +46,17 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           what list --json says of each account, from the readings kept, as a JSON
                                           array: its kind, what a person reads of it, whether it has room and why
                                           not, its limits or its budget, when it was read, never a secret
-    usage.py remote save [--model BEFORE] remember the running sessions before a switch to another claude.ai
+    usage.py remote save [--model BEFORE] [--account FILE]
+                                          remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them, and those Claude Code keeps no record of whose waiter waits. Bind
                                           Ctrl+X Ctrl+Q to /remote-control and Ctrl+X Ctrl+R to /after-switch in
                                           ~/.claude/keybindings.json, and write /after-switch, a skill of Claude
                                           Code, when it isn't there or is an earlier version's.
-                                          With --model, once the machine left a gateway for a claude.ai login or a
-                                          long-lived token, remember every running session for restore to move off
-                                          the gateway's model, with BEFORE, the model of settings.json before the
-                                          switch, and the one settings.json has now
+                                          With --model, once a switch left the machine on another account, FILE
+                                          for a gateway key, remember every running session for restore to keep its
+                                          model under that account's name for it, with BEFORE, the model of
+                                          settings.json before the switch, and the one settings.json has now
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
                                           Remote Control there and turned it off, and the session takes keys: at its
                                           prompt, idle or with a command of its own running in the background, or
@@ -72,12 +67,13 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           close with Escape the dialog of Remote Control the key opened anyway.
                                           Elsewhere rename a session that was given a name on claude.ai once Remote
                                           Control is back, with the login of the account the machine is on.
-                                          After a switch that left a gateway, move each session on a model only the
-                                          gateway serves to the alias of its family a login serves, opus, fable,
-                                          sonnet or haiku, or default: type /model and the alias at its empty prompt
-                                          in its tmux pane, Yes in the dialog Claude Code opens first while the
-                                          conversation is cached, or have the service do it outside tmux, then put
-                                          back the model of settings.json, which /model changes too.
+                                          After a switch, move each session whose model the account takes under
+                                          another name to that name, at the same version, an alias where the account
+                                          resolves it so: type /model and the name at its empty prompt in its tmux
+                                          pane, Yes in the dialog Claude Code opens first while the conversation is
+                                          cached, or have the service do it outside tmux, then put back the model of
+                                          settings.json, which /model changes too. A session on a model the account
+                                          doesn't serve is left as it is: it stops at its next request.
                                           Then hand /after-switch to the waiter of every session at its prompt, or
                                           press Ctrl+X Ctrl+R the same way where no waiter waits, so it shows its last
                                           reply again, or carries on with the work a usage limit stopped, and after a
@@ -229,10 +225,10 @@ EARLIER_MESSAGES = {"25d2d7ee3973259294e9cbaa9d8698e1f42c55cc5c0e9edad87374dcade
 # The claude-switch-remote service, which runs as root: only root can press a key in a session outside tmux.
 REMOTE_SOCKET = os.environ.get("CLAUDE_SWITCH_REMOTE_SOCKET") or "/run/claude-switch-remote.sock"
 # Once the machine left a gateway for a claude.ai login or a long-lived token, a running session on a model only the
-# gateway serves moves to the model of its family the login serves, as the model of settings.json does: /model and its
-# alias, typed at the session's prompt. Claude Code keeps a session's model whatever settings.json says (2.1.345). The
-# aliases it resolves itself stay, and so do Anthropic's claude- models. The alias goes without [1m]: Opus 5.5 and
-# Sonnet 5.5 have the longer context of their own, and what is typed stays letters, which no dialog takes for an answer.
+# gateway serves moves to the login's name for that model at its version: /model and that name, typed at the session's
+# prompt. Claude Code keeps a session's model whatever settings.json says (2.1.345). The aliases it resolves itself
+# stay, and so do Anthropic's claude- models. The name goes without [1m]: Opus 5.5 and Sonnet 5.5 have the longer
+# context of their own.
 FAMILIES = ("opus", "fable", "sonnet", "haiku")
 ALIASES = ("default", "best", "opusplan") + FAMILIES
 SETTINGS = HOME / ".claude" / "settings.json"
@@ -826,7 +822,6 @@ TIER_ENV = {family: f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL" for family in FA
 MODEL_ASIDE = STORE / ".own-model"
 # The person's own model and modelPicker a program gave (own) while none is kept aside: each the value and what
 # settings.json held then, which counts until settings.json holds another value than then.
-OWN_VALUES = STORE / ".own-values"
 LEARNED = STORE / ".anthropic.json"
 
 
@@ -939,43 +934,6 @@ def learned_models():
     return {tier: data[tier] for tier in FAMILIES if isinstance(data.get(tier), str) and data[tier]}
 
 
-def own_model():
-    """The person's own model: the one claude-switch keeps aside while it has another in settings.json, else the one
-    there, or the one a program gave while settings.json still holds what it did then. None for none."""
-    aside = load(MODEL_ASIDE)
-    data = aside if isinstance(aside, dict) else load(os.path.realpath(SETTINGS))
-    model = data.get("model") if isinstance(data, dict) else None
-    given = load(OWN_VALUES) if not isinstance(aside, dict) else None
-    entry = given.get("model") if isinstance(given, dict) else None
-    if isinstance(entry, dict) and entry.get("seen") == model:
-        model = entry.get("value")
-    return model.strip() if isinstance(model, str) and model.strip() else None
-
-
-def list_model(account):
-    """The model of a list whose first account is ACCOUNT, and where it comes from: default, the default model of a
-    gateway key; own, the person's own model; none, Claude Code's default on every plan and on the Anthropic API, opus
-    (code.claude.com/docs/en/model-config, 2026-12-16). A model of default is that default too."""
-    default = default_model_of(account)
-    if default:
-        return default, "default"
-    own = own_model()
-    if own and without_longer(own) != "default":
-        return own, "own"
-    return "opus", "none"
-
-
-def resolved_on(account, model, learned):
-    """What MODEL is exactly on ACCOUNT: an alias through the gateway key's own name for its tier, else what Claude Code
-    asked Anthropic for, LEARNED, None while that isn't known. Any other name is itself."""
-    if not is_alias(model):
-        return model
-    tier = tier_of(model)
-    if not first_party(account) and key_env(account).get(TIER_ENV[tier]):
-        return key_env(account)[TIER_ENV[tier]]
-    return learned.get(tier)
-
-
 def names_haiku(account):
     """True when the gateway key ACCOUNT says where Claude Code's background work goes, its Haiku."""
     env = key_env(account)
@@ -984,85 +942,43 @@ def names_haiku(account):
     return any(tier_of(name) == "haiku" for name in gateway_names(account) or ())
 
 
-def served_name(account, model, source, resolved, learned):
-    """The name ACCOUNT, not the first of its list, takes for MODEL, the model of the list, from SOURCE, which RESOLVED
-    is exactly, None while that isn't known: "" where the person's own model is it already, or where MODEL is Claude
-    Code's own default, SOURCE none, on an account of Anthropic's or on a key that resolves it alike and has no default
-    model, else the name to write in settings.json, an alias where ACCOUNT resolves it to that same model, which running
-    sessions follow by themselves. None when ACCOUNT doesn't serve MODEL at that version, and when MODEL is Claude Code's
-    own default and ACCOUNT one of Anthropic's that resolves it to another version."""
+def served_name(account, model, learned):
+    """The name ACCOUNT gives MODEL, the model a running session runs, at its version, with LEARNED what Claude Code
+    asked Anthropic for: MODEL itself where ACCOUNT takes that name, an alias where ACCOUNT resolves it to that same
+    model, else ACCOUNT's own name for that version. None where ACCOUNT doesn't serve it at that version."""
     tier = tier_of(model)
     longer = LONGER if model.strip().endswith(LONGER) and tier in ("opus", "sonnet") else ""
     alias = (model if is_alias(model) and without_longer(model) != "default" else tier + longer) if tier else None
     env = {} if first_party(account) else key_env(account)
     names = None if first_party(account) else gateway_names(account)
-    name = None
     if env.get("ANTHROPIC_MODEL"):
         # ANTHROPIC_MODEL goes before the model of settings.json: the key runs that model alone.
-        pinned = env["ANTHROPIC_MODEL"]
-        if same_model(pinned, resolved) or resolved is None and tier is not None and tier_of(pinned) == tier:
-            name = model
-    elif names is None:
+        return model if same_model(env["ANTHROPIC_MODEL"], model) else None
+    if names is None:
         # Anthropic's own names, on its own accounts or through a gateway that takes Claude Code's names as they are.
-        if tier is not None:
-            here = learned.get(tier)
-            if not is_alias(model) and bare_name(model) == without_longer(model).lower():
-                # Anthropic's own name for that model already.
-                name = model
-            elif resolved is None or here is None and is_alias(model) or same_model(here, resolved):
-                name = alias
-            elif name_parts(resolved)[1]:
-                name = "claude-%s-%s%s" % (tier, "-".join(str(number) for number in name_parts(resolved)[1]), longer)
-    elif tier is not None:
-        # Claude Code's background work goes to the key's Haiku, which it must name.
-        if names_haiku(account):
-            own = env.get(TIER_ENV[tier])
-            if model in names:
-                # The same name there: running sessions keep it.
-                name = model
-            elif own and (resolved is None or same_model(own, resolved)):
-                name = alias
-            else:
-                name = next((each for each in names if (same_model(each, resolved) if resolved is not None
-                                                        else tier_of(each) == tier)), None)
-    else:
-        name = model if model in names else next((each for each in names if same_model(each, model)), None)
-    if name is None:
+        if tier is None:
+            return None
+        here = learned.get(tier)
+        if not is_alias(model) and bare_name(model) == without_longer(model).lower():
+            # Anthropic's own name for that model already.
+            return model
+        if here is None and is_alias(model) or same_model(here, model):
+            return alias
+        if name_parts(model)[1]:
+            return "claude-%s-%s%s" % (tier, "-".join(str(number) for number in name_parts(model)[1]), longer)
         return None
-    if source == "none" and first_party(account):
-        # Claude Code's own default runs there, on an Enterprise plan the organization's default model, which a model
-        # in settings.json would go before (code.claude.com/docs/en/model-config, 2026-12-16): nothing is written. So
-        # an account whose Opus is another version than the first account's doesn't serve the list, as rotation there
-        # would change the version (dev-ai, 2026-12-16).
-        return "" if name == alias else None
-    if name == model and (source == "own" or source == "none" and not default_model_of(account)):
-        return ""
-    return name
-
-
-def models_of_list(files, accounts, now, order, active, saved):
-    """The model of the list FILES make in their order, the first account's, and the accounts that serve it."""
-    ranked = [file for file in prioritized(files, accounts, now, order, active, saved) if accounts.get(file)]
-    if not ranked:
-        return {"first": None, "model": None, "source": None, "resolved": None, "serving": [], "names": {}}
-    first = ranked[0]
-    model, source = list_model(accounts[first])
-    learned = learned_models()
-    resolved = resolved_on(accounts[first], model, learned)
-    names = {first: "" if source in ("own", "none") else model}
-    for file in ranked[1:]:
-        name = served_name(accounts[file], model, source, resolved, learned)
-        if name is not None:
-            names[file] = name
-    return {"first": first, "model": model, "source": source, "resolved": resolved,
-            "serving": [file for file in ranked if file in names], "names": names}
-
-
-def command_models(arguments):
-    accounts = {file: load(file) for file in arguments.files}
-    print(json.dumps(models_of_list(arguments.files, accounts, now_ms(), parse_order(arguments.order), arguments.active,
-                                    saved_order(arguments.saved))))
-    return 0
+    if tier is not None:
+        # Claude Code's background work goes to the key's Haiku, which it must name.
+        if not names_haiku(account):
+            return None
+        if model in names:
+            # The same name there: running sessions keep it.
+            return model
+        own = env.get(TIER_ENV[tier])
+        if own and same_model(own, model):
+            return alias
+        return next((each for each in names if same_model(each, model)), None)
+    return model if model in names else next((each for each in names if same_model(each, model)), None)
 
 
 def command_learn(arguments):
@@ -1123,11 +1039,6 @@ def command_best(arguments):
     ranked = [file for file in prioritized(list(accounts), accounts, now, order, arguments.active,
                                            saved_order(arguments.saved))
               if accounts[file] and usable(file, accounts[file], now, window, shared.get(file, ()))]
-    if arguments.models:
-        # Only an account that serves the model of the list, the one its first account gives, at that same version.
-        serving = models_of_list(list(accounts), accounts, now, order, arguments.active,
-                                 saved_order(arguments.saved))["serving"]
-        ranked = [file for file in ranked if file in serving]
     if not ranked:
         return 1
     print(ranked[0])
@@ -1952,25 +1863,12 @@ def tell(entry):
     return prompt_of(pane, entry.get("pid")) is not None and press_chord(pane, "C-r")
 
 
-def login_alias(model):
-    """The alias of /model that takes the place of MODEL, a model only a gateway serves, on a claude.ai login: the first
-    family of opus, fable, sonnet and haiku its name holds, or default for a name that holds none. None for an alias
-    Claude Code resolves itself and for a claude- model of Anthropic's, which stay, and for no model."""
-    if not isinstance(model, str) or not model.strip():
-        return None
-    name = model.strip()
-    if name.endswith("[1m]"):
-        name = name[:-len("[1m]")]
-    if name in ALIASES or name.startswith("claude-"):
-        return None
-    return next((family for family in FAMILIES if family in name.lower()), "default")
-
-
 def serves_name(account, name):
     """True when ACCOUNT takes the model NAME as it is: an alias of Claude Code anywhere, which resolves there; a model of
     Anthropic's, claude-..., on an account of Anthropic's, None, and on a gateway key that names no model; on any other
-    gateway key one of its names, or that same model at that version for a name without a gateway's route, which is
-    what a session's alias was asked as on Anthropic's accounts. A gateway's route is its own."""
+    gateway key one of its names. A key that serves a model of Anthropic's under a name of its own takes that name
+    instead, see served_name (Lucas, 2026-12-17: "if with subscription is claude-sonnet-5.5 it will change to
+    vertex.../claude-sonnet-5.5"), and a gateway's route is its own."""
     if not isinstance(name, str) or not name.strip():
         return False
     if is_alias(name):
@@ -1979,37 +1877,33 @@ def serves_name(account, name):
     text = without_longer(name).lower()
     if names is None:
         return text.startswith("claude-")
-    if "/" not in text and any(same_model(text, known) for known in names):
-        return True
     return text in (without_longer(known).lower() for known in names)
 
 
-def same_target(first, second):
-    """True when FIRST and SECOND, models of settings.json, None for none, Claude Code's default, are one model: an
-    alias and any name of its tier alike, other names at one version."""
-    first = first if isinstance(first, str) and first.strip() else "default"
-    second = second if isinstance(second, str) and second.strip() else "default"
-    if is_alias(first) or is_alias(second):
-        return tier_of(first) is not None and tier_of(first) == tier_of(second)
-    return same_model(first, second)
-
-
-def model_target(running, target, account=None, move=False):
+def model_target(running, account=None):
     """The model a running session that runs RUNNING moves to by /model once a switch left the machine on ACCOUNT, None
-    for one of Anthropic's, with TARGET the model of settings.json, the one new sessions start on, None for none. None
-    where the session stays. A switch by hand that changed that model, MOVE, moves each session to it, but one that runs
-    it already under a name ACCOUNT takes, an alias of its tier too (dev-ai's model sets, R10, and Lucas's Q6).
-    Otherwise a session keeps its model where ACCOUNT takes it as it is, and moves to the alias of its family where
-    ACCOUNT doesn't, Claude Code's default for a model that is no Claude. A session that sent nothing runs on Claude
-    Code's default, RUNNING None."""
-    target = target.strip() if isinstance(target, str) and target.strip() else None
+    for one of Anthropic's, None where the session stays. The model new sessions start on is theirs alone: no switch,
+    by hand or by rotation, moves a running session to it (Lucas, 2026-12-17). A session keeps its model at its
+    version (dev-ai's model sets, R9', Q2): as it is where ACCOUNT takes it so, else under the name ACCOUNT gives it,
+    see served_name, an alias where ACCOUNT resolves that one to it, and left as it is where ACCOUNT doesn't serve it,
+    a model that is no Claude on a claude.ai account, or another version: it stops at its next request. The name goes
+    without [1m]: Opus 5.5 and Sonnet 5.5 have the longer context of their own. A session that sent nothing runs on
+    Claude Code's default, RUNNING None."""
     running = running.strip() if isinstance(running, str) and running.strip() else None
-    if move and target is not None:
-        current = running or "default"
-        return None if same_target(current, target) and serves_name(account, current) else target
     if running is None or serves_name(account, running):
         return None
-    return login_alias(running) or tier_of(running) or "default"
+    name = served_name(account if isinstance(account, dict) else {}, running, learned_models())
+    return without_longer(name) if name and without_longer(name) != without_longer(running) else None
+
+
+def stops(running, account=None):
+    """True when a running session that runs RUNNING stops at its next request once a switch left the machine on
+    ACCOUNT, None for one of Anthropic's: ACCOUNT doesn't serve that model at that version, so nothing is typed there
+    (Lucas, 2026-12-17: "simply pause the session and let it paused in breaking state"). False for a session that sent
+    nothing, RUNNING None."""
+    running = running.strip() if isinstance(running, str) and running.strip() else None
+    return running is not None and not serves_name(account, running) \
+        and served_name(account if isinstance(account, dict) else {}, running, learned_models()) is None
 
 
 def transcript_of(session):
@@ -2234,14 +2128,12 @@ def command_remote_save(arguments):
     /after-switch, and writes /after-switch when it isn't there: Claude Code reads both before the sessions are idle
     again. With --model, once a switch changed the account or the model, each running session is remembered to follow,
     with the model settings.json had before, BEFORE, the one the switch gave it, and the account it went to, --account,
-    a file of the store, none for one of Anthropic's: to the new model where --by-hand changed it, else off a model the
-    account doesn't take, see model_target. A session the switch didn't otherwise remember gets /after-switch only once
-    an error stopped its turn since."""
+    a file of the store, none for one of Anthropic's: to its own model under that account's name for it, see
+    model_target. A session the switch didn't otherwise remember gets /after-switch only once an error stopped its turn
+    since."""
     now = now_ms()
     following = arguments.model is not None
     target = settings_model() if following else False
-    move = bool(arguments.by_hand) and isinstance(target, (str, type(None))) \
-        and not same_target(arguments.model or None, target)
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = {entry.get("pid"): entry for entry in (load(REMOTE) or {}).get("sessions", []) if isinstance(entry, dict)}
@@ -2259,7 +2151,7 @@ def command_remote_save(arguments):
             if following:
                 kept[session.get("pid")].update(model="due", before=arguments.model or None, target=target,
                                                 model_since=now, alias=None, model_typed=None, model_tries=0,
-                                                move=move, account=arguments.account or None)
+                                                account=arguments.account or None)
         # The sessions Claude Code keeps no record of, those of Yep Anywhere for instance, known by their waiter alone:
         # no Remote Control or model of theirs to bring back.
         for session in waiters():
@@ -2293,28 +2185,27 @@ def reached(session):
 
 def command_remote_would(arguments):
     """What a switch that leaves the machine on --account, a file of the store, none for an account of Anthropic's,
-    with --target the model of settings.json, would do to the running sessions, as a JSON array: each one's name,
-    where it runs, terminal, or yep-anywhere for a session Claude Code keeps no record of, known by its waiter alone,
-    whether claude-switch reaches it to type /model there, the model it runs and the one it would move to, null where it
-    stays, as model_target has them after a switch by hand, --by-hand, or by rotation. settings.json holds the model
-    before the switch. Nothing changes."""
+    would do to the running sessions, as a JSON array: each one's name, where it runs, terminal, or yep-anywhere for a
+    session Claude Code keeps no record of, known by its waiter alone, whether claude-switch reaches it to type /model
+    there, the model it runs and the one it would move to, null where it stays, as model_target has them after any
+    switch, and whether it stops at its next request, see stops. settings.json holds the model before the switch.
+    Nothing changes."""
     account = load(arguments.account) if arguments.account else None
     account = account if isinstance(account, dict) else None
     before = settings_model()
     before = before if isinstance(before, str) else None
-    move = bool(arguments.by_hand) and not same_target(before, arguments.target)
     sessions, recorded = [], set()
     for session in running_sessions():
         recorded.add(session.get("pid"))
         running = running_model(session, before)
         sessions.append({"name": name_of(session), "where": "terminal", "reached": bool(reached(session)),
-                         "from": running, "to": model_target(running, arguments.target, account, move)})
+                         "from": running, "to": model_target(running, account), "stops": stops(running, account)})
     for session in waiters():
         if session.get("pid") in recorded:
             continue
         running = running_model(session, before)
         sessions.append({"name": name_of(session), "where": "yep-anywhere", "reached": False, "from": running,
-                         "to": model_target(running, arguments.target, account, move)})
+                         "to": model_target(running, account), "stops": stops(running, account)})
     print(json.dumps(sessions))
     return 0
 
@@ -2375,8 +2266,7 @@ def model_step(entry, session, now):
     elif alias is None or entry.get("model_seen") != session.get("statusUpdatedAt"):
         # What the session runs on, read again whenever its status changed: a turn may have moved it meanwhile.
         account = load(entry["account"]) if isinstance(entry.get("account"), str) else None
-        alias = model_target(running_model(session, entry.get("before")), entry.get("target"),
-                             account if isinstance(account, dict) else None, entry.get("move") is True)
+        alias = model_target(running_model(session, entry.get("before")), account if isinstance(account, dict) else None)
         entry.update(alias=alias, model_seen=session.get("statusUpdatedAt"))
     if alias is None:
         return "kept"
@@ -2543,12 +2433,11 @@ def main(argv):
         command = commands.add_parser(name)
         command.add_argument("--five-hour", action="store_true")
         command.add_argument("files", nargs="*")
-    for name in ("best", "order", "models"):
+    for name in ("best", "order"):
         command = commands.add_parser(name)
         if name == "best":
             command.add_argument("--hold")
             command.add_argument("--five-hour", action="store_true")
-            command.add_argument("--models", action="store_true")
         command.add_argument("--active")
         command.add_argument("--order", default=",".join(KINDS))
         command.add_argument("--saved")
@@ -2567,16 +2456,14 @@ def main(argv):
     remote.add_argument("step", choices=("save", "restore", "held", "would"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--model")
-    remote.add_argument("--target")
     remote.add_argument("--account")
-    remote.add_argument("--by-hand", action="store_true")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
         return {"save": command_remote_save, "restore": command_remote_restore, "held": command_remote_held,
                 "would": command_remote_would}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
-            "accounts": command_accounts, "models": command_models, "learn": command_learn}[arguments.command](arguments)
+            "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

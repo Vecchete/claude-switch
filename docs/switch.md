@@ -205,22 +205,25 @@ with it: the session starts another one when it runs again, and its next message
 ### The model of a gateway
 
 A switch that leaves a [gateway key](gateway-keys.md) for a claude.ai account or a long-lived token gives the
-`model` of `settings.json` the claude.ai model of its family. A running session keeps the model it runs on,
-whatever `settings.json` says, and its next request on a model only the gateway serves fails with `There's an
+`model` of `settings.json` yours, by hand or automatic, see [auto.md](auto.md#the-model-of-each-session), and the
+claude.ai model of its family where yours is one only a gateway serves. A running session keeps the model it runs
+on, whatever `settings.json` says, and its next request on a model only the gateway serves fails with `There's an
 issue with the selected model`. So `claude-switch remote` moves the running sessions too, after that switch, after
-the removal of the key in use, and after a switch between two claude.ai accounts.
+the removal of the key in use, after a switch between two claude.ai accounts and after one between two keys.
 
 It reads the model each session runs on in its transcript: the model of the last request of the conversation, or
 the one a `/model` there set since. For a session that sent nothing yet, the model it was started with, or the one
-`settings.json` had before the switch. A model only a gateway serves takes the alias of its family, the first of
-`opus`, `fable`, `sonnet` and `haiku` its name holds, or `default` when it holds none:
-`vertex_ai/claude-opus-5-5` becomes `opus`, `router/auto` becomes `default`. An alias of Claude Code and a `claude-`
-model of Anthropic's stay as they are, so a switch between two claude.ai accounts changes no session's model.
+`settings.json` had before the switch. A session keeps that model at its version (dev-ai's model sets, R9'): a
+model only a gateway serves takes the name the account gives it, the alias of its tier where Claude Code runs that
+version there, `opus` for `vertex_ai/claude-opus-5-5` where Anthropic's Opus is 5.5, else Anthropic's own name of
+that version, `claude-opus-5-5`. A model the account doesn't serve, `openai/gpt-6.2-sol` or `router/auto` on a
+claude.ai account, gets nothing: the session stops at its next request, `There's an issue with the selected
+model`, and `/model` in it picks one of the account. An alias of Claude Code and a `claude-` model of Anthropic's
+stay as they are, so a switch between two claude.ai accounts changes no session's model.
 
-Once the session waits at its prompt, with nothing typed there, claude-switch types `/model` and the alias, then
+Once the session waits at its prompt, with nothing typed there, claude-switch types `/model` and the name, then
 Enter, and says Yes in the dialog Claude Code opens first while the conversation is cached for the model it leaves.
-The alias goes without `[1m]`: Opus 5.5 and Sonnet 5.5 have the longer context of their own, and what is typed
-stays letters, which no dialog takes for an answer.
+The name goes without `[1m]`: Opus 5.5 and Sonnet 5.5 have the longer context of their own.
 
 - In tmux, it types in the pane of the session. When the prompt holds text, not a hint of Claude Code's, it takes
   back what it typed, sends nothing, and tries again a little later.
@@ -235,21 +238,18 @@ carries on. After a switch to another claude.ai account every session gets it, a
 names the sessions whose model claude-switch couldn't change, outside tmux without the service, or with text left
 at the prompt for 15 minutes: `/model` in them picks one of the account.
 
-### A new model, chosen by hand
+### A new default
 
-A choice you make, `claude-switch NAME`, `use`, `auto on`, `order`, `set` or `group use`, can change the model new
-sessions start on: a switch to a gateway key with a [default model](protocol.md#set) of its own, or the model of a
-list that rotation goes back to. The running sessions then move to that model too, as above, at their empty
-prompt: `/model` and the model `settings.json` has now, `openai/gpt-6.2-sol` say. A session on that model already
-stays, and so does one on an alias of its tier. Where the choice keeps the model under another name, the claude.ai
-alias of a gateway's model for instance, each session keeps its family, as above.
-
-A switch the timer or the hook makes keeps the model of the list, under the name of the account it goes to. A
-session stays where that account takes the model it runs on as it is: an alias anywhere, a model of Anthropic's on
-an account of Anthropic's, one of a gateway key's names on that key, or, for a name without a gateway's route, the
-same model at the same version, which is what an alias was asked as on Anthropic's accounts. Elsewhere it takes the
-alias of its family: `bedrock/claude-opus-5-5` on a key whose Opus is `vertex_ai/claude-opus-5-5` becomes `opus`,
-since a gateway's route is its own.
+A choice you make, `claude-switch NAME`, `use`, `set` or `group use`, can change the model new sessions start on:
+a switch to a gateway key with a [default model](protocol.md#set) of its own, or a new default model of the key in
+use. That model is for new sessions alone (Lucas, 2026-12-17): the running sessions keep theirs, as above, whether
+you switch by hand or automatic switching does. A session stays where the account takes the model it runs on as it
+is: an alias anywhere, a model of Anthropic's on an account of Anthropic's, one of a gateway key's names on that
+key. Elsewhere it takes the account's name for the same model (Lucas, 2026-12-17: "if with subscription is
+claude-sonnet-5.5 it will change to vertex.../claude-sonnet-5.5"): `claude-sonnet-5-5` becomes `sonnet` on a key
+whose Sonnet is `vertex_ai/claude-sonnet-5-5`, and `bedrock/claude-opus-5-5` becomes `opus` on a key whose Opus is
+`vertex_ai/claude-opus-5-5`, since a gateway's route is its own. A session on a model the account doesn't serve
+gets nothing, as above.
 
 A program can ask what a choice would do to the running sessions before it makes it: see
 [`--dry-run`](protocol.md#what-an-act-would-do-dry-run).

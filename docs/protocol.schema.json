@@ -109,7 +109,7 @@
     },
     "group": {
       "type": "object",
-      "required": ["name", "active", "auto", "five_hour", "order", "accounts"],
+      "required": ["name", "active", "auto", "five_hour", "order", "accounts", "waiting"],
       "properties": {
         "name": {"type": "string", "minLength": 1},
         "active": {"type": "boolean"},
@@ -117,9 +117,7 @@
         "five_hour": {"type": "boolean"},
         "order": {"enum": ["own", "kind"]},
         "accounts": {"type": "integer", "minimum": 0},
-        "model": {"type": ["string", "null"]},
-        "model_resolved": {"type": ["string", "null"]},
-        "serving": {"type": "array", "items": {"type": "string"}}
+        "waiting": {"enum": ["", null]}
       }
     },
     "limit": {
@@ -303,15 +301,16 @@
       ]
     },
     "session": {
-      "description": "A running session an act would touch: where it runs, whether the switch reaches it to type /model there, the model it runs and the one it would move to, null where it stays.",
+      "description": "A running session an act would touch: where it runs, whether the switch reaches it to type /model there, the model it runs and the account's name for it it would move to, null where it stays, and whether it stops at its next request, the account not serving that model.",
       "type": "object",
-      "required": ["name", "where", "reached", "from", "to"],
+      "required": ["name", "where", "reached", "from", "to", "stops"],
       "properties": {
         "name": {"type": "string"},
         "where": {"enum": ["terminal", "yep-anywhere"]},
         "reached": {"type": "boolean"},
         "from": {"type": ["string", "null"]},
-        "to": {"type": ["string", "null"]}
+        "to": {"type": ["string", "null"]},
+        "stops": {"type": "boolean"}
       }
     },
     "would": {

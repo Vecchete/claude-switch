@@ -103,38 +103,36 @@ up none: `claude-switch backup TOKEN --of ACCOUNT` or `--none`, or `b` on its ro
 With a Max and an Ultra, each with its token as its backup, and the order Max, then Ultra: the machine is on Max,
 on its token while Max can't sign in, on Ultra or its token once Max is used up, and back on Max once it resets.
 
-### The model of the list
+### The model of each session
 
-Automatic switching keeps the model of the list, the one its first account gives: the default model of a gateway
-key that has one, see [gateway-keys.md](gateway-keys.md#what-a-key-holds), else your own `model` of
-`settings.json`, else Claude Code's own default, Opus on every plan and on the Anthropic API. It goes only to an
-account that serves that model at the same version, and writes it in `settings.json` under the name that account
-gives it: `opus` stays `opus` where both accounts resolve it to the same Opus, and a gateway's
-`vertex_ai/claude-opus-5-5` is `claude-opus-5-5` on a claude.ai account where `opus` is already a newer Opus. The
-default model of the account it goes to plays no part.
+Automatic switching goes to the first account with room in the order, whatever models it serves. A move writes in
+`settings.json` what a switch by hand there writes: new sessions start on the default of the account it goes to, the
+default model of a gateway key that has one, see [gateway-keys.md](gateway-keys.md#what-a-key-holds), else your own
+`model`, else Claude Code's own default, Opus on every plan and on the Anthropic API, which claude-switch writes
+nowhere: on an Enterprise plan the organization's default model applies, which a `model` in `settings.json` would go
+before.
 
-While the model of the list is Claude Code's own default, since you have no `model` and its first account no default
-model, claude-switch writes no `model` on a claude.ai account, a long-lived token or an Anthropic API key, and takes
-none away: Claude Code's default applies there, on an Enterprise plan the organization's default model, which a
-`model` in `settings.json` would go before. So such an account serves the list only where its Opus is the version of
-the first account's, or while its version isn't known yet: a gateway key first with Opus 5.5, while Claude Code runs
-Opus 5.6 on Anthropic's accounts, keeps automatic switching off them until they run 5.5 too. Onto a gateway key,
-automatic switching writes the model of the list only where the key would otherwise run another one: its own default
-model, its own name for that tier at another version, or where it serves the model under a name of its own alone.
-The next switch to a claude.ai account takes it away again, whether automatic switching or you make it.
+Each running session keeps its model, at its version, through every switch, automatic or by hand: where the account
+gives it another name, claude-switch types `/model` and that name in the sessions it reaches, see
+[switch.md](switch.md#the-model-of-a-gateway). `opus` where the account runs that same Opus under it, else the
+account's own name for that version: a gateway's `vertex_ai/claude-opus-5-5` is `claude-opus-5-5` on a claude.ai
+account whose `opus` is newer. A session on a model the account doesn't serve, a gateway's GPT on a claude.ai account
+for instance, or on a version it doesn't run, gets nothing typed and stops at its next request: `/model` in it picks
+one of the account, or the session ends. The default of an account never moves a running session.
 
 - A claude.ai account, a long-lived token and an Anthropic API key serve every model of Anthropic's. What `opus`,
   `sonnet` or `haiku` resolves to there is what Claude Code last asked Anthropic for, which each check reads in the
-  transcripts of the running sessions. Until a tier has been seen, its family alone decides.
+  transcripts of the running sessions. Until a tier has been seen, a session's model goes there under Anthropic's
+  own name of its version.
 - A gateway key serves what its names hold, the models `claude-switch set` gave it, else its model names: an
   alias through its name for that tier. For a model of Anthropic's it must name a Haiku too, which Claude Code's
   background work goes to. A key that names no model at all serves Anthropic's models under their own names.
 - Two names are one model when their words and their version numbers agree, once the route of a gateway, a date,
   a revision and `[1m]` are set aside: `vertex_ai/claude-opus-5-5` is `claude-opus-5-5`, not `claude-opus-5-6`.
 
-When no account that serves the model of the list has room, the machine stays where it is, and a notification says
-so, once a day: a switch by hand is the way out, and may change the model. `claude-switch auto on`, a new order and
-a new default model of the first account write the model of the list at once, also where the machine stays.
+When no account has room, the machine stays where it is, and a notification says so, once a day, with the first
+account to have room again. `claude-switch auto on`, a new order and `claude-switch group use` with automatic
+switching on move the machine at once, as each check does; where it stays, nothing changes.
 
 ### Room
 

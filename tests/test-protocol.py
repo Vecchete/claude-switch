@@ -316,9 +316,8 @@ own_state = (answer["groups"] or [{}])[0]
 check("list: the group own", answer["group"] == "own" and len(answer["groups"]) == 1 and {
     key: own_state.get(key) for key in ("name", "active", "auto", "five_hour", "order", "accounts")} == {
     "name": "own", "active": True, "auto": False, "five_hour": False, "order": "kind", "accounts": 2})
-check("list: the model of its list, the person's own, which both accounts serve", own_state.get("model") == "opus"
-      and own_state.get("model_resolved") is None
-      and own_state.get("serving") == [account["id"] for account in answer["accounts"]])
+check("list: no model of its list, rotation keeps each session's model, and nothing waits with rotation off",
+      not {"model", "model_resolved", "serving"} & set(own_state) and own_state.get("waiting", "absent") is None)
 
 # An id stays across a rename.
 status, answer = run(home, "rename", b["id"], "work")
@@ -1117,7 +1116,7 @@ check("a key another program wrote, then back on the claude.ai account: no older
 
 # Model sets (dev-ai, 2026-12-16): a key's default model, its rows of /model and the models it serves, which set
 # changes. While a key is in use claude-switch owns the model and the modelPicker of settings.json, the person's own kept
-# aside, and rotation keeps the model of the list, the first account's.
+# aside, and rotation keeps the model new sessions start on (R9').
 home = fresh("model-sets")
 SETTINGS_FILE = home / ".claude" / "settings.json"
 ASIDE = home / ".claude-accounts" / ".own-model"
@@ -1147,8 +1146,9 @@ mb = (answer or {}).get("account") or {}
 check("a key without models: its model names, no default", lambda: status == 0 and mb["default_model"] is None
       and mb["models"] == ["vertex_ai/claude-opus-5-5", "vertex_ai/claude-sonnet-5-5", "vertex_ai/claude-haiku-5-5"])
 status, answer = run(home, "protocol")
-check("protocol: set, owns-models, model-set and auto-now", lambda:
-      {"set", "owns-models", "model-set", "auto-now"} <= set(answer["capabilities"]))
+check("protocol: set, owns-models, session-models and auto-now, no model-set", lambda:
+      {"set", "owns-models", "session-models", "auto-now"} <= set(answer["capabilities"])
+      and "model-set" not in answer["capabilities"])
 check("protocol: models and model_picker, as JSON, and the model names in both groups", lambda: [
     (field["id"], field["type"]) for method in answer["methods"] if method["id"] == "gateway-key"
     for field in method["fields"] if field["id"] in ("models", "model_picker")] == [("models", "json"),
@@ -1245,55 +1245,66 @@ status, answer = run(home, "use", "a@example.com")
 check("back on a claude.ai account by hand: the person's own model, no rows, nothing aside", lambda: status == 0
       and models_now() == ("opus", None) and not ASIDE.exists())
 
-# Rotation in proxy: the first key's default model is the model of the list, which only ma serves.
+# Rotation in proxy (dev-ai's model sets, R8', R9', R11', R12', R13'): the first account with room, whatever models it
+# serves; a move keeps the model new sessions start on where the account it goes to serves it, else starts what a
+# switch by hand there starts; where the machine stays nothing changes.
 run(home, "group", "use", "proxy")
 run(home, "order", "--group", "proxy", "ma", "mb")
+run(home, "use", "ma")
 status, answer = run(home, "auto", "on", "--now", "--group", "proxy")
-check("auto on --now: on ma, on the model of the list", lambda: status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MA
-      and models_now()[0] == "openai/gpt-6.2-sol")
+check("auto on --now: ma first with room and in use already: nothing moves, its GPT stays", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MA and models_now()[0] == "openai/gpt-6.2-sol")
 status, answer = run(home, "list", "--group", "proxy")
 state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "proxy"), {})
-check("list: the model of proxy's list, and the key that serves it, as the schema says", lambda: valid(answer, "list")
-      and state["model"] == "openai/gpt-6.2-sol" and state["model_resolved"] == "openai/gpt-6.2-sol"
-      and state["serving"] == [ma["id"]])
+check("list: proxy has no model of its list, and waits for nothing, as the schema says", lambda: valid(answer, "list")
+      and not {"model", "model_resolved", "serving"} & set(state) and state["waiting"] is None)
 reading(home, "key_ma.refused", {"until": now + 3600000, "reason": "budget", "at": now})
 status, answer = run(home, "auto", "on", "--group", "proxy")
-check("ma used up, mb doesn't serve GPT: the machine stays on ma, and says so", lambda: status == 0
-      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MA
-      and "No account that serves openai/gpt-6.2-sol has room now." in answer["message"])
+check("ma used up: on mb, which has room though it doesn't serve GPT, on what a switch by hand there starts",
+      lambda: status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now() == ("opus", None)
+      and "Switched to mb" in answer["message"])
 status, answer = run(home, "set", "mb", "--field", 'models=["openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
-check("mb serves GPT now: the machine moves to it, on GPT, under mb's name", lambda: status == 0
-      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "openai/gpt-6.2-sol"
-      and env_of(home)["ANTHROPIC_DEFAULT_MODEL"] == "")
+check("mb serves GPT now, its models changed but not its default: the machine stays on its model", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "opus")
 status, answer = run(home, "set", "mb", "--field", "default_model=vertex_ai/claude-sonnet-5-5")
-check("a default model for mb, which isn't first: the model of the list stays", lambda: status == 0
-      and models_now()[0] == "openai/gpt-6.2-sol")
-# Rotation off, the machine still on the model rotation wrote (dev-ai, 2026-12-16: D3, D4): another key's default model
-# counts from a switch to it on, and only a new default model of the key in use replaces that model.
+check("a default model for mb, the key in use, rotation on: it takes it at once (D3)", lambda: status == 0
+      and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
+# Rotation off, a key not in use keeps its new default model for a switch to it (D4); the models of the key in use
+# change but its default model: its model stays.
 run(home, "auto", "off", "--group", "proxy")
 status, answer = run(home, "set", "ma", "--field", "default_model=openai/gpt-6.1-terra")
-check("rotation off, the default model of a key not in use changes: the model rotation wrote stays", lambda:
+check("rotation off, the default model of a key not in use changes: the model in use stays", lambda:
       status == 0 and answer["changed"] and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB
-      and models_now()[0] == "openai/gpt-6.2-sol")
+      and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
 status, answer = run(home, "set", "mb", "--field",
                      'models=["openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
 check("...and the models of the key in use change but its default model: that model stays too", lambda: status == 0
-      and answer["changed"] and models_now()[0] == "openai/gpt-6.2-sol")
+      and answer["changed"] and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
 run(home, "set", "mb", "--field", 'models=["openai/gpt-6.2-sol", "vertex_ai/claude-haiku-5-5"]')
 run(home, "set", "ma", "--field", "default_model=openai/gpt-6.2-sol")
 status, answer = run(home, "auto", "on", "--group", "proxy")
-check("rotation on again: still on mb, on GPT", lambda: status == 0 and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB
-      and models_now()[0] == "openai/gpt-6.2-sol")
-status, answer = run(home, "order", "--group", "proxy", "mb", "ma")
-check("mb first: its default model is the model of the list, written where the machine stays", lambda: status == 0
+check("rotation on again, ma still used up: still on mb, on its model", lambda: status == 0
       and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
+status, answer = run(home, "order", "--group", "proxy", "mb", "ma")
+check("mb first, in use already: nothing moves, its model stays", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and models_now()[0] == "vertex_ai/claude-sonnet-5-5")
+reading(home, "key_mb.refused", {"until": now + 3600000, "reason": "budget", "at": now})
+status, answer = run(home, "auto", "on", "--group", "proxy")
+check("nothing has room: the machine stays on mb, and says so (R13')", lambda: status == 0
+      and env_of(home)["ANTHROPIC_AUTH_TOKEN"] == MB and "No account has room now." in answer["message"])
+status, answer = run(home, "list", "--group", "proxy")
+state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "proxy"), {})
+check("list: proxy waits, with rotation on and no account that has room", lambda: valid(answer, "list")
+      and state["waiting"] == "")
+for name in ("key_ma", "key_mb"):
+    (home / ".claude-accounts" / ".usage" / f"{name}.refused.json").unlink()
 run(home, "auto", "off", "--group", "proxy")
 
-# A home without a model of the person's (dev-ai, 2026-12-16): the model of its lists is Claude Code's own default,
-# which claude-switch doesn't write, as a model in settings.json would go before an organization's default model. auto
-# on, a new order and group use with rotation on leave settings.json without a model and without rows of /model, in own
-# and in proxy. Rotation onto a key with a default model of its own writes the model of the list, so that the key's
-# default starts nothing, and the next move to a subscription takes it away again, by rotation as by hand.
+# A home without a model of the person's (dev-ai, 2026-12-16): new sessions start on Claude Code's own default, which
+# claude-switch doesn't write, as a model in settings.json would go before an organization's default model. auto on, a
+# new order and group use with rotation on leave settings.json without a model and without rows of /model, in own and
+# in proxy. A move writes the default of the account it goes to, by rotation as by hand (Lucas, 2026-12-17): a key's
+# own default model and rows there, nothing again on a subscription.
 home = fresh("no-model")
 SETTINGS_FILE = home / ".claude" / "settings.json"
 ASIDE = home / ".claude-accounts" / ".own-model"
@@ -1325,9 +1336,8 @@ check("no model of the person's: auto on in own writes none, nor rows of /model"
 status, answer = run(home, "list")
 state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
 ids = {account["detail"]: account["id"] for account in (answer or {}).get("accounts", [])}
-check("list: the model of own's list is opus, Claude Code's own default, which both accounts serve", lambda:
-      state["model"] == "opus" and state["model_resolved"] is None
-      and sorted(state["serving"]) == sorted(ids.values()) and len(ids) == 2)
+check("list: own rotates, has no model of its list, and waits for nothing", lambda: len(ids) == 2 and state["auto"]
+      and not {"model", "model_resolved", "serving"} & set(state) and state["waiting"] is None)
 status, answer = run(home, "order", "--group", "own", ids.get("b@example.com", "b"), ids.get("a@example.com", "a"))
 check("a new order: on b, the first with room, no model written", lambda: status == 0 and login_token() == "B-access"
       and untouched())
@@ -1357,32 +1367,33 @@ check("a key with a default model of its own added last: the machine stays on b,
       and login_token() == "B-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
 
 
-def on_the_key_with_opus():
-    """True when the machine is on kd, on the model of the list rather than kd's default, the person's none aside."""
-    return (env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KD and models_now() == ("opus", KD_PICKER)
+def on_the_key_with_its_default():
+    """True when the machine is on kd, on its default model and rows, the person's none aside."""
+    return (env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KD and models_now() == ("openai/gpt-6.2-sol", KD_PICKER)
             and json.loads(ASIDE.read_text()) == {"model": None, "modelPicker": None})
 
 
 week_used(a=100, b=100)
 status, answer = run(home, "auto", "on")
-check("rotation onto a key with a default model: the model of the list written, so its default starts nothing",
-      lambda: status == 0 and on_the_key_with_opus())
+check("rotation onto a key with a default model: its default and rows, as a switch by hand there",
+      lambda: status == 0 and on_the_key_with_its_default())
+status, answer = run(home, "set", "pa", "--field", "default_model=vertex_ai/claude-sonnet-5-5")
+check("a new default model for a key not in use: the machine stays on kd, on its default (D4)", lambda: status == 0
+      and answer["changed"] and on_the_key_with_its_default())
 week_used(b=40)
 status, answer = run(home, "auto", "on")
-check("...and rotation back to a subscription takes it away again", lambda: status == 0 and login_token() == "B-access"
-      and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
+check("...and rotation back to a subscription: the person's none again", lambda: status == 0
+      and login_token() == "B-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
 week_used(b=100)
 status, answer = run(home, "auto", "on")
-check("rotation onto that key again: the model of the list written again", lambda: status == 0 and on_the_key_with_opus())
+check("rotation onto that key again: its default again", lambda: status == 0 and on_the_key_with_its_default())
 status, answer = run(home, "use", "a@example.com")
 check("...and a switch by hand to a subscription takes it away again", lambda: status == 0 and login_token() == "A-access"
       and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
 
 # The same home, a key without a default model first, whose Opus is 5.5 while Claude Code ran Opus 5.6 on Anthropic's
-# accounts, as learn last saw: nothing written there would keep 5.5, so the claude.ai accounts, a long-lived token and an
-# Anthropic API key don't serve the list, rotation doesn't go to them, and it says so when nothing that serves the list
-# has room (dev-ai, 2026-12-16: rotation stops between two sides until both have the version). Once they run 5.5 too,
-# they serve it, nothing written.
+# accounts, as learn last saw: rotation goes to the next account with room whatever Opus it runs (R8'), and as nothing
+# written there would keep 5.5, it starts its own there, Claude Code's default: nothing written (R9').
 home = fresh("no-model-versions")
 SETTINGS_FILE = home / ".claude" / "settings.json"
 ASIDE = home / ".claude-accounts" / ".own-model"
@@ -1400,28 +1411,19 @@ status, answer = run(home, "list")
 ids = {account["name"] or account["detail"]: account["id"] for account in (answer or {}).get("accounts", [])}
 run(home, "order", "--group", "own", *(ids.get(name, name) for name in ("kx", "a@example.com", "b@example.com", "tx",
                                                                        "ax")))
-status, answer = run(home, "list")
-state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
-check("another Opus on Anthropic's accounts: the key alone serves Claude Code's own default, its 5.5", lambda:
-      len(ids) == 5 and state["model"] == "opus" and state["model_resolved"] == "vertex_ai/claude-opus-5-5"
-      and state["serving"] == [ids["kx"]])
+check("five accounts in own, the key first", lambda: len(ids) == 5)
 status, answer = run(home, "auto", "on")
 check("auto on: on the key, nothing written", lambda: status == 0 and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KX
       and untouched())
 reading(home, "key_kx.refused", {"until": int(time.time() * 1000) + 3600000, "reason": "budget",
                                  "at": int(time.time() * 1000)})
 status, answer = run(home, "auto", "on")
-check("the key used up: the machine stays, says that nothing that serves opus has room, and writes nothing", lambda:
-      status == 0 and env_of(home).get("ANTHROPIC_AUTH_TOKEN") == KX and untouched()
-      and "No account that serves opus has room now." in answer["message"])
+check("the key used up: on the next with room, a subscription on another Opus, nothing written", lambda:
+      status == 0 and login_token() == "A-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
 LEARNED.write_text(json.dumps({"opus": "claude-opus-5-5"}))
 status, answer = run(home, "auto", "on")
-check("the same Opus on Anthropic's accounts: rotation goes to the first of them, nothing written", lambda:
+check("the same Opus on Anthropic's accounts: still on the first of them, nothing written", lambda:
       status == 0 and login_token() == "A-access" and not env_of(home).get("ANTHROPIC_AUTH_TOKEN") and untouched())
-status, answer = run(home, "list")
-state = next((group for group in (answer or {}).get("groups", []) if group["name"] == "own"), {})
-check("...and every account serves it, the token and the API key too", lambda:
-      state["serving"] == [ids[name] for name in ("kx", "a@example.com", "b@example.com", "tx", "ax")])
 
 # The person's own model and rows of /model, as a program that wrote its own in settings.json gives them (dev-ai,
 # 2026-12-16, own-values): they take the place of what claude-switch keeps aside, or count as the person's until its
@@ -1466,9 +1468,6 @@ check("own: the person's own model and rows, settings.json as it was, as the sch
       and answer["own"] == {"model": "opus", "model_picker": MINE} and own_now() == ("sonnet", THEIRS))
 status, answer = run(home, "own", *GIVE)
 check("own: the same values again change nothing", lambda: status == 0 and answer["changed"] is False)
-status, answer = run(home, "list")
-check("own: the model of the person's list is theirs", lambda: status == 0
-      and next(group for group in answer["groups"] if group["name"] == "own")["model"] == "opus")
 status, _ = run(home, "group", "use", "proxy")
 check("a key without rows of its own: the person's own kept aside, not the program's", lambda: status == 0
       and aside_now() == {"model": "opus", "modelPicker": MINE} and own_now() == ("opus", None))
@@ -1500,6 +1499,18 @@ check("own --dry-run: what it would keep, nothing kept", lambda: status == 0 and
       and answer["changed"] is True and answer["own"]["model"] == "haiku" and aside_now() == kept_before)
 status, answer = run(home, "protocol")
 check("protocol: own-values", lambda: "own-values" in answer["capabilities"])
+
+# A move by rotation writes the default of the account it goes to (Lucas, 2026-12-17): on a subscription the person's
+# own, the one own gave, not the program's.
+home = fresh("own-rotation")
+OWN_SETTINGS = home / ".claude" / "settings.json"
+OWN_ASIDE = home / ".claude-accounts" / ".own-model"
+picked("sonnet", THEIRS)
+run(home, "own", *GIVE)
+week_used(a=100, b=20)
+status, answer = run(home, "auto", "on")
+check("rotation from a used up to b: the person's own model and rows own gave, nothing aside",
+      lambda: status == 0 and login_token() == "B-access" and own_now() == ("opus", MINE) and aside_now() is None)
 
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")
