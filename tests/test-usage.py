@@ -1543,8 +1543,9 @@ def model_set_checks(root, port):
     # What list --json says of each account.
     rc, out, _ = m.run("accounts", sub1, proxy_a, other)
     answers = json.loads(out) if rc == 0 else []
-    check("accounts: a subscription serves Anthropic's models, and has no default",
-          answers and answers[0]["models"] == ["anthropic"] and answers[0]["default_model"] is None)
+    check("accounts: a subscription offers the aliases of /model, and has no default",
+          answers and answers[0]["models"][:4] == ["opus", "sonnet", "haiku", "fable"]
+          and answers[0]["default_model"] is None)
     check("accounts: a key its models and its default model", len(answers) == 3
           and answers[1]["models"] == data["models"] and answers[1]["default_model"] == "openai/gpt-6.2-sol")
     check("accounts: a key without models its model names", len(answers) == 3

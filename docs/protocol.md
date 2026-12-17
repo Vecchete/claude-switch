@@ -124,7 +124,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `session-models` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run). `own-values` says `own` is taken, see [The person's own](#the-persons-own-model-and-rows-own) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `session-models` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run). `own-values` says `own` is taken, see [The person's own](#the-persons-own-model-and-rows-own). `account-models` says every account has a default model `set` changes, see [`set`](#set) |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -173,8 +173,9 @@ so.
 | `.words` | the switch's own words for the state, 8 at most |
 | `.limits[]` | each limit with the share used and its reset, in the order to show them. `used` is null once its reset passed |
 | `.budget` | the spend of a gateway key, its budget, null when it has none, its currency and its reset. `max` is what it may spend now: a temporary increase its gateway gives counts in it while it lasts, `increase` of it until `increase_ends_at`, else 0 and null |
-| `.models` | what it serves: `["anthropic"]` for a claude.ai account, a long-lived token, an Anthropic API key and a gateway key that names no model, which takes Claude Code's own names, else the names of a gateway key, its `models` when [`set`](#models) gave them, else the model names it has |
-| `.default_model` | the model a switch to a gateway key by hand starts, its `default_model`, null without one and for the other kinds |
+| `.models` | the models its default can be: for a claude.ai account, a long-lived token, an Anthropic API key and a gateway key that names no model, which takes Claude Code's own names, the aliases of `/model`, `opus`, `sonnet`, `haiku` and `fable`, then the versions Claude Code was seen asking Anthropic for, `claude-opus-5-5`; else the names of a gateway key, its `models` when [`set`](#models) gave them, else the model names it has |
+| `.default_model` | the model a session opened while the account is in use starts with, a gateway key's `default_model` or the one [`set`](#models) gave any other account, null without one |
+| `.starts` | the model a session opened there starts with now: its default, else the person's own, else Claude Code's own default, an alias under the model it resolves to there, a gateway key's name for its tier or the version Claude Code was seen asking Anthropic for. Left out where that isn't known |
 | `.reading` | when the limits were read, from where, and the last error |
 | `.facts[]` | details, each with `value`, text, or `at`, a moment: `Sign-in ends` of a claude.ai account, `Valid until` of a long-lived token, a year after claude-switch kept it, or after its file last changed for one an older claude-switch kept, `Gateway` of a gateway key |
 
@@ -247,7 +248,10 @@ claude-switch set team --field default_model=openai/gpt-6.2-sol \
 - `model_picker`, the rows of the `/model` picker the key shows, as the value of `modelPicker` in `settings.json`:
   `{"options": [{"model": "openai/gpt-6.2-sol", "label": "GPT-6.2 Sol", "description": "..."}]}`.
 
-It refuses the secret, `base_url`, `auth` and `custom_headers`, and an account that is no gateway key, `invalid`.
+It refuses the secret, `base_url`, `auth` and `custom_headers`, `invalid`. On an account that is no gateway key, a
+claude.ai account, a long-lived token or an Anthropic API key, it takes `default_model` alone, which `protocol`
+announces as `account-models`: the model a session opened while that account is in use starts with, a switch to it
+writes, and a `/model` picked there becomes, as on a gateway key. It never moves a running session.
 `add` takes `models` and `model_picker` too, and `protocol` lists both in the fields of `gateway-key`, of type
 `json`.
 
@@ -297,8 +301,9 @@ of the person's, by rotation or by hand, puts them back, the ones given included
 - Rotation goes to the first account with room in the order of its group, whatever models it serves, and back to an
   earlier one once that one has room again. `auto on`, a new order and `group use` with rotation on move the machine
   at once, as the checks every 5 minutes and the hook do. Where the machine stays, nothing changes.
-- A move writes what a switch by hand there writes: new sessions start on the default of the account it goes to, the
-  `default_model` of a gateway key that has one, else the person's own `model`, else Claude Code's own default,
+- A move writes what a switch by hand there writes: a session opened from then on starts with the default of the
+  account it goes to, a gateway key's `default_model` or the one `set` gave any other account, else the person's own
+  `model`, else Claude Code's own default,
   `opus` on every plan and on the Anthropic API, which claude-switch writes nowhere, as a `model` of `settings.json`
   would go before an Enterprise organization's default model.
 - Each running session keeps its model, at its version, through every switch, see

@@ -42,10 +42,12 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           authentication_failed. Prints why, as a phrase
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
     usage.py first [--five-hour] FILE...  the account that has room again first, and when
-    usage.py accounts [--five-hour] FILE...
+    usage.py accounts [--five-hour] [--own MODEL] FILE...
                                           what list --json says of each account, from the readings kept, as a JSON
                                           array: its kind, what a person reads of it, whether it has room and why
-                                          not, its limits or its budget, when it was read, never a secret
+                                          not, its limits or its budget, when it was read, its models and default
+                                          model, and the model a session opened there starts with, from MODEL, the
+                                          person's own, never a secret
     usage.py remote save [--model BEFORE] [--account FILE]
                                           remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
@@ -230,6 +232,8 @@ REMOTE_SOCKET = os.environ.get("CLAUDE_SWITCH_REMOTE_SOCKET") or "/run/claude-sw
 # stay, and so do Anthropic's claude- models. The name goes without [1m]: Opus 5.5 and Sonnet 5.5 have the longer
 # context of their own.
 FAMILIES = ("opus", "fable", "sonnet", "haiku")
+# The models an account of Anthropic's offers for its default: the aliases of /model, which track Anthropic's newest.
+OFFERED = ("opus", "sonnet", "haiku", "fable")
 ALIASES = ("default", "best", "opusplan") + FAMILIES
 SETTINGS = HOME / ".claude" / "settings.json"
 PROJECTS = HOME / ".claude" / "projects"
@@ -916,15 +920,36 @@ def gateway_names(account):
 
 
 def models_of(account):
-    """What list --json says ACCOUNT serves: ["anthropic"] for Anthropic's own accounts and for a gateway key that names
-    no model, else the names of the gateway key."""
+    """What list --json says ACCOUNT offers, the models its default can be: the names of a gateway key; on Anthropic's own
+    accounts and through a gateway key that names no model, the aliases of Claude Code's /model and the versions
+    Claude Code was seen asking Anthropic for."""
     names = None if first_party(account) else gateway_names(account)
-    return ["anthropic"] if names is None else names
+    if names is not None:
+        return names
+    return list(OFFERED) + sorted(set(learned_models().values()) - set(OFFERED))
 
 
 def default_model_of(account):
-    """The default model of the gateway key ACCOUNT, the one a switch to it by hand starts on, None without one."""
-    return None if first_party(account) else key_env(account).get("ANTHROPIC_DEFAULT_MODEL") or None
+    """The default model of ACCOUNT, the one a session opened while it is in use starts with: a gateway key's
+    ANTHROPIC_DEFAULT_MODEL, else the default_model set on it. None without one."""
+    if first_party(account):
+        model = account.get("default_model")
+        return model.strip() if isinstance(model, str) and model.strip() else None
+    return key_env(account).get("ANTHROPIC_DEFAULT_MODEL") or None
+
+
+def starts_on(account, own):
+    """The model a session opened on ACCOUNT starts with: its default, else OWN, the person's own model, else Claude
+    Code's own default, opus; an alias under the model it resolves to there: a gateway key's name for its tier, on
+    Anthropic's accounts what Claude Code was seen asking for. None where that isn't known, so nothing is guessed."""
+    model = default_model_of(account) or own or "opus"
+    if not is_alias(model):
+        return model
+    tier = tier_of(model)
+    names = None if first_party(account) else gateway_names(account)
+    if names is None:
+        return learned_models().get(tier)
+    return key_env(account).get(TIER_ENV[tier]) or None
 
 
 def learned_models():
@@ -1276,9 +1301,10 @@ def budget_answer(budget, now):
             "increase_ends_at": seconds(budget.get("increaseEnds")) if increase else None}
 
 
-def account_answer(file, account, now, window=False, shared=()):
+def account_answer(file, account, now, window=False, shared=(), own=None):
     """What list --json says of the account FILE, from the readings kept here and Claude Code's own when it's newer,
-    which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable."""
+    which costs nothing. No secret goes in it. SHARED are the other logins of its subscription, see usable. OWN is the
+    person's own model, for the model a session opened there starts with."""
     reading = latest(file, account)
     kind = protocol_kind(account)
     env = key_env(account)
@@ -1326,6 +1352,7 @@ def account_answer(file, account, now, window=False, shared=()):
     if state in ("ok", "unknown") and stopped:
         state, until, words = "no-room", max(stopped), "No room on its subscription"
     budget = reading.get("budget") if kind == "gateway-key" else None
+    starts = starts_on(account, own)
     return {
         "file": file, "id": account.get("id") or "", "name": label(account), "group": account.get("group") or "own",
         "kind": kind, "title": title, "detail": detail, "logo": logo,
@@ -1336,6 +1363,7 @@ def account_answer(file, account, now, window=False, shared=()):
         "limits": [] if kind in ("api-key", "gateway-key") else limits_of(reading, now),
         "budget": None if not budget else budget_answer(budget, now),
         "models": models_of(account), "default_model": default_model_of(account),
+        **({"starts": starts} if starts else {}),
         "reading": {"at": seconds(reading.get("at")), "source": reading.get("source"),
                     "error": reading.get("error")},
         "facts": facts,
@@ -1349,7 +1377,8 @@ def command_accounts(arguments):
     shared = sharers(arguments.files, accounts)
     for file in arguments.files:
         if accounts[file] is not None:
-            answers.append(account_answer(file, accounts[file], now, arguments.five_hour, shared.get(file, ())))
+            answers.append(account_answer(file, accounts[file], now, arguments.five_hour, shared.get(file, ()),
+                                          getattr(arguments, "own", None) or None))
     print(json.dumps(answers))
     return 0
 
@@ -2432,6 +2461,8 @@ def main(argv):
     for name in ("left", "first", "accounts"):
         command = commands.add_parser(name)
         command.add_argument("--five-hour", action="store_true")
+        if name == "accounts":
+            command.add_argument("--own")
         command.add_argument("files", nargs="*")
     for name in ("best", "order"):
         command = commands.add_parser(name)

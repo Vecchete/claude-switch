@@ -106,9 +106,10 @@ on its token while Max can't sign in, on Ultra or its token once Max is used up,
 ### The model of each session
 
 Automatic switching goes to the first account with room in the order, whatever models it serves. A move writes in
-`settings.json` what a switch by hand there writes: new sessions start on the default of the account it goes to, the
-default model of a gateway key that has one, see [gateway-keys.md](gateway-keys.md#what-a-key-holds), else your own
-`model`, else Claude Code's own default, Opus on every plan and on the Anthropic API, which claude-switch writes
+`settings.json` what a switch by hand there writes: a session you open from then on starts with the default of the
+account it goes to, the default model of a gateway key that has one, see
+[gateway-keys.md](gateway-keys.md#what-a-key-holds), or the one `claude-switch set` gave any other account, else your
+own `model`, else Claude Code's own default, Opus on every plan and on the Anthropic API, which claude-switch writes
 nowhere: on an Enterprise plan the organization's default model applies, which a `model` in `settings.json` would go
 before.
 

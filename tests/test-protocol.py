@@ -1235,7 +1235,8 @@ for arguments, code, name in (
         (("ma", "--field", "models=nope"), "invalid", "models that aren't JSON"),
         (("ma", "--field", 'model_picker={"options": [{}]}'), "invalid", "rows without a model"),
         (("ma", "--field", "nope=1"), "invalid", "a field it doesn't change"),
-        (("a@example.com", "--field", "default_model=opus"), "invalid", "a claude.ai account"),
+        (("a@example.com", "--field", "ANTHROPIC_DEFAULT_OPUS_MODEL=x"), "invalid",
+         "a claude.ai account, another field than its default_model"),
         (("ma",), "usage", "no field"),
         (("nobody", "--field", "default_model=x"), "not-found", "an account it doesn't keep")):
     status, answer = run(home, "set", *arguments)
@@ -1511,6 +1512,60 @@ week_used(a=100, b=20)
 status, answer = run(home, "auto", "on")
 check("rotation from a used up to b: the person's own model and rows own gave, nothing aside",
       lambda: status == 0 and login_token() == "B-access" and own_now() == ("opus", MINE) and aside_now() is None)
+
+# Every account has a default model of its own (Lucas, 2026-12-17, account-models): set default_model on a claude.ai
+# account, the model a session opened while it is in use starts with, written at a switch to it and at once where it
+# is in use; list gives it with the models the account offers and the model a session opened there starts with. A
+# /model picked there becomes that default, as on a gateway key. It never moves a running session.
+home = fresh("account-models")
+AM_SETTINGS = home / ".claude" / "settings.json"
+AM_ASIDE = home / ".claude-accounts" / ".own-model"
+(home / ".claude-accounts" / ".anthropic.json").write_text(json.dumps(
+    {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5"}))
+AM_SETTINGS.write_text(json.dumps({**json.loads(AM_SETTINGS.read_text()), "model": "opus"}))
+
+
+def am_model():
+    return json.loads(AM_SETTINGS.read_text()).get("model")
+
+
+def am_entry(answer, detail):
+    return next((account for account in (answer or {}).get("accounts", []) if account["detail"] == detail), {})
+
+
+status, answer = run(home, "protocol")
+check("protocol: account-models", lambda: "account-models" in answer["capabilities"])
+status, answer = run(home, "list")
+check("list: a subscription offers the aliases of /model and the versions seen, has no default, and a session opened "
+      "there starts on the person's own model, the Opus seen", lambda: status == 0 and valid(answer, "list")
+      and {"opus", "sonnet", "haiku", "fable", "claude-opus-5-5"} <= set(am_entry(answer, "a@example.com")["models"])
+      and am_entry(answer, "a@example.com")["default_model"] is None
+      and am_entry(answer, "a@example.com")["starts"] == "claude-opus-5-5")
+status, answer = run(home, "set", "a@example.com", "--field", "default_model=sonnet")
+check("set on a subscription in use: its default model, in settings.json at once, the person's own kept aside",
+      lambda: status == 0 and answer["changed"] and answer["account"]["default_model"] == "sonnet"
+      and answer["account"]["starts"] == "claude-sonnet-5-5" and am_model() == "sonnet"
+      and json.loads(AM_ASIDE.read_text())["model"] == "opus")
+status, answer = run(home, "use", "b@example.com")
+check("a switch to a subscription without a default: the person's own model again", lambda: status == 0
+      and am_model() == "opus" and not AM_ASIDE.exists())
+status, answer = run(home, "list")
+check("...and the default of the one it left stays with it", lambda: status == 0
+      and am_entry(answer, "a@example.com")["default_model"] == "sonnet")
+status, answer = run(home, "use", "a@example.com")
+check("a switch back to it: its default model", lambda: status == 0 and am_model() == "sonnet")
+AM_SETTINGS.write_text(json.dumps({**json.loads(AM_SETTINGS.read_text()), "model": "haiku"}))
+status, answer = run(home, "list")
+check("a /model picked on a subscription with a default: its default now, the person's own as it was", lambda:
+      status == 0 and am_entry(answer, "a@example.com")["default_model"] == "haiku"
+      and json.loads(AM_ASIDE.read_text())["model"] == "opus")
+status, answer = run(home, "set", "a@example.com", "--field", "default_model=")
+check("set default_model empty: no default any more, the person's own model at once", lambda: status == 0
+      and answer["changed"] and answer["account"]["default_model"] is None and am_model() == "opus")
+for field, why in (("models=[\"opus\"]", "another field"), ("default_model=two words", "no model name"),
+                   ("default_model=vertex_ai/claude-opus-5-5", "a gateway's model")):
+    status, answer = run(home, "set", "a@example.com", "--field", field)
+    check(f"set on a subscription refuses {why}", lambda: status == 1 and code_of(answer) == "invalid")
 
 # A login no account keeps, without its account in .claude.json: a switch refuses rather than lose it.
 home = fresh("login-without-account")

@@ -325,9 +325,10 @@ Usage:
                                          out of ~/.claude/settings.json when it is active.
   claude-switch set NAME --field ID=VALUE...
                                          Change what the gateway key NAME holds besides its token: a model
-                                         name, such as default_model, the model a switch to it by hand starts,
-                                         models, the JSON list of the models it serves, or model_picker, its
-                                         rows of the /model picker in JSON. An empty VALUE takes it away.
+                                         name, such as default_model, the model a session opened while it is
+                                         in use starts with, models, the JSON list of the models it serves, or
+                                         model_picker, its rows of the /model picker in JSON. On any other
+                                         account, its default_model alone. An empty VALUE takes it away.
   claude-switch own --field ID=VALUE...  Your own model and model_picker, for a program that wrote its own
                                          in ~/.claude/settings.json: they come back on your own accounts.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
@@ -392,11 +393,12 @@ prompt and a switch say when it ends, with the claude-switch login that renews i
 
 Automatic switching goes to the first account with room, whatever models it serves. Through a switch,
 automatic or by hand, each running session keeps its model, under the account's own name for it; one
-whose model the account doesn't serve stops at its next request. New sessions start on the default of
-the account: the default model of a gateway key that has one, which shows its rows of /model too, else
+whose model the account doesn't serve stops at its next request. A session you open starts with the
+default of the account: the default model of a gateway key, which shows its rows of /model too, or of
+any other account, set with claude-switch set NAME --field default_model=MODEL, else
 your own. Meanwhile your own model and rows of /model are kept aside, and come back once the machine
-is on an account of yours again. A /model you pick while a gateway key is in use becomes the default
-model of that key.
+is on an account of yours again. A /model you pick while an account with a default is in use, a
+gateway key with one for instance, becomes the default model of that account.
 
 The best account with room is the first one with room in the order you set, with claude-switch order
 or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
@@ -536,14 +538,18 @@ keep_live_token() {
         "claude-switch rename $(printf %q "$name") NEW_NAME"
 }
 
-# The name stays when the file exists. CREDENTIALS CONFIG FILE
+# The name and the default model stay when the file exists. CREDENTIALS CONFIG FILE
 store_account() {
-    local name=""
+    local name="" kept='{}'
     mkdir -p "$STORE"
     chmod 700 "$STORE"
-    [ ! -f "$3" ] || name=$(jq -r '.name' "$3")
+    if [ -f "$3" ]; then
+        name=$(jq -r '.name' "$3")
+        kept=$(jq -c '{default_model} | with_entries(select(.value != null))' "$3" 2>/dev/null) || kept='{}'
+    fi
     jq -n --arg name "$name" --arg id "$(login_id "$2")" --slurpfile credentials "$1" --slurpfile config "$2" \
-        "{name: \$name, id: \$id, login: (\$credentials[0] | $PICK_LOGIN), oauthAccount: \$config[0].oauthAccount}" \
+        --argjson kept "$kept" \
+        "{name: \$name, id: \$id, login: (\$credentials[0] | $PICK_LOGIN), oauthAccount: \$config[0].oauthAccount} + \$kept" \
         > "$3.tmp"
     mv "$3.tmp" "$3"
 }
@@ -1434,17 +1440,19 @@ write_models() {
 }
 
 # The model and the rows of the /model picker the machine runs on FILE, which go in settings.json, at a switch by hand
-# and by rotation alike: the default model of a gateway key that has one, else yours. It is what new sessions start
-# on, nothing else (Lucas, 2026-12-17). With KEEP_MODEL, the model settings.json has. The rows of a gateway key's
-# picker, or none, else yours. FILE
+# and by rotation alike: the default model of the account, a gateway key's or the one set on any other account, else
+# yours. It is the model a session opened there starts with, nothing else (Lucas, 2026-12-17). With KEEP_MODEL, the
+# model settings.json has. The rows of a gateway key's picker, or none, else yours. FILE
 apply_models() {
     local file=$1 model=own picker=own
     [ -n "$file" ] && [ -f "$file" ] || return 0
     if is_gateway "$file"; then
         picker=$(jq -c '.model_picker // null' "$file")
         model=$(jq -c '.env.ANTHROPIC_DEFAULT_MODEL // "" | if . == "" then null else . end' "$file")
-        [ "$model" != null ] || model=own
+    else
+        model=$(jq -c '.default_model // "" | if . == "" then null else . end' "$file")
     fi
+    [ "$model" != null ] || model=own
     [ -z "${KEEP_MODEL:-}" ] || model=$(settings_models | jq -c .model)
     write_models "$model" "$picker"
 }
@@ -1453,7 +1461,7 @@ apply_models() {
 # kept before anything replaces them: on a gateway key they become its default model and its rows of the picker, which
 # go with it from then on; on any other account they are yours. Before every command, as save_live_key.
 save_live_model() {
-    local written current key
+    local written current key account
     [ -f "$MODEL_WRITTEN" ] || return 0
     written=$(jq -cS '{model: (.model // null), modelPicker: (.modelPicker // null)}' "$MODEL_WRITTEN" 2>/dev/null) \
         || { rm -f "$MODEL_WRITTEN"; return 0; }
@@ -1473,11 +1481,21 @@ save_live_model() {
             write_settings '.env = ((.env // {}) + {ANTHROPIC_DEFAULT_MODEL: ($model // "")})' \
                 --argjson model "$(jq -c .model <<< "$current")"
         fi
-    elif [ -f "$MODEL_ASIDE" ]; then
-        jq --argjson current "$current" --argjson written "$written" '
-            (if $current.model != $written.model then .model = $current.model else . end)
-            | (if $current.modelPicker != $written.modelPicker then .modelPicker = $current.modelPicker else . end)' \
-            "$MODEL_ASIDE" > "$MODEL_ASIDE.tmp" && mv "$MODEL_ASIDE.tmp" "$MODEL_ASIDE"
+    else
+        account=$(active_file 2>/dev/null || true)
+        if [ -n "$account" ] && jq -e '.default_model | strings | length > 0' "$account" >/dev/null 2>&1 \
+            && [ "$(jq -c .model <<< "$current")" != "$(jq -c .model <<< "$written")" ]; then
+            jq --argjson model "$(jq -c .model <<< "$current")" \
+                'if $model == null then del(.default_model) else .default_model = $model end' "$account" \
+                > "$account.tmp" && mv "$account.tmp" "$account"
+            written=$(jq -cS --argjson model "$(jq -c .model <<< "$current")" '.model = $model' <<< "$written")
+        fi
+        if [ -f "$MODEL_ASIDE" ]; then
+            jq --argjson current "$current" --argjson written "$written" '
+                (if $current.model != $written.model then .model = $current.model else . end)
+                | (if $current.modelPicker != $written.modelPicker then .modelPicker = $current.modelPicker else . end)' \
+                "$MODEL_ASIDE" > "$MODEL_ASIDE.tmp" && mv "$MODEL_ASIDE.tmp" "$MODEL_ASIDE"
+        fi
     fi
     printf '%s\n' "$current" > "$MODEL_WRITTEN"
 }
@@ -3986,7 +4004,8 @@ entries_of() {
     fi
     active=$(active_file || true)
     held=$(held_file || true)
-    "$USAGE_HELPER" accounts $(window_flag) "$@" 7>&- 2>/dev/null | jq -c --arg active "$active" --arg held "$held" \
+    "$USAGE_HELPER" accounts $(window_flag) --own "$(own_models | jq -r '.model // empty')" "$@" 7>&- 2>/dev/null \
+        | jq -c --arg active "$active" --arg held "$held" \
         '[to_entries[] | .value + {position: (.key + 1), active: (.value.file == $active), held: (.value.file == $held),
             removable: (.value.file != $active), renamable: true} | del(.file)]'
 }
@@ -4012,7 +4031,7 @@ cmd_protocol() {
         | {versions: [$protocol], tool: {name: "claude-switch", version: $version, harness: "claude"},
             capabilities: ["groups", "copies", "login", "add", "renew", "usage", "auto", "five-hour", "order",
                 "rename", "refresh", "last", "watch-open", "backup", "set", "owns-models", "session-models",
-                "auto-now", "dry-run", "own-values"],
+                "auto-now", "dry-run", "own-values", "account-models"],
             groups: ["own", "proxy"],
             kinds: [{id: "claude-ai", label: "Claude subscription"}, {id: "long-lived-token", label: "Long-lived token"},
                 {id: "api-key", label: "Anthropic API key"}, {id: "gateway-key", label: "Gateway key"}],
@@ -4341,11 +4360,24 @@ cmd_set() {
         shift 2
     done
     read_account "$file"
-    is_gateway "$file" || fail invalid "$LABEL is no gateway key: set changes the models of a gateway key."
     new=$(jq -c . "$file")
     for pair in "${pairs[@]}"; do
         field=${pair%%=*} value=${pair#*=}
         [ "$pair" != "$field" ] || fail usage "--field takes ID=VALUE."
+        if ! is_gateway "$file"; then
+            # Any other account has a default model of its own, the one a session opened there starts with.
+            [ "$field" = default_model ] || fail invalid "$LABEL is no gateway key: set changes its default_model alone."
+            # One of the models it offers: an alias of /model or a claude- model of Anthropic's, never a gateway's.
+            case ${value%\[1m\]} in
+                "" | default | best | opusplan | opus | fable | sonnet | haiku) ;;
+                claude-*) [[ $value =~ ^[[:alnum:]._-]{1,200}(\[1m\])?$ ]] \
+                    || fail invalid "$value is no model of $LABEL: an alias of /model or a claude- model of Anthropic's." ;;
+                *) fail invalid "$value is no model of $LABEL: an alias of /model or a claude- model of Anthropic's." ;;
+            esac
+            new=$(jq -c --arg value "$value" 'if $value == "" then del(.default_model) else .default_model = $value end' \
+                <<< "$new")
+            continue
+        fi
         case $field in
             secret) fail usage "The secret comes on the standard input, never on the command line: claude-switch renew NAME." ;;
             base_url|auth|custom_headers)
@@ -4371,8 +4403,8 @@ cmd_set() {
         esac
     done
     before=$(jq -cS . "$file")
-    [ "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // ""' <<< "$new")" = \
-        "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // ""' <<< "$before")" ] || settle=model
+    [ "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // .default_model // ""' <<< "$new")" = \
+        "$(jq -r '.env.ANTHROPIC_DEFAULT_MODEL // .default_model // ""' <<< "$before")" ] || settle=model
     if [ "$(jq -cS . <<< "$new")" = "$before" ]; then
         printf '%s holds that already.\n' "$LABEL"
     else
