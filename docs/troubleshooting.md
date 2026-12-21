@@ -122,6 +122,12 @@ prompt only. Outside tmux, `journalctl -u 'claude-switch-remote@*'` says what th
 what it refused, and why: a session that wasn't the foreground of its terminal, or a program of another
 user on that terminal, `sudo` for instance.
 
+In a dev container that shares `~/.claude` with another user, `ls -ld ~/.claude/sessions` has to name you as the
+owner. A session closes that folder to everyone else at its start, which only its owner may do, and Claude Code keeps
+no record of a session that can't: claude-switch then knows none of them, and nothing says so but `claude --debug`,
+with `[concurrentSessions] register failed: EPERM`. Give yourself the folder with `sudo chown "$USER"
+~/.claude/sessions`, then start the sessions again.
+
 A session you named with `--name` or `/rename` that shows another name in the Claude app after a switch
 was renamed by Claude Code, which names Remote Control itself when the conversation came from another
 account. claude-switch gives the name back by a rename on claude.ai, through an endpoint Anthropic doesn't

@@ -205,6 +205,9 @@ real services and apps:
   `/remote-control`: the key opened the one-time confirmation, `Enable Remote Control` or `Never mind`, at each press,
   with `waiting` and `dialog open` in the session's record. `remoteDialogSeen` written in `~/.claude.json` then did
   for a session that ran since before: the key turned Remote Control on there, 3 seconds later, without the dialog.
+- Claude Code 2.1.346 to 2.1.353, in the same container and in a fresh one of its image: with `~/.claude/sessions`
+  owned by another user, open to its group, a session kept no record there, `register failed: EPERM: operation not
+  permitted, chmod`. It kept one once the folder was its user's.
 - Claude Code 2.1.339: after a switch to another claude.ai account, a session that started on the account the
   machine left stopped its next message, `/after-switch` or a background update, with `This session belongs to
   another account` (`Exit Claude Code` chosen, Esc exits), turned its Remote Control off, and waited, `status`
