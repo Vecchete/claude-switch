@@ -399,6 +399,13 @@ MUTANTS = [
     # A token can't run Remote Control, and by the switch back nothing tells which sessions had it: after the stay of
     # 18/12/2026 on one it came back in none.
     ("remote-not-set-aside-for-a-token", "switch", "auto", '        remote_save aside\n', '        :\n'),
+    # Until Remote Control's one-time confirmation is accepted, /remote-control opens a dialog: in a dev container whose
+    # sessions had it on by the setting for all sessions, the key left each one waiting there (2026-12-21).
+    ("confirmation-in-the-way", "switch", "auto",
+     '    ! remote_comes_back || named="$named | .remoteDialogSeen = true"\n', ""),
+    ("confirmed-without-sessions", "switch", "switch",
+     '    ! remote_comes_back || named="$named | .remoteDialogSeen = true"\n', '    named="$named | .remoteDialogSeen = true"\n'),
+    ("confirmed-for-any-session", "switch", "auto", "any(.sessions[]?; .remote)", "any(.sessions[]?; true)"),
     ("remote-not-followed", "switch", "auto", '    desktop_switch "$file"\n    remote_follow\n', '    desktop_switch "$file"\n'),
     ("remote-follower-holds-the-store", "switch", "auto",
      '    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- 9>&- || true\n',

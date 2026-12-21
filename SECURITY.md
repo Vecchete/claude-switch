@@ -49,7 +49,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   or had it before a stay on a long-lived token, at its prompt or busy with a turn, never while a dialog
   waits there, 3 times at most. It presses `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in
   `~/.claude/keybindings.json`, and nothing else in a busy session. At the empty prompt of a session that
-  waits there it types `/remote-control` instead, when that key can't be bound or didn't take. Once Remote
+  waits there it types `/remote-control` instead, when that key can't be bound or didn't take. Where nobody
+  accepted the one-time confirmation of Remote Control yet, as it came on with the setting for all sessions, the
+  switch accepts it in `~/.claude.json`, only when a session had Remote Control on. Once Remote
   Control is back, it renames its session on claude.ai to the name you gave the session, through the endpoint
   Claude Code renames a session with. Then it gives every running session
   `/after-switch`, once and 3 times at most, never one that started a turn meanwhile: through the waiter of

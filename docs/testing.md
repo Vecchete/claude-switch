@@ -201,6 +201,10 @@ real services and apps:
   the claude.ai account, under their names, then `/after-switch`, one cleared with `/clear` meanwhile too. One
   that still had it on kept it, and one that never had it got `/after-switch` alone. A minute and a half on a
   gateway key left it on.
+- Claude Code 2.1.351, in a dev container where Remote Control came on by `remoteControlAtStartup` and nobody had run
+  `/remote-control`: the key opened the one-time confirmation, `Enable Remote Control` or `Never mind`, at each press,
+  with `waiting` and `dialog open` in the session's record. `remoteDialogSeen` written in `~/.claude.json` then did
+  for a session that ran since before: the key turned Remote Control on there, 3 seconds later, without the dialog.
 - Claude Code 2.1.339: after a switch to another claude.ai account, a session that started on the account the
   machine left stopped its next message, `/after-switch` or a background update, with `This session belongs to
   another account` (`Exit Claude Code` chosen, Esc exits), turned its Remote Control off, and waited, `status`

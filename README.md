@@ -263,7 +263,8 @@ active mark stay.
 - **Claude Code**: the login in `~/.claude/.credentials.json` and the account in `~/.claude.json`. New
   sessions start on the new account, and running sessions move to it at their next request. Every move
   between the claude.ai accounts is approved in `~/.claude.json` with it, as `Continue, and don't ask again`
-  does, so no running session stops to ask `This session belongs to another account`.
+  does, so no running session stops to ask `This session belongs to another account`. When a session is to
+  get Remote Control back, its one-time confirmation is accepted there too.
 - **claude.ai in Chrome**: the claude.ai session cookies, swapped by the companion extension. The
   claude.ai tabs reload on the new account. See [docs/chrome.md](docs/chrome.md).
 - **Claude Desktop**: its claude.ai session and the tokens of its Code tab. Desktop has to be closed for

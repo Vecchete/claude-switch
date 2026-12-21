@@ -75,6 +75,9 @@ check "account caches cleared" '[ "$(live_conf .modelAccessCache)" = null ]'
 check "the moves between the accounts are approved, both ways, beside the user's own" \
     '[ "$(jq -c ".approvedAccountMoves | with_entries(select(.value == true)) | keys" "$HOME/.claude.json")" \
         = "[\"login:acct-a:org-of-a-0000>login:acct:org-of-b-0000\",\"login:acct:org-of-b-0000>login:acct-a:org-of-a-0000\",\"login:x:org-x>login:y:org-y\"]" ]'
+# Only a switch that brings Remote Control back in a session accepts its one-time confirmation, see test-auto.sh.
+check "the confirmation of Remote Control left to the user, as no session had it on" \
+    '[ "$(live_conf "has(\"remoteDialogSeen\")")" = false ]'
 check "the rest of ~/.claude is untouched" '[ "$(tree_hash)" = "$BEFORE" ]'
 check "credentials stay private" '[ "$(stat -c %a "$HOME/.claude/.credentials.json")" = 600 ]'
 check "config stays private" '[ "$(stat -c %a "$HOME/.claude.json")" = 600 ]'

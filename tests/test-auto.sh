@@ -566,9 +566,14 @@ jq -n --argjson pid "$RC_PID" --arg started "$(sed 's/.*) //' "/proc/$RC_PID/sta
 jq -n --argjson pid "$RC_PID" --arg record "$RC_RECORD" \
     '{"%1": {pane_pid: $pid, x: 2, y: 40, mode: "0", line: ([10095, 160] | implode), record: $record, reconnects: true}}' \
     > "$FAKE_TMUX/panes.json"
+# Whether the one-time confirmation of Remote Control is accepted: until then /remote-control opens a dialog.
+confirmed() { jq -e '.remoteDialogSeen == true' "$HOME/.claude.json"; }
+# The switches above had a session open, without Remote Control.
+check "remote: its confirmation left to the user while no session has it on" '! confirmed'
 "$SCRIPT" ultra > "$T/out" 2>&1
 check "remote: the session with Remote Control is remembered at the switch" \
     'grep -q "^Switched to ultra" "$T/out" && jq -e ".sessions[] | select(.name == \"rc-session\")" "$STORE/.remote.json"'
+check "remote: its confirmation accepted, where the key would leave the session waiting in that dialog" 'confirmed'
 check "remote: the store isn't held while it waits" 'timeout 5 "$SCRIPT" list'
 # Claude Code drops Remote Control within seconds of the switch.
 jq '.bridgeSessionId = null' "$RC_RECORD" > "$T/r" && mv "$T/r" "$RC_RECORD"
@@ -886,8 +891,10 @@ for _ in $(seq 100); do [ -e "$STORE/.remote.json" ] || break; sleep 0.2; done
 check "token: a switch there by hand, nothing pressed in a session with Remote Control on" \
     'grep -q "^Switched to tok, a long-lived token" "$T/out" && [ ! -e "$STORE/.remote.json" ] \
     && ! grep -q send-keys "$FAKE_TMUX/log"'
+check "token: the confirmation of Remote Control left to the user there, where no key opens it" '! confirmed'
 jq '.bridgeSessionId = null' "$TOK_RECORD" > "$T/r" && mv "$T/r" "$TOK_RECORD"
 "$SCRIPT" p@example.com > "$T/out" 2>&1
+check "token: it's accepted at the switch that brings Remote Control back" 'confirmed'
 for _ in $(seq 100); do grep -q "Remote Control is back" "$T/notify" 2>/dev/null && break; sleep 0.2; done
 check "token: Remote Control back in that session once the machine is on a claude.ai account again" \
     'grep -q "^Switched to p@example.com" "$T/out" \

@@ -58,7 +58,12 @@ because it doesn't move it.
    than the one the machine is on, turns its Remote Control off and asks `This session belongs to another
    account`, with `Exit Claude Code` chosen. A switch made here is the move you asked for, so no session asks:
    each goes on, on the new account. The approvals you gave yourself stay.
-8. claude.ai in Chrome and Claude Desktop follow.
+8. In the same write, when a session is to get Remote Control back, it accepts the one-time confirmation of
+   Remote Control, `remoteDialogSeen` in `~/.claude.json`. Until that's accepted, `/remote-control` opens a
+   dialog, `Enable Remote Control` or `Never mind`. Where Remote Control comes on by itself, with **Enable Remote
+   Control for all sessions** in `/config`, nobody may ever have run `/remote-control`, and the key below would
+   leave each session waiting in that dialog. When no session had Remote Control on, nothing is accepted.
+9. claude.ai in Chrome and Claude Desktop follow.
 
 A name or an email that matches several accounts is refused, for a switch, a sign-in and a rename. Name
 the accounts in the prompt (`r`) and use the names.

@@ -1889,6 +1889,15 @@ account_moves() {
 APPROVE_MOVES='if $moves == {} then . else
     .approvedAccountMoves = (((.approvedAccountMoves | objects) // {}) + $moves) end'
 
+# True when remote_save remembered a session with Remote Control on, which gets it back after this switch. Until the
+# one-time confirmation of Remote Control is accepted, /remote-control opens a dialog, Enable Remote Control or Never
+# mind, and the key would leave the session waiting there: where Remote Control comes on by itself, with the setting for
+# all sessions, nobody accepted it. The session had Remote Control on, so the switch accepts it, as remoteDialogSeen in
+# ~/.claude.json, which the running sessions read within seconds.
+remote_comes_back() {
+    jq -e 'any(.sessions[]?; .remote)' "$REMOTE" >/dev/null 2>&1
+}
+
 # Puts FILE in place of the live login. Nothing but the account changes. Both files are written aside
 # first and renamed after, since running sessions read them at any moment: a failure on the way leaves
 # the previous account whole, never half a switch. Each is written behind its symbolic link, with its mode,
@@ -1897,6 +1906,7 @@ APPROVE_MOVES='if $moves == {} then . else
 apply_account() {
     local stopped="" credentials config login='$account[0].login' named
     named=".oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES"
+    ! remote_comes_back || named="$named | .remoteDialogSeen = true"
     if is_token "$1"; then
         login=$TOKEN_LOGIN
         named='del(.oauthAccount)'
