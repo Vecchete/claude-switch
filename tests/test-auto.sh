@@ -868,6 +868,34 @@ check "token: a limit a session meets on it moves the machine on, the login of t
     && [ "$(jq -r .claudeAiOauth.accessToken "$HOME/.claude/.credentials.json")" = P3-token ]'
 check "token: refused until its week resets, as its headers say" \
     '[ "$(jq -r .phrase "$STORE/.usage/key_tok.refused.json")" = "reached its weekly limit" ]'
+# Claude Code drops Remote Control some hours into the stay on a token. The switch back to a claude.ai account brings it
+# back in the session that had it when the machine went to the token.
+sleep 300 &
+TOK_PID=$!
+TOK_RECORD=$HOME/.claude/sessions/$TOK_PID.json
+jq -n --argjson pid "$TOK_PID" --arg started "$(sed 's/.*) //' "/proc/$TOK_PID/stat" | cut -d' ' -f20)" \
+    '{pid: $pid, procStart: $started, kind: "interactive", status: "idle", name: "over-the-token",
+      bridgeSessionId: "session_tmux", tmux: "claude-t:@1.%1"}' > "$TOK_RECORD"
+jq -n --argjson pid "$TOK_PID" --arg record "$TOK_RECORD" \
+    '{"%1": {pane_pid: $pid, x: 2, y: 40, mode: "0", line: ([10095, 160] | implode), record: $record, reconnects: true}}' \
+    > "$FAKE_TMUX/panes.json"
+rm -f "$FAKE_TMUX/log"
+: > "$T/notify"
+"$SCRIPT" tok > "$T/out" 2>&1
+for _ in $(seq 100); do [ -e "$STORE/.remote.json" ] || break; sleep 0.2; done
+check "token: a switch there by hand, nothing pressed in a session with Remote Control on" \
+    'grep -q "^Switched to tok, a long-lived token" "$T/out" && [ ! -e "$STORE/.remote.json" ] \
+    && ! grep -q send-keys "$FAKE_TMUX/log"'
+jq '.bridgeSessionId = null' "$TOK_RECORD" > "$T/r" && mv "$T/r" "$TOK_RECORD"
+"$SCRIPT" p@example.com > "$T/out" 2>&1
+for _ in $(seq 100); do grep -q "Remote Control is back" "$T/notify" 2>/dev/null && break; sleep 0.2; done
+check "token: Remote Control back in that session once the machine is on a claude.ai account again" \
+    'grep -q "^Switched to p@example.com" "$T/out" \
+    && grep -q "Remote Control is back In 1 session, under p@example.com: " "$T/notify" \
+    && [ "$(jq -r "select(.args[0] == \"send-keys\") | .args[2:] | join(\" \")" "$FAKE_TMUX/log" | tr "\n" " ")" \
+    = "%1 C-x %1 C-q %1 C-x %1 C-r " ]'
+kill "$TOK_PID" 2>/dev/null
+rm -f "$TOK_RECORD"
 close_session
 
 # A long-lived token kept as the backup of its account stands in for it: once the account signs in again, the machine

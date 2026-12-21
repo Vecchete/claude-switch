@@ -282,7 +282,8 @@ work, wrapped up or cut off, and another sends its last reply again. While a ses
 Remote Control on, the machine doesn't go to a better claude.ai account until the one in use runs out, since
 nothing could bring Remote Control back there. See [switch.md](switch.md#running-sessions). Remote Control can't
 run on a long-lived token at all, so while any session has it on, in tmux too, the machine doesn't go to a better
-long-lived token either until the account in use runs out.
+long-lived token either until the account in use runs out. The sessions that had it then get it back at the next
+switch to a claude.ai account.
 
 When the session that met the limit runs in Claude Desktop, in its Code tab, the hook runs inside Desktop, and
 closing Desktop would end the hook with the session. So the machine moves on, Desktop stays on its account, and
@@ -368,6 +369,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.hold` | The account a switch typed with an earlier claude-switch holds, while the 5-hour limit doesn't count |
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
+| `.remote-aside.json` | The sessions that had Remote Control on when the machine went to a long-lived token, until the next switch to a claude.ai account |
 | `.wake/` | The waiter of each running Claude Code process: what it knows of its session, and the FIFO it waits on |
 | `.auto.log` | What the automatic switches did, cut to its last 2000 lines once it passes 1 MB |
 | `.group` | The group the machine is on, when it isn't `own` |

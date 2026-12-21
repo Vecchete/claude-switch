@@ -100,6 +100,12 @@ that couldn't take it for 15 minutes, the time it waited on you aside, a dialog 
 instance, and one nothing can reach, a session of Desktop or of an IDE, or one outside tmux without the
 service.
 
+Remote Control can't run on a [long-lived token](gateway-keys.md#a-long-lived-token). Claude Code leaves it on
+for some hours after the switch to one, then drops it with `Claude.ai login expired`. So before that switch
+claude-switch sets aside the sessions that have it on, and the next switch to a claude.ai account brings it back
+in them as above, however long the machine stayed on the token. A session you turned it off in meanwhile gets it
+back too.
+
 A session keeps the name you gave it, with `--name` or `/rename`. After a switch, Claude Code takes a
 conversation that came over from another claude.ai account for one of another sign-in, and names its
 Remote Control itself: `Chat on` and the host name, or the prefix of `--remote-control-session-name-prefix`,

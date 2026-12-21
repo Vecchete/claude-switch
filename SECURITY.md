@@ -46,12 +46,12 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   claude-switch writes in that FIFO after a switch, those of `/after-switch`, and only after `tell`, then
   exits 2, which wakes the session. Anything else, and the end of its session, ends it with exit 0.
 - After a switch to another claude.ai account, it brings Remote Control back in each session that had it,
-  at its prompt or busy with a turn, never while a dialog waits there, 3 times at most. It presses
-  `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in `~/.claude/keybindings.json`, and nothing else
-  in a busy session. At the empty prompt of a session that waits there it types `/remote-control`
-  instead, when that key can't be bound or didn't take. Once Remote Control is back, it renames its session
-  on claude.ai to the name you gave the session, through the endpoint Claude Code renames a session with.
-  Then it gives every running session
+  or had it before a stay on a long-lived token, at its prompt or busy with a turn, never while a dialog
+  waits there, 3 times at most. It presses `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in
+  `~/.claude/keybindings.json`, and nothing else in a busy session. At the empty prompt of a session that
+  waits there it types `/remote-control` instead, when that key can't be bound or didn't take. Once Remote
+  Control is back, it renames its session on claude.ai to the name you gave the session, through the endpoint
+  Claude Code renames a session with. Then it gives every running session
   `/after-switch`, once and 3 times at most, never one that started a turn meanwhile: through the waiter of
   the session, or by pressing `Ctrl+X Ctrl+R` the same way where none waits. That key runs `/after-switch`, a
   skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there, and one Claude never runs on

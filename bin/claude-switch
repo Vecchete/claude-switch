@@ -429,7 +429,8 @@ A long-lived token goes in ~/.claude/.credentials.json, as the login of a subscr
 that read that file follow a switch to it, as they follow a switch between claude.ai accounts. It ranks
 as the plan it was made on, and what it has left is read from the headers of a request to the Anthropic
 API that asks for no output. Remote Control doesn't run on it: automatic switching doesn't go to it while
-a session has Remote Control on and the account in use has room.
+a session has Remote Control on and the account in use has room, and the sessions that had it get it back
+at the next switch to a claude.ai account.
 
 The credit an Anthropic API key has left is not readable: no API gives it out, and the Billing page of
 the Claude Console shows it.
@@ -2104,8 +2105,12 @@ switch_to() {
     fi
     lock_live
     save_live
-    # Remote Control can't run on a long-lived token, nothing brings it back there.
-    is_token "$file" || remote_save
+    # Remote Control can't run on a long-lived token: nothing brings it back there, the next claude.ai account does.
+    if is_token "$file"; then
+        remote_save aside
+    else
+        remote_save
+    fi
     apply_account "$file"
     release_locks
     [ "$(live_file || live_token || true)" = "$file" ] || die "A running session wrote over the switch. Run it again."
@@ -2139,10 +2144,12 @@ switch_to() {
 }
 
 # Remembers the running sessions before a switch to another claude.ai account, and which have Remote Control on:
-# Claude Code drops it within seconds and only /remote-control brings it back. Each gets /after-switch then.
+# Claude Code drops it within seconds and only /remote-control brings it back. Each gets /after-switch then. With aside,
+# before a switch to a long-lived token, it sets those with Remote Control on aside for the next claude.ai account.
+# [aside]
 remote_save() {
     [ -z "$DRY" ] && [ -x "$USAGE_HELPER" ] || return 0
-    "$USAGE_HELPER" remote save 9>&- 2>/dev/null || true
+    "$USAGE_HELPER" remote "${1:-save}" 9>&- 2>/dev/null || true
 }
 
 # Starts claude-switch remote out of this run, in a scope of its own when the user's systemd is there to give one:

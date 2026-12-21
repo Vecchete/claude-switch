@@ -393,9 +393,12 @@ MUTANTS = [
      '    if [ -n "$uuid" ]; then\n'),
     ("delete-name-free", "switch", "switch", 'VERBS="list login key rename delete order', 'VERBS="list login key rename order'),
     # Remote Control comes back after a switch to another claude.ai account.
-    ("remote-not-remembered", "switch", "auto", '    is_token "$file" || remote_save\n    apply_account "$file"\n',
-     '    apply_account "$file"\n'),
-    ("remote-planned-for-a-token", "switch", "auto", '    is_token "$file" || remote_save\n', '    remote_save\n'),
+    ("remote-not-remembered", "switch", "auto", '    else\n        remote_save\n    fi\n    apply_account "$file"\n',
+     '    fi\n    apply_account "$file"\n'),
+    ("remote-planned-for-a-token", "switch", "auto", '        remote_save aside\n', '        remote_save\n'),
+    # A token can't run Remote Control, and by the switch back nothing tells which sessions had it: after the stay of
+    # 18/12/2026 on one it came back in none.
+    ("remote-not-set-aside-for-a-token", "switch", "auto", '        remote_save aside\n', '        :\n'),
     ("remote-not-followed", "switch", "auto", '    desktop_switch "$file"\n    remote_follow\n', '    desktop_switch "$file"\n'),
     ("remote-follower-holds-the-store", "switch", "auto",
      '    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- 9>&- || true\n',
@@ -768,6 +771,21 @@ MUTANTS = [
      "        for session in with_remote_control():\n"),
     ("save-resets-a-waiting-session", "usage", "usage", "            if fresh or (remote and not following):\n",
      "            if True:\n"),
+    # The sessions set aside at a switch to a long-lived token get Remote Control back at the next switch to a claude.ai
+    # account, those and no other, once.
+    ("aside-not-brought-back", "usage", "usage", "        aside = remembered(REMOTE_ASIDE)\n", "        aside = []\n"),
+    ("aside-brought-back-at-every-switch", "usage", "usage",
+     "            REMOTE_ASIDE.unlink(missing_ok=True)\n", "            pass\n"),
+    ("aside-dropped-by-the-model-step", "usage", "usage",
+     "        if not following:\n            # Used once", "        if True:\n            # Used once"),
+    ("aside-forgotten-from-token-to-token", "usage", "usage", "        aside = remembered(REMOTE_ASIDE) + waiting\n",
+     "        aside = waiting\n"),
+    ("aside-without-those-that-wait", "usage", "usage", "        aside = remembered(REMOTE_ASIDE) + waiting\n",
+     "        aside = remembered(REMOTE_ASIDE)\n"),
+    ("aside-still-waited-for-on-the-token", "usage", "usage", '            entry["remote"] = False\n', "            pass\n"),
+    ("aside-by-pid-alone", "usage", "usage",
+     '(entry.get("pid"), entry.get("start")) == (session.get("pid"), session.get("procStart")) for entry',
+     'entry.get("pid") == session.get("pid") for entry'),
     ("remote-held-in-another-program", "usage", "usage",
      '        return descends(session.get("pid"), int(info.strip()))\n', "        return info is not None\n"),
     ("remote-held-outside-tmux-unsaid", "usage", "usage",
@@ -884,9 +902,7 @@ MUTANTS = [
      '    if typing and where == "empty" and not bound:\n'),
     ("remote-two-at-once", "usage", "usage", "            fcntl.flock(running, fcntl.LOCK_EX | fcntl.LOCK_NB)\n", "            pass\n"),
     # /after-switch goes once to each running session, after Remote Control is back, only where nobody uses it.
-    ("tell-before-remote-control", "usage", "usage",
-     '    if entry.get("remote", True) and entry.get("back") is None and entry.get("ended") is None:\n',
-     "    if False:\n"),
+    ("tell-before-remote-control", "usage", "usage", "    if awaits_remote_control(entry):\n", "    if False:\n"),
     ("tell-in-a-session-in-use", "usage", "usage",
      '    if told is None and session.get("status") not in AT_PROMPT:\n        return done\n', ""),
     ("tell-waits-for-idle-alone", "usage", "usage", '    if told is None and session.get("status") not in AT_PROMPT:\n',

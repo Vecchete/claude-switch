@@ -307,14 +307,15 @@ def remote_checks(m, sessions):
     names = ("idle", "busy", "typing", "elsewhere", "scrolled", "without", "keeps", "other", "stuck", "shell",
              "working", "deaf", "nowhere", "quoting", "early", "late", "enrolling", "stubborn", "monitoring", "unmoved",
              "grinding", "asking", "titled", "drafting", "hurrying", "garbled @home", "crooked", "unnamed",
-             "pondering", "lingering", "questioned", "left open", "foreign", "keyed")
+             "pondering", "lingering", "questioned", "left open", "foreign", "keyed", "halfway", "stayed", "quiet",
+             "ended", "reborn")
     # With no terminal of their own, also when the suite runs from one.
     processes = {name: subprocess.Popen(["sleep", "300"], start_new_session=True) for name in names}
     pids = {name: process.pid for name, process in processes.items()}
     masters = []
     # Outside tmux, on a terminal of their own.
     outside = ("terminal", "frozen", "plain", "unheard", "aside", "watching", "rushing", "roaming", "doubting",
-               "torn", "wavering", "hesitant")
+               "torn", "wavering", "hesitant", "parted")
     for name in outside:
         pid, master = pty.fork()
         if pid == 0:
@@ -873,6 +874,68 @@ def remote_checks(m, sessions):
         check("remote restore: outside tmux, another dialog looked at once, then left to you",
               [letter for letter, _ in asked("wavering")] == ["a"])
         check("remote restore: outside tmux, no look at a permission prompt", asked("hesitant") == [])
+        (m.store / ".remote.json").unlink(missing_ok=True)
+
+        # Remote Control can't run on a long-lived token: Claude Code drops it there some hours after the switch, so at
+        # the switch back to a claude.ai account nothing tells which sessions had it (18 to 20/12/2026: it came back in
+        # none). The switch to the token sets them aside, those a switch just before took it from too, for the next
+        # switch to a claude.ai account.
+        for name in ("doubting", "torn", "wavering", "hesitant"):
+            records[name].unlink(missing_ok=True)
+        service.requests.clear()
+        (fake / "log").unlink(missing_ok=True)
+        both = [["C-x"], ["C-q"], ["C-x"], ["C-r"]]
+        session("halfway", "%33")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        run("save")
+        update("halfway", bridgeSessionId=None, status="waiting", waitingFor="permission prompt")
+        session("stayed", "%34")
+        session("quiet", "%35", bridge=None)
+        session("ended", "%36")
+        session("reborn", "%37")
+        session("parted")
+        service.reconnects.add(pids["parted"])
+        service.listens.add(pids["parted"])
+        (fake / "panes.json").write_text(json.dumps(panes))
+        rc, _ = run("aside")
+        run("save", "--model=opus")
+        outcomes = restore()[2]
+        keys, _, _ = sent()
+        check("remote aside: on the token no key for Remote Control, and none said to be off",
+              rc == 0 and outcomes == {} and ["C-q"] not in sum(keys.values(), []) and service.requests == [])
+        aside = m.store / ".remote-aside.json"
+        check("remote aside: private", aside.exists() and aside.stat().st_mode & 0o777 == 0o600)
+        for name in ("stayed", "ended", "reborn", "parted"):
+            update(name, bridgeSessionId=None)
+        update("halfway", status="idle", waitingFor=None)
+        # From a token to another one, with Remote Control off everywhere.
+        run("aside")
+        processes["ended"].kill()
+        processes["ended"].wait()
+        # The pid of a session that ended, taken by another.
+        remembered = json.loads(aside.read_text()) if aside.exists() else {"sessions": []}
+        for entry in remembered["sessions"]:
+            entry.update(start="1" if entry["pid"] == pids["reborn"] else entry["start"])
+        aside.write_text(json.dumps(remembered))
+        run("save")
+        state = json.loads((m.store / ".remote.json").read_text())["sessions"]
+        check("remote save: back on a claude.ai account, the sessions that had Remote Control before the token",
+              sorted(s["name"] for s in state if s["remote"]) == ["halfway", "parted", "stayed"]
+              and sorted(s["name"] for s in state if not s["remote"]) == ["quiet", "reborn"])
+        outcomes = restore()[2]
+        keys, _, _ = sent()
+        check("remote restore: Remote Control back after the token, in tmux and outside it, then /after-switch",
+              all(outcomes.get(name) == "back" for name in ("halfway", "stayed", "parted"))
+              and keys.get("%33") == both and keys.get("%34") == both
+              and [letter for letter, _ in asked("parted")] == ["q", "r"])
+        check("remote restore: /after-switch alone in a session that didn't have Remote Control before the token",
+              outcomes.get("quiet") == "told" and keys.get("%35") == both[2:])
+        for name in ("halfway", "stayed", "parted"):
+            update(name, bridgeSessionId=None)
+        run("save")
+        state = json.loads((m.store / ".remote.json").read_text())["sessions"]
+        check("remote save: at the switch after that, only the sessions that have Remote Control on again",
+              len(state) == 5 and not any(s["remote"] for s in state))
         (m.store / ".remote.json").unlink(missing_ok=True)
     finally:
         for process in processes.values():

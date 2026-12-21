@@ -146,6 +146,9 @@ HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "
          "sign-in": 60 * MINUTE}
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
+# The sessions that had Remote Control when the machine went to a long-lived token, until the next switch to a claude.ai
+# account: it can't run on a token, and Claude Code drops it there some hours after the switch.
+REMOTE_ASIDE = STORE / ".remote-aside.json"
 # In seconds: how long a session has to drop Remote Control after the switch, which Claude Code does within seconds,
 # how long it has to be back once /remote-control was run, and how long a session is waited for to take the key, the
 # time it waits on you aside. It's run 3 times at most: a dialog can be open when the key is pressed outside tmux,
@@ -2140,26 +2143,64 @@ def remote_lock(name):
     return open(os.open(STORE / name, os.O_WRONLY | os.O_CREAT, 0o600), "w")
 
 
+def awaits_remote_control(entry):
+    """True while Remote Control is still to come back in the session of ENTRY."""
+    return entry.get("remote", True) and entry.get("back") is None and entry.get("ended") is None
+
+
+def remembered(path):
+    """The sessions remembered in the file at PATH, REMOTE or REMOTE_ASIDE."""
+    return [entry for entry in (load(path) or {}).get("sessions", []) if isinstance(entry, dict)]
+
+
+def had_remote_control(session, entries):
+    """True when SESSION has Remote Control on, or is one of ENTRIES, remembered as having it."""
+    return isinstance(session.get("bridgeSessionId"), str) or any(
+        (entry.get("pid"), entry.get("start")) == (session.get("pid"), session.get("procStart")) for entry in entries)
+
+
+def command_remote_aside(arguments):
+    """Sets aside the sessions with Remote Control on before a switch to a long-lived token, for the next switch to a
+    claude.ai account to bring it back in them, see command_remote_save: it can't run on a token, and Claude Code drops
+    it there some hours later, so nothing tells by then that they had it. A session that still waits for it from a
+    switch before counts too, and waits no more, as nothing brings it back on a token. Those set aside before stay,
+    from one token to another, while they run."""
+    with remote_lock(".remote.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        switched = remembered(REMOTE)
+        waiting = [entry for entry in switched if awaits_remote_control(entry)]
+        aside = remembered(REMOTE_ASIDE) + waiting
+        write_private(REMOTE_ASIDE, {"sessions": [{"pid": session.get("pid"), "start": session.get("procStart")}
+                                                  for session in running_sessions()
+                                                  if had_remote_control(session, aside)]})
+        for entry in waiting:
+            entry["remote"] = False
+        if waiting:
+            write_private(REMOTE, {"sessions": switched})
+    return 0
+
+
 def command_remote_save(arguments):
     """Remembers the running sessions before a switch: each with its tmux pane, or none when it runs elsewhere, and
-    whether it has Remote Control on, which the switch takes from it. A session still waiting from a switch before
-    stays as it was, unless it has Remote Control on again. Binds the keys that bring Remote Control back and run
-    /after-switch, and writes /after-switch when it isn't there: Claude Code reads both before the sessions are idle
-    again. With --model, once a switch changed the account or the model, each running session is remembered to follow,
-    with the model settings.json had before, BEFORE, the one the switch gave it, and the account it went to, --account,
-    a file of the store, none for one of Anthropic's: to its own model under that account's name for it, see
-    model_target. A session the switch didn't otherwise remember gets /after-switch only once an error stopped its turn
-    since."""
+    whether it has Remote Control on, which the switch takes from it, or had it when the machine went to a long-lived
+    token, see command_remote_aside. A session still waiting from a switch before stays as it was, unless it has Remote
+    Control on again. Binds the keys that bring Remote Control back and run /after-switch, and writes /after-switch
+    when it isn't there: Claude Code reads both before the sessions are idle again. With --model, once a switch changed
+    the account or the model, each running session is remembered to follow, with the model settings.json had before,
+    BEFORE, the one the switch gave it, and the account it went to, --account, a file of the store, none for one of
+    Anthropic's: to its own model under that account's name for it, see model_target. A session the switch didn't
+    otherwise remember gets /after-switch only once an error stopped its turn since."""
     now = now_ms()
     following = arguments.model is not None
     target = settings_model() if following else False
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        kept = {entry.get("pid"): entry for entry in (load(REMOTE) or {}).get("sessions", []) if isinstance(entry, dict)}
+        kept = {entry.get("pid"): entry for entry in remembered(REMOTE)}
         recorded = set()
+        aside = remembered(REMOTE_ASIDE)
         for session in running_sessions():
             recorded.add(session.get("pid"))
-            remote = isinstance(session.get("bridgeSessionId"), str)
+            remote = had_remote_control(session, aside)
             waiting = kept.get(session.get("pid"))
             fresh = waiting is None or waiting.get("start") != session.get("procStart")
             if fresh or (remote and not following):
@@ -2181,6 +2222,9 @@ def command_remote_save(arguments):
                          "since": now, "remote": False, "off": False, "typed": None, "tries": 0, "tell": not following,
                          "waiter": True}
         write_private(REMOTE, {"sessions": list(kept.values())})
+        if not following:
+            # Used once, by the switch itself: the model step comes after a switch to a token too.
+            REMOTE_ASIDE.unlink(missing_ok=True)
     if kept and key_bindings(write=True)[TELL] == "bound":
         write_message()
     return 0
@@ -2241,7 +2285,7 @@ def remote_step(entry, now):
         return "gone"
     if answer_question(entry, session, now):
         return None
-    if entry.get("remote", True) and entry.get("back") is None and entry.get("ended") is None:
+    if awaits_remote_control(entry):
         outcome = remote_control_step(entry, session, now)
         if outcome == "back":
             entry["back"] = now
@@ -2472,14 +2516,14 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "restore", "held", "would"))
+    remote.add_argument("step", choices=("save", "aside", "restore", "held", "would"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--model")
     remote.add_argument("--account")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
-        return {"save": command_remote_save, "restore": command_remote_restore, "held": command_remote_held,
-                "would": command_remote_would}[arguments.step](arguments)
+        return {"save": command_remote_save, "aside": command_remote_aside, "restore": command_remote_restore,
+                "held": command_remote_held, "would": command_remote_would}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
             "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)

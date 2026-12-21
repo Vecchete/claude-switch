@@ -194,6 +194,13 @@ real services and apps:
   says. The key sends nothing. Three sessions that came over from another account came back by it as `Chat on`
   and the prefix of their sessions, and the `PATCH` gave each its own name. With 2.1.353, a session whose
   conversation another sign-in owns kept that name through its next two messages.
+- Claude Code 2.1.348 and 2.1.349: seven sessions kept Remote Control after a switch to a long-lived token, and
+  lost it 3 and a half to 9 and a half hours later, with `Claude.ai login expired`. Once the machine was on a
+  claude.ai account again, the key turned it on within 2 seconds. With 2.1.353, in a dev container, sessions that
+  had it at the switch to the token, where it was turned off by hand, got it back 17 seconds after the switch to
+  the claude.ai account, under their names, then `/after-switch`, one cleared with `/clear` meanwhile too. One
+  that still had it on kept it, and one that never had it got `/after-switch` alone. A minute and a half on a
+  gateway key left it on.
 - Claude Code 2.1.339: after a switch to another claude.ai account, a session that started on the account the
   machine left stopped its next message, `/after-switch` or a background update, with `This session belongs to
   another account` (`Exit Claude Code` chosen, Esc exits), turned its Remote Control off, and waited, `status`

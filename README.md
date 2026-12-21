@@ -416,8 +416,8 @@ report a problem.
   doesn't go to a better claude.ai account until the one in use runs out. A phone or another browser shows
   the sessions once it's signed in to the new account.
 - Remote Control doesn't run on a long-lived token, so automatic switching doesn't go to a better one while a
-  session has Remote Control on. Each reading of a long-lived token counts a few tokens of input against its
-  subscription.
+  session has Remote Control on. The sessions that had it get it back at the next switch to a claude.ai
+  account. Each reading of a long-lived token counts a few tokens of input against its subscription.
 - After that switch, every running session it can reach gets `/after-switch`, which tells it the account
   changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
   turn in each, on the new account. With automatic switching on, a waiter Claude Code runs in each session

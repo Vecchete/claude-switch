@@ -140,10 +140,11 @@ tokens of input against its subscription. See [auto.md](auto.md#what-it-reads-an
 plan it was made on, Ultra or Max, never as a key.
 
 Remote Control can't run on a long-lived token: the token can't start it, `/remote-control` needs the claude.ai
-login. A session that has Remote Control on can lose it once the machine is on the token, and `/remote-control`
-in that session brings it back once the machine is on a claude.ai account again. So
-[automatic switching](auto.md) doesn't go to a better long-lived token while a session has Remote Control on,
-until the account in use runs out. Its claude.ai connectors don't load either. MCP servers of your own do.
+login. A session that has Remote Control on loses it some hours after the switch to the token, and claude-switch
+brings it back there at the next switch to a claude.ai account, see [switch.md](switch.md#running-sessions). The
+Claude app doesn't reach the session in between, so [automatic switching](auto.md) doesn't go to a better
+long-lived token while a session has Remote Control on, until the account in use runs out. Its claude.ai
+connectors don't load either. MCP servers of your own do.
 
 Claude Code can also be signed in with a long-lived token in `~/.claude/.credentials.json`, as the login itself:
 one without a refresh token. That token is no claude.ai account's login, even where `~/.claude.json` still names
