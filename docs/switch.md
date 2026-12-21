@@ -85,8 +85,9 @@ then `/remote-control` opens a dialog that says `Remote Control isn't connected.
 15 seconds after the drop:
 
 - In tmux, it presses the key in the pane of the session, at its prompt. It never presses in a pane
-  scrolled back in copy mode or in a pane that runs another program, and in a busy session it presses the
-  key alone, never `/remote-control` typed: its Enter could land in a permission prompt the turn opens.
+  scrolled back in copy mode or in a pane that runs another program. When the key didn't take, it types
+  `/remote-control` at an empty prompt instead, but never in a busy session: its Enter could land in a
+  permission prompt the turn opens.
 - Outside tmux, in another terminal, over SSH or in the terminal of VS Code, only root can press a key.
   The [claude-switch-remote service](#the-claude-switch-remote-service) does it, once you install it.
 
@@ -101,15 +102,13 @@ service.
 
 A session keeps the name you gave it, with `--name` or `/rename`. After a switch, Claude Code takes a
 conversation that came over from another claude.ai account for one of another sign-in, and names its
-Remote Control itself: the host name, or the prefix of `--remote-control-session-name-prefix`, with two
-random words, then words of its next message. Only `/remote-control NAME` keeps the name, and a key can't
-carry one. So in tmux, at the empty prompt of a session that waits there, claude-switch types
-`/remote-control` and the name, then Enter, instead of the key, when the name is letters, digits, spaces
-and `- _ .` only. Elsewhere, outside tmux, in a busy session, with text at the prompt or another name,
-the key goes, and once Remote Control is back claude-switch renames the session on claude.ai,
-through the endpoint Claude Code renames a session with (`PATCH /v1/sessions/ID`), with the login of the
-account the machine moved to, which goes to the Anthropic API alone. That endpoint isn't documented: when
-it changes, the session keeps the name Claude Code gave it. A session you didn't name gets that one too.
+Remote Control itself: `Chat on` and the host name, or the prefix of `--remote-control-session-name-prefix`,
+then words of its next message. So once Remote Control is back, claude-switch renames the session on
+claude.ai, through the endpoint Claude Code renames a session with (`PATCH /v1/sessions/ID`), with the login
+of the account the machine moved to, which goes to the Anthropic API alone. That endpoint isn't documented:
+when it changes, the session keeps the name Claude Code gave it. A session you didn't name gets that one too.
+claude-switch never types the name after `/remote-control`: since 2.1.347 Claude Code sends what follows it
+to Claude, as a message.
 
 A session can still show Claude Code's question `This session belongs to another account`: one left open by
 a switch an older claude-switch made, or one a `/login` of yours brought. It holds the next message, turns

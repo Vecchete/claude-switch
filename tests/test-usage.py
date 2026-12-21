@@ -569,12 +569,15 @@ def remote_checks(m, sessions):
             keys, times, _ = sent()
             return held, saved, outcomes, keys, times
 
+        update("idle", nameSource="user")
         held, saved, outcomes, keys, _ = round_of("{ not json")
         check("remote held: outside tmux when the keys can't be bound", held == (0, "terminal\n"))
         check("remote save: a keybindings.json Claude Code can't read left as it was", saved == "{ not json")
         check("remote save: no /after-switch without its key", not message.exists())
-        check("remote restore: without the key, /remote-control typed at an empty prompt",
+        check("remote restore: without the key, /remote-control typed at an empty prompt, and no name after it",
               outcomes.get("idle") == "back" and keys.get("%1") == typed)
+        check("remote restore: the name given back by a rename there too",
+              [(write["method"], write["title"]) for write in Server.writes] == [("PATCH", "idle")])
         check("remote restore: without the key, nothing over text typed at the prompt",
               outcomes.get("typing") == "lost" and "%3" not in keys)
         check("remote restore: without the key, nothing outside tmux",
@@ -664,9 +667,10 @@ def remote_checks(m, sessions):
               outcomes.get("aside") == "lost" and [letter for letter, _ in asked("aside")] == ["q", "a"])
 
         # A session given a name, with --name or /rename: after a switch Claude Code takes its conversation for one of
-        # another sign-in and names Remote Control itself, unless /remote-control runs with the name. In tmux the name
-        # is typed at an empty prompt; elsewhere, or where it can't be typed, the session of Remote Control is renamed
-        # once it's back, through the endpoint Claude Code renames a session with. Ctrl+X Ctrl+R is the user's here.
+        # another sign-in and names Remote Control itself, so the session of Remote Control is renamed once it's back,
+        # through the endpoint Claude Code renames a session with. The name never goes after /remote-control: since
+        # Claude Code 2.1.347 what follows it is sent to Claude as a message, which starts a turn. Ctrl+X Ctrl+R is the
+        # user's here.
         for name in ("early", "late", "enrolling", "quoting", "stubborn", "aside"):
             records[name].unlink(missing_ok=True)
         service.requests.clear()
@@ -692,16 +696,16 @@ def remote_checks(m, sessions):
         outcomes = restore()[2]
         keys, _, _ = sent()
         renamed = [(write["method"], write["path"], write["title"]) for write in Server.writes]
-        check("remote restore: /remote-control and the name of the session typed at an empty prompt, no rename",
-              outcomes.get("titled") == "back" and keys.get("%21") == [["-l", "/remote-control titled"], ["Enter"]]
-              and all(title != "titled" for _, _, title in renamed))
+        check("remote restore: the key, then a rename once back, at an empty prompt",
+              outcomes.get("titled") == "back" and keys.get("%21") == pressed
+              and ("PATCH", "/v1/sessions/session_new", "titled") in renamed)
         check("remote restore: the key, then a rename once back, where text is typed at the prompt",
               outcomes.get("drafting") == "back" and keys.get("%22") == pressed
               and ("PATCH", "/v1/sessions/session_new", "drafting") in renamed)
         check("remote restore: the key, then a rename once back, in a busy session",
               outcomes.get("hurrying") == "back" and keys.get("%23") == pressed
               and ("PATCH", "/v1/sessions/session_new", "hurrying") in renamed)
-        check("remote restore: the key, then a rename, where the name holds a character typing could trip on",
+        check("remote restore: the key, then a rename, whatever the name holds",
               outcomes.get("garbled @home") == "back" and keys.get("%24") == pressed
               and ("PATCH", "/v1/sessions/session_new", "garbled @home") in renamed)
         check("remote restore: renamed outside tmux, on /v1/code/sessions where /v1/sessions is retired",
@@ -711,7 +715,7 @@ def remote_checks(m, sessions):
         check("remote restore: no rename of a session not given a name, nor where the id isn't one of a session",
               outcomes.get("unnamed") == "back" and outcomes.get("crooked") == "back"
               and sorted(title for _, _, title in renamed) == ["drafting", "garbled @home", "hurrying", "roaming",
-                                                               "roaming"])
+                                                               "roaming", "titled"])
         check("remote restore: renamed with the login of the account the machine is on, in its organization",
               renamed != [] and all(write["headers"].get("authorization") == "Bearer R-token"
                                     and write["headers"].get("anthropic-version") == "2023-06-01"

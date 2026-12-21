@@ -49,10 +49,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   at its prompt or busy with a turn, never while a dialog waits there, 3 times at most. It presses
   `Ctrl+X Ctrl+Q`, which it binds to `/remote-control` in `~/.claude/keybindings.json`, and nothing else
   in a busy session. At the empty prompt of a session that waits there it types `/remote-control`
-  instead: followed by the name you gave the session when that name is letters, digits, spaces and
-  `- _ .` only, and alone when that key can't be bound or didn't take. Where it can't type the name,
-  it renames the session of Remote Control on claude.ai once it's back, to the name you gave the session,
-  through the endpoint Claude Code renames a session with. Then it gives every running session
+  instead, when that key can't be bound or didn't take. Once Remote Control is back, it renames its session
+  on claude.ai to the name you gave the session, through the endpoint Claude Code renames a session with.
+  Then it gives every running session
   `/after-switch`, once and 3 times at most, never one that started a turn meanwhile: through the waiter of
   the session, or by pressing `Ctrl+X Ctrl+R` the same way where none waits. That key runs `/after-switch`, a
   skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there, and one Claude never runs on

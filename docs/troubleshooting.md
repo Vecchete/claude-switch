@@ -124,10 +124,9 @@ user on that terminal, `sudo` for instance.
 
 A session you named with `--name` or `/rename` that shows another name in the Claude app after a switch
 was renamed by Claude Code, which names Remote Control itself when the conversation came from another
-account. claude-switch gives the name back: by `/remote-control NAME` typed in tmux, or elsewhere by a
-rename on claude.ai through an endpoint Anthropic doesn't document, which then refused. Rename the session
-in the app, or choose `Disconnect this session` in the dialog `/remote-control` opens, then run
-`/remote-control NAME`.
+account. claude-switch gives the name back by a rename on claude.ai, through an endpoint Anthropic doesn't
+document, which then refused. Rename the session on claude.ai. `/remote-control NAME` doesn't name it any
+more: since 2.1.347 Claude Code sends `NAME` to Claude, as a message.
 
 On a Claude Code older than 2.1.330, the mobile app can show a session as working after Remote Control was
 turned on mid-conversation, which is what `/remote-control` after a switch does. Exit such a session and

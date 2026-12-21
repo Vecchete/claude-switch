@@ -411,10 +411,10 @@ report a problem.
 - A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
   back in each, at its prompt or in the middle of a turn, in tmux, and outside tmux with the
   claude-switch-remote service, under the name you gave the session, and names the others. That name goes
-  through an endpoint of claude.ai Anthropic doesn't document, outside tmux and in a busy session: when it
-  changes, those sessions come back under a name Claude Code makes up. While one it can't reach has
-  Remote Control on, automatic switching doesn't go to a better claude.ai account until the one in use
-  runs out. A phone or another browser shows the sessions once it's signed in to the new account.
+  through an endpoint of claude.ai Anthropic doesn't document: when it changes, the sessions come back
+  under a name Claude Code makes up. While one it can't reach has Remote Control on, automatic switching
+  doesn't go to a better claude.ai account until the one in use runs out. A phone or another browser shows
+  the sessions once it's signed in to the new account.
 - Remote Control doesn't run on a long-lived token, so automatic switching doesn't go to a better one while a
   session has Remote Control on. Each reading of a long-lived token counts a few tokens of input against its
   subscription.

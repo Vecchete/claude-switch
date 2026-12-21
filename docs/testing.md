@@ -189,6 +189,11 @@ real services and apps:
   `GET` of the same session then gave `myhost-project` for both. At the next switch, a session in tmux got
   `/remote-control myhost-project` typed and came back under that name, and one outside tmux got the key
   from the claude-switch-remote service, then the rename, and kept its name past its next message.
+- Claude Code 2.1.348: `/remote-control NAME` typed at an empty prompt turned Remote Control on and sent `NAME`
+  to Claude, which started a turn, and the app named the session after that message, as the changelog of 2.1.347
+  says. The key sends nothing. Three sessions that came over from another account came back by it as `Chat on`
+  and the prefix of their sessions, and the `PATCH` gave each its own name. With 2.1.353, a session whose
+  conversation another sign-in owns kept that name through its next two messages.
 - Claude Code 2.1.339: after a switch to another claude.ai account, a session that started on the account the
   machine left stopped its next message, `/after-switch` or a background update, with `This session belongs to
   another account` (`Exit Claude Code` chosen, Esc exits), turned its Remote Control off, and waited, `status`
