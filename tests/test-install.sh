@@ -366,5 +366,74 @@ check "check-root: where no systemd runs it can't be" '[ "$rc" -eq 3 ] && grep -
 "$INSTALL" --check-root --root > "$T/out" 2>&1; rc=$?
 check "--check-root and --root together: usage" '[ "$rc" -eq 2 ]'
 
+# --remove takes out what the install put in place and what claude-switch wrote in Claude Code's own files, and
+# leaves the accounts, the login and what is the user's.
+gone=$T/gone
+mkdir -p "$gone/.config/google-chrome-beta" "$gone/.config/google-chrome" "$gone/.claude/skills/mine" \
+    "$gone/.claude-accounts/.groups/proxy" "$gone/.local/share/other"
+remove() { HOME=$gone CLAUDE_SWITCH_SYSTEM=$T/system "$INSTALL" --remove "$@"; }
+HOME=$gone "$INSTALL" > /dev/null 2>&1
+printf '{"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}' > "$gone/.claude/settings.json"
+printf '{"claudeAiOauth": {"accessToken": "live"}}' > "$gone/.claude/.credentials.json"
+printf 'an account\n' > "$gone/.claude-accounts/work.json.kept"
+mkdir -p "$gone/.local/share/systemd/timers"
+: > "$gone/.local/share/systemd/timers/stamp-claude-switch-refresh.timer"
+HOME=$gone "$gone/.local/bin/claude-switch" auto on > /dev/null 2>&1
+HOME=$gone "$gone/.local/bin/claude-switch" auto --group proxy on > /dev/null 2>&1
+# What a switch with a session open writes: the keys and the skill.
+HOME=$gone python3 -I -c '
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("usage", sys.argv[1])
+usage = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(usage)
+usage.key_bindings(write=True)
+usage.write_message()' "$REPO/share/usage.py"
+check "remove: hooks, keys and the skill are there before" \
+    'grep -q claude-switch "$gone/.claude/settings.json" && grep -q after-switch "$gone/.claude/keybindings.json" \
+    && [ -f "$gone/.claude/skills/after-switch/SKILL.md" ]'
+cp "$gone/.claude/settings.json" "$T/settings.json"
+printf '{"hooks": broken %s' "$(jq -c .hooks "$T/settings.json")" > "$gone/.claude/settings.json"
+remove > "$T/out" 2>&1; rc=$?
+check "remove: hooks that can't be taken out of settings.json keep everything, said" \
+    '[ "$rc" -eq 1 ] && grep -q "hooks of claude-switch could not be taken out" "$T/out" \
+    && [ -x "$gone/.local/bin/claude-switch" ] && [ -f "$gone/.claude/skills/after-switch/SKILL.md" ]'
+cp "$T/settings.json" "$gone/.claude/settings.json"
+HOME=$gone "$gone/.local/bin/claude-switch" auto on > /dev/null 2>&1
+HOME=$gone "$gone/.local/bin/claude-switch" auto --group proxy on > /dev/null 2>&1
+: > "$T/systemctl.log"
+remove > "$T/out" 2>&1; rc=$?
+check "remove: succeeds" '[ "$rc" -eq 0 ]'
+check "remove: nothing of the install is left" \
+    '[ -z "$(find "$gone" -name "*claude-switch*" -o -name "com.lucasvecchete*")" ]'
+check "remove: the timers stopped, the units reloaded" \
+    'grep -q -- "--user disable --now .*claude-switch-refresh.timer" "$T/systemctl.log" \
+    && grep -q -- "--user disable --now .*claude-switch-watch.timer" "$T/systemctl.log" \
+    && grep -qx -- "--user daemon-reload" "$T/systemctl.log"'
+check "remove: its hooks are out of settings.json, the others and the rest stay" \
+    'jq -e ". == {model: \"opus\", hooks: {Stop: [{hooks: [{type: \"command\", command: \"mine\"}]}]}}" "$gone/.claude/settings.json"'
+check "remove: its keys and its skill are gone, the others' skills stay" \
+    '[ ! -e "$gone/.claude/keybindings.json" ] && [ ! -e "$gone/.claude/skills/after-switch" ] && [ -d "$gone/.claude/skills/mine" ]'
+check "remove: the accounts and the login stay" \
+    '[ -f "$gone/.claude-accounts/work.json.kept" ] && grep -q live "$gone/.claude/.credentials.json"'
+check "remove: says where the accounts are, and what Chrome keeps" \
+    'grep -q "The accounts stay in $gone/.claude-accounts" "$T/out" && grep -q "chrome://extensions" "$T/out"'
+check "remove: nothing about a service of root that isn't there" '! grep -q remove-root "$T/out"'
+remove > "$T/out" 2>&1; rc=$?
+check "remove: twice, nothing to do, said" '[ "$rc" -eq 0 ] && grep -qx "claude-switch is not installed." "$T/out"'
+HOME=$gone "$INSTALL" > "$T/out" 2>&1; rc=$?
+check "remove: an install after it puts everything back" '[ "$rc" -eq 0 ] && HOME=$gone "$INSTALL" --check'
+HOME=$gone CLAUDE_SWITCH_SYSTEM=$T/checked "$INSTALL" --remove > "$T/out" 2>&1
+check "remove: the service of root stays, and how to take it out is said" \
+    'grep -q "sudo .* --remove-root" "$T/out" && [ -e "$CHECKED_SERVICE" ]'
+: > "$T/systemctl.log"
+HOME=$T/container FAKE_SYSTEMCTL_FAIL=1 "$INSTALL" --remove > "$T/out" 2>&1; rc=$?
+check "remove: where no systemd runs for the user too" \
+    '[ "$rc" -eq 0 ] && [ ! -e "$T/container/.local/bin/claude-switch" ] && ! grep -q disable "$T/systemctl.log"'
+PATH=$T/plain:$(without jq) "$INSTALL" --remove > "$T/out" 2>&1; rc=$?
+check "remove: without jq the hooks can't go, so nothing does, said" \
+    '[ "$rc" -eq 1 ] && grep -q "needs jq" "$T/out" && [ -x "$HOME/.local/bin/claude-switch" ]'
+"$INSTALL" --remove --check > "$T/out" 2>&1; rc=$?
+check "--remove and --check together: usage" '[ "$rc" -eq 2 ]'
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

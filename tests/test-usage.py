@@ -395,6 +395,17 @@ def remote_checks(m, sessions):
               and "carry on with that work now" in text)
         check("remote save: /after-switch readable, as Claude Code writes its files",
               message.exists() and message.stat().st_mode & 0o777 == 0o644)
+        # What save wrote goes out again when claude-switch is removed: the whole file and the skill here.
+        remembered = (m.store / ".remote.json").read_text()
+        rc, out = run("unbind")
+        check("remote unbind: a keybindings.json with nothing else in it goes, and so does /after-switch",
+              rc == 0 and not keybindings.exists() and not message.parent.exists())
+        check("remote unbind: says what it took out", out.splitlines() == [str(keybindings), str(message)])
+        rc, out = run("unbind")
+        check("remote unbind: twice, nothing to do", rc == 0 and out == "" and not keybindings.exists())
+        check("remote unbind: the running sessions stay remembered",
+              (m.store / ".remote.json").read_text() == remembered)
+        message.parent.mkdir(parents=True)
         message.write_text("my own words\n")
         (m.store / ".remote.json").unlink()
         keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor"}}]}))
@@ -444,6 +455,25 @@ def remote_checks(m, sessions):
               == [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor", **bound}}]
               and keybindings.stat().st_mode & 0o777 == 0o600)
         check("remote save: an /after-switch the user changed stays as it is", message.read_text() == "my own words\n")
+        run("unbind")
+        check("remote unbind: the bindings of the user stay, in a file that keeps its mode",
+              json.loads(keybindings.read_text())
+              == {"bindings": [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor"}}]}
+              and keybindings.stat().st_mode & 0o777 == 0o600)
+        check("remote unbind: an /after-switch the user changed stays", message.read_text() == "my own words\n")
+        rebound = {"bindings": [{"context": "Chat", "bindings": {"ctrl+x ctrl+q": "chat:externalEditor",
+                                                                "Ctrl+X  Ctrl+R": "command:after-switch"}}]}
+        keybindings.write_text(json.dumps(rebound))
+        run("unbind")
+        check("remote unbind: a key of the two the user bound to something else stays, however the other is spelled",
+              json.loads(keybindings.read_text())
+              == {"bindings": [{"context": "Chat", "bindings": {"ctrl+x ctrl+q": "chat:externalEditor"}}]})
+        keybindings.write_text("{ not json")
+        rc, _ = run("unbind")
+        check("remote unbind: a keybindings.json Claude Code can't read left as it was",
+              rc == 0 and keybindings.read_text() == "{ not json")
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": {"ctrl+e": "chat:externalEditor",
+                                                                                       **bound}}]}))
         # The words of an earlier version give way: they had a session a usage limit stopped send its wrap-up again
         # rather than carry on with the work (08/12/2026). The sessions it remembered stay as the switch above left them.
         remembered = (m.store / ".remote.json").read_text()

@@ -8,6 +8,8 @@
 #                                 change nothing, for a program that installs the packages its own way first
 #   ./install.sh --check          say what differs from this checkout and what's missing, change nothing, fail when
 #                                 something does
+#   ./install.sh --remove         take claude-switch out again: what the install put in place, and the hooks, the
+#                                 keys and the skill it wrote in ~/.claude. Claude Code stays on the account it's on
 #   sudo ./install.sh --root      install the claude-switch-remote service, which brings Remote Control back in
 #                                 the sessions outside tmux after a switch and answers Claude Code's question about
 #                                 the account there, and runs as root to do it
@@ -47,15 +49,16 @@ NEEDED=(jq:jq flock:util-linux python3:python3 /etc/ssl/certs/ca-certificates.cr
 WANTED=(notify-send:libnotify-bin /usr/share/bash-completion/bash_completion:bash-completion)
 ROOT_NEEDED=(strace:strace)
 
-CHECK="" ROOT_STEP="" NO_PACKAGES=""
+CHECK="" REMOVE="" ROOT_STEP="" NO_PACKAGES=""
 for argument in "$@"; do
     case $argument in
-        --check) [ -z "$CHECK$ROOT_STEP" ] && CHECK=yes ;;
-        --root|--remove-root|--check-root) [ -z "$CHECK$ROOT_STEP" ] && ROOT_STEP=$argument ;;
+        --check) [ -z "$CHECK$REMOVE$ROOT_STEP" ] && CHECK=yes ;;
+        --remove) [ -z "$CHECK$REMOVE$ROOT_STEP" ] && REMOVE=yes ;;
+        --root|--remove-root|--check-root) [ -z "$CHECK$REMOVE$ROOT_STEP" ] && ROOT_STEP=$argument ;;
         --no-packages) NO_PACKAGES=yes ;;
         *) false ;;
     esac || {
-        printf 'Usage: %s [--no-packages] [--check | --root | --remove-root | --check-root]\n' "$0" >&2
+        printf 'Usage: %s [--no-packages] [--check | --remove | --root | --remove-root | --check-root]\n' "$0" >&2
         exit 2
     }
 done
@@ -63,7 +66,7 @@ if [ -n "$ROOT_STEP" ] && [ "$ROOT_STEP" != --check-root ] && [ "$(id -u)" -ne 0
     printf '%s needs root: sudo %s %s\n' "$ROOT_STEP" "$0" "$ROOT_STEP" >&2
     exit 1
 fi
-# sudo would install everything for root, in root's home.
+# sudo would install everything for root, in root's home, and take out root's.
 if [ -z "$ROOT_STEP" ] && [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
     printf 'Run %s as yourself. Only the service of root needs sudo: sudo %s --root\n' "$0" "$0" >&2
     exit 1
@@ -257,6 +260,80 @@ if [ "$ROOT_STEP" = --remove-root ]; then
     exit 0
 fi
 
+# Whether systemd runs for this user, which it doesn't in a dev container for instance.
+user_systemd() {
+    command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1
+}
+
+# Whether Claude Code's settings.json still runs claude-switch. One that isn't JSON counts by its text.
+hooks_left() {
+    local settings=$HOME/.claude/settings.json
+    if jq -e . "$settings" >/dev/null 2>&1; then
+        jq -e '[.hooks[]?[]?.hooks[]?.command? | strings | select(contains("claude-switch"))] != []' "$settings" >/dev/null 2>&1
+    else
+        grep -q claude-switch "$settings" 2>/dev/null
+    fi
+}
+
+if [ -n "$REMOVE" ]; then
+    found=""
+    for file in "$BIN/claude-switch" "$BIN/claude-switch.sh" "$SHARE" "$COMPLETIONS/claude-switch" \
+        "$UNITS"/claude-switch-*; do
+        [ ! -e "$file" ] || found=yes
+    done
+    lacking=$(missing jq:jq flock:util-linux python3:python3)
+    if [ -n "$lacking" ] && [ -n "$found" ]; then
+        printf 'claude-switch needs %s to take its hooks out of ~/.claude/settings.json: nothing removed.\n' "$lacking" >&2
+        exit 1
+    fi
+    if [ -z "$lacking" ]; then
+        # Automatic switching off in each group takes the hooks out of settings.json, once the running switch is done.
+        # A hook that stayed would miss its program at each turn of Claude Code, so then nothing else goes.
+        if [ -d "$STORE" ] || hooks_left; then
+            for group in own proxy; do
+                "$ROOT/bin/claude-switch" auto --group "$group" off >/dev/null 2>&1 || true
+            done
+        fi
+        if hooks_left; then
+            printf 'The hooks of claude-switch could not be taken out of ~/.claude/settings.json: nothing removed.\n' >&2
+            exit 1
+        fi
+        python3 -I "$ROOT/share/usage.py" remote unbind | sed 's/^/removed from /'
+    fi
+    if user_systemd; then
+        systemctl --user disable --now claude-switch-refresh.timer claude-switch-watch.timer >/dev/null 2>&1 || true
+    fi
+    # Chrome keeps the host it started: it goes now, and the extension finds none to start.
+    for pid in $(running_hosts); do
+        kill "$pid" 2>/dev/null || true
+    done
+    extension=""
+    for browser in "${BROWSERS[@]}"; do
+        file=$HOME/.config/$browser/NativeMessagingHosts/$HOST_NAME.json
+        [ ! -e "$file" ] || extension=yes
+        rm -f "$file"
+    done
+    rm -f "$BIN/claude-switch" "$BIN/claude-switch.sh" "$COMPLETIONS/claude-switch"
+    for unit in claude-switch-refresh claude-switch-watch; do
+        rm -f "$UNITS/$unit.service" "$UNITS/$unit.timer"
+    done
+    # systemd's note of the last run, by which the timer catches up on one it missed.
+    rm -f "$HOME/.local/share/systemd/timers/stamp-claude-switch-refresh.timer"
+    rm -rf "$SHARE"
+    ! user_systemd || systemctl --user daemon-reload >/dev/null 2>&1 || true
+    if [ -z "$found" ]; then
+        printf 'claude-switch is not installed.\n'
+    else
+        printf 'claude-switch is removed. Claude Code stays on the account it is on.\n'
+        [ ! -d "$STORE" ] || printf 'The accounts stay in %s: delete that folder to forget them.\n' "$STORE"
+        [ -z "$extension" ] || printf 'In Chrome, remove Claude account switch in chrome://extensions, when you added it.\n'
+    fi
+    if [ -e "${ROOT_TARGETS[1]}" ]; then
+        printf 'The claude-switch-remote service stays. To take it out: sudo %s --remove-root\n' "$0"
+    fi
+    exit 0
+fi
+
 if [ -z "$CHECK" ]; then
     provide "${NEEDED[@]}" "${WANTED[@]}"
     lacking=$(missing "${NEEDED[@]}")
@@ -340,7 +417,7 @@ fi
 
 # A machine where no systemd runs for this user, a dev container for instance, has no timer: the rest is installed, and
 # that is said.
-if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then
+if user_systemd; then
     if changed "$UNITS/*"; then
         systemctl --user daemon-reload
     fi

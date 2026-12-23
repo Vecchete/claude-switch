@@ -36,7 +36,7 @@ tests/run.sh switch keys     # some of them
 | `test-desktop.py` | `desktop` | `desktop.py`, with a Desktop folder, a cookie database and stand-in Desktop processes |
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
-| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs, a stand-in `apt-get` and `sudo` for the packages it installs where they're missing, and the service of root under a scratch root |
+| `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs, a stand-in `apt-get` and `sudo` for the packages it installs where they're missing, the service of root under a scratch root, and `--remove`, which leaves the accounts and what is the user's |
 | `test-remote-keys.py` | `remote-keys` | `remote-keys.py`, the service of root, with stand-in sessions on pseudo-terminals of their own: who may ask, which session and terminal it presses in, the keys themselves, Claude Code's question about the account answered on what a stand-in of it draws, as 2.1.339 draws it, and `/model` typed at the prompt of a stand-in that draws it as 2.1.345 does |
 
 ## Running them in a container

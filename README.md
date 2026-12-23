@@ -453,22 +453,19 @@ A newer version may work as well. When it doesn't, please open an issue with the
 
 ## Uninstall
 
+From the checkout:
+
 ```bash
-claude-switch auto off
-systemctl --user disable --now claude-switch-refresh.timer
-rm -f ~/.config/systemd/user/claude-switch-refresh.service ~/.config/systemd/user/claude-switch-refresh.timer
-rm -f ~/.config/systemd/user/claude-switch-watch.service ~/.config/systemd/user/claude-switch-watch.timer
-systemctl --user daemon-reload
-rm -f ~/.local/bin/claude-switch ~/.local/share/bash-completion/completions/claude-switch
-rm -f ~/.config/google-chrome*/NativeMessagingHosts/com.lucasvecchete.claude_switch.json
-rm -rf ~/.local/share/claude-switch
-sudo ./install.sh --remove-root   # from the checkout, when the service of root is installed
+sudo ./install.sh --remove-root   # when the service of root is installed
+./install.sh --remove
 ```
 
-Then remove Claude account switch in `chrome://extensions`, and if you like the `ctrl+x ctrl+q` and
-`ctrl+x ctrl+r` bindings from `~/.claude/keybindings.json` and the skill `~/.claude/skills/after-switch`.
-`claude-switch auto off` takes the hooks of claude-switch out of `~/.claude/settings.json`, the waiter's too.
-Claude Code stays signed in to the active account.
+`--remove` turns automatic switching off and takes out the command, its files, its timers and the native
+messaging host of Chrome. It also takes out what claude-switch wrote in `~/.claude`: its hooks in
+`settings.json`, the `ctrl+x ctrl+q` and `ctrl+x ctrl+r` bindings in `keybindings.json`, and the skill
+`after-switch`. What you changed there stays.
+
+Then remove Claude account switch in `chrome://extensions`. Claude Code stays on the account it is on.
 `~/.claude-accounts` still holds the logins of every account: delete it once you don't need them anymore.
 
 ## Documentation

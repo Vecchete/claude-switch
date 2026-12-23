@@ -90,9 +90,13 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
                                           a long-lived token. One name a line, exit 1 when there are none
+    usage.py remote unbind                take out of ~/.claude/keybindings.json the two keys save bound, and
+                                          /after-switch, unless the user changed it, once claude-switch is removed.
+                                          Print the files it changed, one a line
 """
 import argparse
 import concurrent.futures
+import contextlib
 import datetime
 import errno
 import fcntl
@@ -1665,6 +1669,13 @@ def key_bindings(write=False):
         blocks.append(chat)
     for chord in free:
         chat["bindings"][chord] = BINDINGS[chord]
+    if not write_bindings(data):
+        return {chord: None if chord in free else state for chord, state in states.items()}
+    return {chord: "bound" if chord in free else state for chord, state in states.items()}
+
+
+def write_bindings(data):
+    """Writes ~/.claude/keybindings.json aside and renames it, with the mode it had. False when it can't."""
     temporary = KEYBINDINGS.with_name(f"{KEYBINDINGS.name}.{os.getpid()}.tmp")
     try:
         mode = stat.S_IMODE(KEYBINDINGS.stat().st_mode) if KEYBINDINGS.exists() else 0o644
@@ -1674,8 +1685,29 @@ def key_bindings(write=False):
         os.replace(temporary, KEYBINDINGS)
     except OSError:
         temporary.unlink(missing_ok=True)
-        return {chord: None if chord in free else state for chord, state in states.items()}
-    return {chord: "bound" if chord in free else state for chord, state in states.items()}
+        return False
+    return True
+
+
+def unbind():
+    """Takes the keys of BINDINGS that run their command out of ~/.claude/keybindings.json, a block they leave empty
+    with them, and the file once it holds no other binding. True when it changed. One Claude Code can't read stays."""
+    try:
+        data = json.loads(KEYBINDINGS.read_text())
+        blocks = data["bindings"]
+        ours = [(block["bindings"], key) for block in blocks for key, action in block["bindings"].items()
+                if BINDINGS.get(spelled(key)) == action]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    if not ours:
+        return False
+    for bindings, key in ours:
+        del bindings[key]
+    data["bindings"] = [block for block in blocks if block["bindings"]]
+    if data["bindings"] or set(data) - {"$schema", "$docs", "bindings"}:
+        return write_bindings(data)
+    KEYBINDINGS.unlink(missing_ok=True)
+    return True
 
 
 def write_message():
@@ -1692,6 +1724,20 @@ def write_message():
         os.replace(temporary, MESSAGE)
     except OSError:
         temporary.unlink(missing_ok=True)
+
+
+def unwrite_message():
+    """Takes /after-switch out, unless the user changed it. True when it did."""
+    try:
+        text = MESSAGE.read_bytes()
+        if text != MESSAGE_TEXT.encode() and hashlib.sha256(text).hexdigest() not in EARLIER_MESSAGES:
+            return False
+        MESSAGE.unlink()
+    except OSError:
+        return False
+    with contextlib.suppress(OSError):
+        MESSAGE.parent.rmdir()
+    return True
 
 
 def own_terminal(pid):
@@ -2482,6 +2528,13 @@ def command_remote_restore(arguments):
             time.sleep(1)
 
 
+def command_remote_unbind(_arguments):
+    for file, changed in ((KEYBINDINGS, unbind()), (MESSAGE, unwrite_message())):
+        if changed:
+            print(file)
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="usage.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -2516,14 +2569,15 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "aside", "restore", "held", "would"))
+    remote.add_argument("step", choices=("save", "aside", "restore", "held", "would", "unbind"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--model")
     remote.add_argument("--account")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
         return {"save": command_remote_save, "aside": command_remote_aside, "restore": command_remote_restore,
-                "held": command_remote_held, "would": command_remote_would}[arguments.step](arguments)
+                "held": command_remote_held, "would": command_remote_would,
+                "unbind": command_remote_unbind}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
             "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)
