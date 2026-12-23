@@ -202,6 +202,25 @@ words of an earlier version, which a switch replaces. Those words, from 23/11/20
 that wrapped up at its usage limit send its wrap-up again instead of carrying on. To turn `/after-switch` off, bind
 `ctrl+x ctrl+r` to `null` in the `Chat` context of `keybindings.json`: the waiter gets nothing either then.
 
+### The menu of a usage limit
+
+In a terminal without Remote Control, Claude Code opens a menu as soon as a limit stops a turn, when that limit resets
+more than 24 hours later, a weekly one for instance, or when you turned going on at a reset off:
+
+```text
+What do you want to do?
+❯ 1. Stop and wait for limit to reset
+  2. Wait here, then continue automatically at Dec 26, 12:45pm
+  3. Upgrade your plan
+```
+
+Until it closes, what wakes the session waits behind it, the words of the hook of [automatic switching](auto.md)
+too. So once the session goes on, after a switch or as its account has room again, claude-switch leaves the menu with
+Enter on `Stop and wait for limit to reset`, the row it opens on, which only closes it. It presses nothing on another
+row, where you moved, nor in another dialog. In tmux it reads the pane of the session. Outside tmux the
+[claude-switch-remote service](#the-claude-switch-remote-service) does it. Where neither reaches the session, a
+notification names it: Enter in the session, and it carries on.
+
 ### The waiter
 
 With [automatic switching](auto.md) on, `~/.claude/settings.json` holds two more hooks of claude-switch. Claude Code
@@ -304,15 +323,17 @@ and 3 where no systemd runs, for a program that installs claude-switch and its s
 It's a socket of systemd, `/run/claude-switch-remote.sock`, which starts the service for each request.
 Any user may ask, and only for a session of their own. It presses `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then
 `Ctrl+R`, or answers Claude Code's question about the account with `Ctrl+N`, `Ctrl+P` and Enter as above, or
+leaves the [menu of a usage limit](#the-menu-of-a-usage-limit) with the same keys, or
 types `/model` and an alias at an empty prompt, as [above](#the-model-of-a-gateway), with Enter, and Backspace
 for what it typed where the prompt held text, never anything else, and only in a Claude Code session of the
 user who asks, in the foreground of a terminal of that user that waits for keys, and only when no program of
-another user runs on that terminal. The question and `/model` take `strace`, which `sudo ./install.sh --root`
-installs with apt-get when it's missing: without it, the question waits on you, and a session keeps the
+another user runs on that terminal. The question, the menu and `/model` take `strace`, which `sudo ./install.sh --root`
+installs with apt-get when it's missing: without it, the question and the menu wait on you, and a session keeps the
 gateway's model. The service runs under systemd, which WSL starts once `systemd=true` is under `[boot]` in
 `/etc/wsl.conf`, after `wsl --shutdown` in Windows. A service installed before `/after-switch` presses
-`Ctrl+Q` only, one installed before 08/12/2026 doesn't answer the question, and one installed before
-12/12/2026 doesn't run `/model`: update it with the same `sudo ./install.sh --root`.
+`Ctrl+Q` only, one installed before 08/12/2026 doesn't answer the question, one installed before 12/12/2026 doesn't
+run `/model`, and one installed before 23/12/2026 doesn't leave the menu: update it with the same
+`sudo ./install.sh --root`.
 [SECURITY.md](../SECURITY.md) lists every check. What it pressed, answered and refused goes to the journal:
 
 ```bash

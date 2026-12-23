@@ -5,14 +5,15 @@ session belongs to, or answers Claude Code's question about the account there. c
 another claude.ai account: the first where the switch took Remote Control, then the second. Claude Code 2.1.337 and
 later can then ask, in a session that started on another account, whether it goes on with this one. Once a switch
 left a gateway, it runs /model and an alias of claude.ai's models there, for a session on a model only the gateway
-serves. Only CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), and only CAP_SYS_PTRACE can
+serves. And it leaves the menu Claude Code opens at a usage limit, once the session goes on, on another account say.
+Only CAP_SYS_ADMIN can put keys in a terminal that isn't one's own (TIOCSTI), and only CAP_SYS_PTRACE can
 read what a program of another user draws there, so this runs as root: systemd starts it for each connection to the
 claude-switch-remote socket, with the connection as its standard input and output.
 
 The request is one line, PID, START and a letter: the pid of the session, its start time, field 22 of /proc/PID/stat,
 and r for Ctrl+R, nothing or q for Ctrl+Q, a and the emails of the accounts kept, separated by commas, for the
-question, or m and opus, fable, sonnet, haiku or default for /model. The answer is one line: pressed, answered,
-switched, or refused and why. It presses those keys and nothing else, and only when
+question, m and opus, fable, sonnet, haiku or default for /model, or l for the menu of a usage limit. The answer is one
+line: pressed, answered, switched, left, or refused and why. It presses those keys and nothing else, and only when
 - the process runs as the user who asks, read from the socket, is called claude and started at START,
 - its controlling terminal is a pseudo-terminal of that user, where it is the foreground,
 - the terminal is in raw mode, as Claude Code keeps it while it reads keys,
@@ -27,6 +28,11 @@ one before drew: Ctrl+N down the list, which wraps around, until it marks the ro
 Enter there, Ctrl+P in the confirmation that row opens until it marks Continue beside Go Back, and Enter there. An
 Enter goes only once the screen stayed as it was read. The first Ctrl+N shows which dialog is open: in another one,
 Ctrl+P puts its choice back, and nothing more goes. It never presses Escape, which exits Claude Code.
+
+The menu of a usage limit goes the same way, as Claude Code 2.1.357 draws it: it opens on Stop and wait for limit to
+reset, which only closes it, and another of its rows signs in again for a higher plan. Ctrl+N must mark the row below
+that one, Ctrl+P that one again, and Enter goes on it once the screen stayed as it was read. In another dialog, and in
+the menu on another row, where the user moved, Ctrl+P puts the choice back and nothing more goes.
 
 /model goes the same way, as Claude Code 2.1.345 draws it: /model typed, which must show at the start of an empty
 prompt with /model chosen in the list of commands, then a space and the alias, which must follow it there, then Enter
@@ -59,7 +65,7 @@ AGAIN = 20
 # The majors of Unix98 pseudo-terminals, /dev/pts/N.
 PTS = range(136, 144)
 STATE = os.environ.get("RUNTIME_DIRECTORY") or "/run/claude-switch-remote"
-REQUEST = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20})(?: ([qr]))?\n?")
+REQUEST = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20})(?: ([qrl]))?\n?")
 # The question, answered for a move between two of the emails the request ends with, the accounts kept.
 QUESTION = re.compile(rb"([0-9]{1,10}) ([0-9]{1,20}) a ([!-~]{1,4000})\n?")
 # /model and the alias of claude.ai's model a session moves to off a gateway's: letters alone, which no dialog takes
@@ -81,6 +87,8 @@ EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w", re.ASCII)
 KEEP_ANSWER = "Continue, and don't ask again for "
 QUESTION_ROWS = ("Exit Claude Code", "Change login")
 GO_ON, GO_BACK = "Continue", "Go Back"
+# The row the menu of a usage limit opens on, which only closes it, with the number Claude Code draws before it once.
+MENU_STOP = re.compile(r"(?:\d+\. )?Stop and wait for limit to reset")
 MARK = chr(0x276F)
 NEXT, PREVIOUS, ENTER = b"\x0e", b"\x10", b"\r"
 # How many rows down the list it goes at most, how long the drawing of a key is waited for, how long the screen stays
@@ -456,6 +464,26 @@ def answer_question(fd, terminal, session, uid, pid, start, kept):
         screen.close()
 
 
+def leave_menu(fd, terminal, session, uid, pid, start):
+    """Leaves the menu Claude Code opened at a usage limit in the session, on the terminal terminal_of opened, the terminal
+    of SESSION, by Enter on the row it opens on, which only closes it. Raises Refused."""
+    screen = Screen(fd, terminal, session, uid, pid, start)
+    try:
+        drawing = screen.press(NEXT)
+        chosen, others = marked(drawing)
+        if not chosen or len(others) != 1 or not MENU_STOP.fullmatch(next(iter(others))):
+            if drawing:
+                # Another dialog, or the menu on a row the user went to: its choice goes back where it was.
+                screen.press(PREVIOUS)
+            raise Refused("dialog")
+        chosen, _ = marked(screen.press(PREVIOUS))
+        if not chosen or not MENU_STOP.fullmatch(chosen):
+            raise Refused("screen")
+        screen.press(ENTER, steady=True)
+    finally:
+        screen.close()
+
+
 def written(data):
     """The text DATA writes, its rows one after the other, each run of spaces one space."""
     rows = cells(data)
@@ -554,6 +582,8 @@ def answer(uid, request):
                     answer_question(fd, terminal, session, uid, pid, start, kept)
                 elif model:
                     switch_model(fd, terminal, session, uid, pid, start, model.group(3).decode())
+                elif letter == "l":
+                    leave_menu(fd, terminal, session, uid, pid, start)
                 else:
                     press(fd, terminal, session, uid, pid, start, SECOND[letter])
             finally:
@@ -567,6 +597,9 @@ def answer(uid, request):
     if model:
         print(f"ran /model {model.group(3).decode()} for uid {uid}, pid {pid}", file=sys.stderr)
         return "switched"
+    if letter == "l":
+        print(f"left the menu of a usage limit for uid {uid}, pid {pid}", file=sys.stderr)
+        return "left"
     print(f"pressed Ctrl+X Ctrl+{letter.upper()} for uid {uid}, pid {pid}", file=sys.stderr)
     return "pressed"
 

@@ -197,7 +197,8 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     /after-switch does. In those of QUESTIONS, Ctrl+R brings Claude Code's question about the account instead, which
     turns Remote Control off, and a, the question answered, ends it, once. In those of UNKEPT, the question is about an
     account not kept, which a doesn't answer, and a in another session finds another dialog. It keeps the emails each
-    a came with, and refuses the others, as for a session that isn't the foreground of its terminal."""
+    a came with, and refuses the others, as for a session that isn't the foreground of its terminal. l leaves the menu
+    of a usage limit in those of MENUS, finds another dialog elsewhere, and says nothing to one installed before it."""
     daemon_threads = True
 
     def __init__(self, path, sessions):
@@ -208,6 +209,8 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.listens = set()
         self.questions = set()
         self.unkept = set()
+        self.menus = set()
+        self.knows_menus = True
         self.emails = []
         # m and an alias run /model in the sessions of MOVERS, which writes in their transcript what Claude Code does.
         self.movers = {}
@@ -225,6 +228,17 @@ class RootRequest(socketserver.StreamRequestHandler):
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
+        if letter == "l":
+            if not self.server.knows_menus:
+                self.wfile.write(b"refused request\n")
+            elif int(pid) not in self.server.menus:
+                self.wfile.write(b"refused dialog\n")
+            else:
+                # The record of a session follows a moment later than its screen.
+                session.update(status="idle", waitingFor=None, statusUpdatedAt=now_ms() + 1500)
+                threading.Timer(1.5, record.write_text, (json.dumps(session),)).start()
+                self.wfile.write(b"left\n")
+            return
         if letter == "m":
             self.server.emails.append((int(pid), emails))
             transcript = self.server.movers.get(int(pid))
@@ -1591,8 +1605,13 @@ def carry_on_checks(m, sessions):
     the account in use has room again without one (Lucas, 2026-12-23: "I want that claude-switch switch the long live
     token as well, just skip the remote"): the sessions with work to carry on, through their waiters, one of Yep Anywhere
     known by its waiter alone too."""
-    env = {**m.env, "CLAUDE_SWITCH_REMOTE_SETTLE": "0.2", "CLAUDE_SWITCH_REMOTE_BACK": "1",
-           "CLAUDE_SWITCH_REMOTE_WAIT": "3", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "none.sock")}
+    fake = m.home.parent / "carry-tmux"
+    fake.mkdir()
+    env = {**m.env, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_TMUX": str(fake),
+           "CLAUDE_SWITCH_REMOTE_SETTLE": "0.2", "CLAUDE_SWITCH_REMOTE_BACK": "1", "CLAUDE_SWITCH_REMOTE_WAIT": "3",
+           "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "carry.sock")}
+    service, masters = None, []
+    (fake / "tmux").symlink_to(pathlib.Path(__file__).resolve().parent / "fake-tmux.py")
     wake = m.store / ".wake"
     wake.mkdir(mode=0o700, exist_ok=True)
     project = m.home / ".claude" / "projects" / "-carry"
@@ -1602,7 +1621,8 @@ def carry_on_checks(m, sessions):
     (m.home / ".claude" / "keybindings.json").unlink(missing_ok=True)
     remote = m.store / ".remote.json"
     woken = m.store / ".woken"
-    processes, readers, records = {}, {}, []
+    processes, readers, records, panes = {}, {}, [], {}
+    stop_and_wait = "Stop and wait for limit to reset"
 
     def identifier(name):
         return f"{processes[name].pid:08d}-0000-4000-8000-{name.encode().hex()[:12].ljust(12, '0')}"
@@ -1625,16 +1645,32 @@ def carry_on_checks(m, sessions):
     def said(at, text):
         return {"type": "system", "subtype": "informational", "timestamp": iso(at), "content": text}
 
-    def session(name, *entries, status="idle", record=True):
-        """A session of the terminal, or with RECORD False one of Yep Anywhere, whose waiter waits."""
-        processes[name] = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    def session(name, *entries, status="idle", record=True, pane=None, menu=None, waiting=None):
+        """A session of the terminal, or with RECORD False one of Yep Anywhere, whose waiter waits. In a tmux PANE it may
+        show the menu of a usage limit, MENU says how. WAITING is what a session that waits waits for."""
+        # On a terminal of its own, as every session outside tmux.
+        master, slave = os.openpty()
+        masters.append(master)
+        processes[name] = subprocess.Popen(["setsid", "--ctty", "sleep", "300"], stdin=slave)
+        os.close(slave)
+        while pathlib.Path(f"/proc/{processes[name].pid}/comm").read_text() != "sleep\n":
+            time.sleep(0.01)
         pid, start = processes[name].pid, start_of(processes[name].pid)
         (project / f"{identifier(name)}.jsonl").write_text("".join(json.dumps(item) + "\n" for item in entries))
         if record:
             records.append(sessions / f"{pid}.json")
             records[-1].write_text(json.dumps({
                 "pid": pid, "procStart": start, "kind": "interactive", "status": status, "name": name,
-                "sessionId": identifier(name), "bridgeSessionId": None, "statusUpdatedAt": now_ms() - 60000}))
+                "sessionId": identifier(name), "bridgeSessionId": None, "statusUpdatedAt": now_ms() - 60000,
+                **({"waitingFor": waiting} if waiting else {}),
+                **({"tmux": f"claude-{name}:@1.{pane}"} if pane else {})}))
+        if pane:
+            panes[pane] = {"pane_pid": pid, "x": 2, "y": 40, "line": chr(0x276F) + chr(0xA0),
+                           "record": str(sessions / f"{pid}.json"),
+                           **({"menu": {"open": True, "chosen": 0, "rows": [
+                               stop_and_wait, "Wait here, then continue automatically at Dec 26, 12:45pm",
+                               "Upgrade your plan"], **menu}} if menu is not None else {})}
+            (fake / "panes.json").write_text(json.dumps(panes))
         (wake / f"{pid}-{start}.json").write_text(json.dumps({
             "pid": pid, "start": start, "sessionId": identifier(name), "cwd": f"/work/{name}"}))
         os.mkfifo(wake / f"{pid}-{start}.fifo", 0o600)
@@ -1645,10 +1681,13 @@ def carry_on_checks(m, sessions):
                                 text=True, timeout=90)
         return result.returncode
 
-    def told():
-        """Hands over what was remembered, and says who got the words."""
+    def told(**changes):
+        """Hands over what was remembered, and says who got the words. What restore printed goes in LINES."""
+        lines[:] = []
         if remote.exists():
-            run("restore")
+            result = subprocess.run([sys.executable, "-I", str(HELPER), "remote", "restore"], env={**env, **changes},
+                                    text=True, capture_output=True, timeout=90)
+            lines[:] = [line for line in result.stdout.splitlines() if not line.startswith("told\t")]
         got = set()
         for name, descriptor in readers.items():
             try:
@@ -1659,7 +1698,7 @@ def carry_on_checks(m, sessions):
         remote.unlink(missing_ok=True)
         return got
 
-    now = now_ms()
+    now, lines = now_ms(), []
     left = m.account("left", "left@example.com", "default_claude_max_5x", "L-token")
     active = m.key("carry", {"CLAUDE_CODE_OAUTH_TOKEN": "C-token"})
 
@@ -1731,8 +1770,96 @@ def carry_on_checks(m, sessions):
         check("remote again: and taken up once one of them is older", run("again", f"--account={active}") == 0
               and told() == {"limited"})
 
-        # A wait the user cancelled with Esc: nothing goes on there, as Claude Code says. A restart that ended the wait is
-        # none of theirs.
+        # Claude Code opens a menu in a terminal at a limit that resets more than 24 hours later: the session waits there,
+        # and what wakes it waits behind it (2026-12-23). Enter on its first row closes it.
+        def shown(pane):
+            return json.loads((fake / "panes.json").read_text())[pane]
+
+        menus = {"%1": ("menu", {}), "%2": ("menu-moved", {"chosen": 1}),
+                 "%3": ("menu-quoted", {"above": "  What do you want to do?\n  " + chr(0x276F) + " 1. " + stop_and_wait})}
+        for pane, (name, menu) in menus.items():
+            session(name, failed(now_ms() - 5000), status="waiting", waiting="dialog open", pane=pane, menu=menu)
+        # Another dialog open below what the conversation says of the menu, and a permission prompt.
+        session("other-dialog", failed(now_ms() - 5000), status="waiting", waiting="dialog open", pane="%4", menu={
+            "above": "  What do you want to do?\n  " + chr(0x276F) + " 1. " + stop_and_wait, "rows": ["Yes", "No"]})
+        session("permission", failed(now_ms() - 5000), status="waiting", waiting="permission prompt", pane="%5",
+                menu={})
+        # A reply ended its last turn: the user opened the menu.
+        session("opened-by-hand", entry("assistant", now_ms() - 5000, "Done."), status="waiting", waiting="dialog open",
+                pane="%6", menu={})
+        session("menu-outside", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        (woken / identifier("limited")).write_text("".join(f"{now_ms() - hours * HOUR}\n" for hours in (1, 2, 5)))
+        read(active)
+        # The menu closes before the words go: a busy computer needs more time for both than the 3 seconds of env.
+        patient = {"CLAUDE_SWITCH_REMOTE_WAIT": "15"}
+        rc = run("again", f"--account={active}")
+        got = told(**patient)
+        check("remote again: the menu of a limit left by its Stop and wait, then the session goes on", rc == 0
+              and shown("%1").get("picked") == stop_and_wait and "menu" in got)
+        check("remote again: also below the same words in the conversation", shown("%3").get("picked") == stop_and_wait
+              and "menu-quoted" in got)
+        check("remote again: the menu on another row stays, the user is there", "picked" not in shown("%2")
+              and "menu-moved" not in got)
+        check("remote again: another dialog and a permission prompt stay", "picked" not in shown("%4")
+              and "picked" not in shown("%5") and not {"other-dialog", "permission"} & got)
+        check("remote again: a menu the user opened stays", "picked" not in shown("%6") and "opened-by-hand" not in got)
+        check("remote restore: no key but Enter in a menu", not any("astray" in shown(pane) for pane in panes))
+        check("remote restore: names a session at the menu that nothing reaches",
+              lines == ["menu\tmenu-outside"] and "menu-outside" not in got)
+        # Outside tmux the service of root leaves it, once it's installed. It looks once at a dialog, and says when it is
+        # another one.
+        service = RootService(m.home.parent / "carry.sock", sessions)
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+
+        def letters(name):
+            return [request[4] for request in service.requests if request[0] == processes[name].pid]
+
+        session("menu-service", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        # On a model the account serves under another name: it waits to follow, however long its dialog stays open.
+        session("dialog-service", {**asked(now_ms() - 5100), "params": {"model": "vertex_ai/claude-haiku-5-5"}},
+                failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        service.menus.add(processes["menu-service"].pid)
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        got = told(CLAUDE_SWITCH_REMOTE_BACK="4", **patient)
+        check("remote save --moved: outside tmux the menu left by the root service, then the session goes on",
+              letters("menu-service") == ["l"] and "menu-service" in got)
+        check("remote save --moved: outside tmux another dialog looked at once for a menu, then for the question, and not "
+              "named", letters("dialog-service") == ["l", "a"] and "dialog-service" not in got
+              and "menu\tdialog-service" not in lines)
+        service.knows_menus = False
+        session("menu-older-service", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        read(active)
+        run("again", f"--account={active}")
+        told()
+        check("remote restore: names a session at the menu where the service was installed before it knew menus",
+              "menu\tmenu-older-service" in lines)
+        service.knows_menus = True
+        rc = run("woken", f"--session={identifier('limited')}")
+        check("remote woken: nothing for a session at its prompt", rc == 1 and not remote.exists())
+        session("woken-by-hook", failed(now_ms() - 3000), status="waiting", waiting="dialog open", pane="%7", menu={})
+        rc = run("woken", f"--session={identifier('woken-by-hook')}")
+        state = json.loads(remote.read_text())["sessions"] if remote.exists() else []
+        check("remote woken: the session its hook wakes remembered, alone", rc == 0
+              and [item["name"] for item in state] == ["woken-by-hook"])
+        told()
+        check("remote woken: its menu left, for the words that wait behind it",
+              shown("%7").get("picked") == stop_and_wait)
+        check("remote woken: nothing without a session", run("woken") == 1)
+        session("menu-switched", failed(now_ms() - 5000), status="waiting", waiting="dialog open", pane="%8", menu={})
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        check("remote save --moved: the menu left after a switch too", "menu-switched" in told(**patient)
+              and shown("%8").get("picked") == stop_and_wait)
+        session("menu-model-only", failed(now_ms() - 60000), status="waiting", waiting="dialog open", pane="%9", menu={})
+        run("save", "--model=opus")
+        told()
+        check("remote save --model: the menu stays where the account didn't change", "picked" not in shown("%9"))
+        session("menu-all", failed(now_ms() - 60000), status="waiting", waiting="dialog open", pane="%10", menu={})
+        run("save")
+        check("remote save: the menu left after a switch between two claude.ai accounts", "menu-all" in told(**patient)
+              and shown("%10").get("picked") == stop_and_wait)
+
+        # A wait the user cancelled with Esc, or in that menu: nothing goes on there, as Claude Code says. A restart that
+        # ended the wait is none of theirs.
         offered = said(now_ms() - 50000, "Usage limit reached · set to continue automatically at 3:43pm")
         session("cancelled", failed(now_ms() - 60000), offered,
                 said(now_ms() - 40000, "Automatic continue cancelled · /rate-limit-options to wait again"))
@@ -1742,7 +1869,6 @@ def carry_on_checks(m, sessions):
                 "prompt then to continue)"))
         session("cancelled-before", said(now_ms() - 90000, "Automatic continue cancelled · /rate-limit-options to wait again"),
                 entry("user", now_ms() - 80000, "go on"), failed(now_ms() - 60000))
-        read(active)
         run("again", f"--account={active}")
         got = told()
         check("remote again: nothing where the user cancelled the wait", "cancelled" not in got)
@@ -1797,11 +1923,14 @@ def carry_on_checks(m, sessions):
         check("remote again: a session left to Claude Code for 10 minutes where it waits for the reset itself",
               got & {"waits-itself", "waited-in-vain"} == {"waited-in-vain"})
     finally:
-        for descriptor in readers.values():
+        for descriptor in [*readers.values(), *masters]:
             os.close(descriptor)
         for process in processes.values():
             process.kill()
             process.wait()
+        if service is not None:
+            service.shutdown()
+            service.server_close()
         for path in records:
             path.unlink(missing_ok=True)
         for path in wake.iterdir():

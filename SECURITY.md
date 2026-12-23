@@ -60,6 +60,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   its own. In tmux it presses it only at the prompt of the session's own pane, out of copy mode. After a switch to a
   long-lived token or a key only a session with work to carry on gets it, one an error of its account stopped for
   instance, and also with no switch, once that account has room again, 3 times in 6 hours at most.
+- In a session that goes on so, it leaves the menu Claude Code opens in a terminal at a usage limit, with Enter on
+  `Stop and wait for limit to reset`, only while that row is the one chosen, below the title of the menu, in the
+  session's own pane, out of copy mode. Another row of that menu signs in again for a higher plan.
 - With automatic switching on, the `env` of `~/.claude/settings.json` holds
   `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS`, so that no request waits hours for the reset of a limit on the
   account it went out on. A value of yours stays.
@@ -72,9 +75,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   switch gave it, behind its link, with its mode, owner and group, unless another program changed it since.
 - Outside tmux, the optional claude-switch-remote service presses those keys. It runs as root, since only
   root can put a key in a terminal that isn't one's own, and anyone on the machine can ask it. It presses
-  `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then `Ctrl+R`, or answers Claude Code's question about the account
-  with `Ctrl+N`, `Ctrl+P` and Enter, or types `/model`, a space and one of `opus`, `fable`, `sonnet`, `haiku`
-  and `default`, Enter and Backspace as below, and nothing else, only when all of these hold:
+  `Ctrl+X` then `Ctrl+Q`, or `Ctrl+X` then `Ctrl+R`, or answers Claude Code's question about the account, or leaves
+  the menu of a usage limit, with `Ctrl+N`, `Ctrl+P` and Enter, or types `/model`, a space and one of `opus`, `fable`,
+  `sonnet`, `haiku` and `default`, Enter and Backspace as below, and nothing else, only when all of these hold:
   - the session runs as the user who asks, read from the socket, is called `claude`, and started when
     the request says, so a pid used again is never taken for it,
   - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode,
@@ -88,6 +91,10 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   row names two of the accounts claude-switch keeps, then on `Continue` beside `Go Back`, and only once the
   screen stayed as it was read. In another dialog it takes its one key back with `Ctrl+P`. It never presses
   Esc, and what it reads goes nowhere but into the choice of the next key.
+
+  For the menu of a usage limit it reads the same way. `Ctrl+N` must draw `Stop and wait for limit to reset` as the row
+  it left, `Ctrl+P` must mark it again, and Enter goes on it only once the screen stayed as it was read. In another
+  dialog, or on another row of the menu, `Ctrl+P` puts the choice back and nothing more goes.
 
   For `/model` it reads the same way. `/model` must show at the start of an empty prompt, with `/model` chosen
   in the list of commands Claude Code shows, and the alias right after it, or every letter it typed is taken

@@ -15,6 +15,10 @@ exits Claude Code. Continue, and don't ask again opens its confirmation, Go Back
 closes the question and the held message goes, and Enter on Go Back comes back to the rows. What was exited, picked
 or sent astray stays in the pane.
 
+A pane with a menu shows the one Claude Code 2.1.357 opens at a usage limit that resets more than 24 hours later, below
+what the conversation says: Enter takes the chosen row, which closes it, and its session is idle then. The row stays in
+the pane, and any other key.
+
 A pane with model takes /model as Claude Code 2.1.345 does: text typed goes at the cursor, in place of the hint the
 prompt shows when hint is true, Backspace takes back the letter before the cursor, and Enter on /model ALIAS sets the
 model, or first opens the dialog that asks whether to switch while the conversation is cached when warm is true, where
@@ -25,6 +29,7 @@ panes.json: {"%1": {"pane_pid": PID, "x": 2, "y": 10, "mode": "0", "line": "the 
 shows, its cursor line when it's not there", "record": "PATH", "reconnects": true, "listens": true, "off_at": SECONDS,
 "asks": "the screen of another dialog", "stubborn": false, "bridge": "the bridgeSessionId a reconnect sets",
 "question": {"open": true, "started": "EMAIL", "logged": "EMAIL", "rows": [...], "chosen": 0}, "hint": false,
+"menu": {"open": true, "rows": [...], "chosen": 0, "above": "what the conversation shows above it"},
 "model": {"transcript": "PATH", "settings": "PATH", "warm": false, "writes": "MODEL"}}, ...}
 """
 import datetime
@@ -108,6 +113,14 @@ def ask(pane, session, key):
         session.pop("waitingFor", None)
     else:
         pane.setdefault("astray", []).append(key)
+
+
+def menu_screen(menu):
+    """What the menu of a usage limit shows, and its cursor line: on the chosen row."""
+    lines = [f"  {MARK} {number}. {row}" if number == menu["chosen"] + 1 else f"    {number}. {row}"
+             for number, row in enumerate(menu["rows"], 1)]
+    head = [menu.get("above", ""), f"{MARK} /rate-limit-options", chr(0x2500) * 60, "", "  What do you want to do?", ""]
+    return "\n".join(head + lines + ["", "  enter to confirm · esc to cancel"]), lines[menu["chosen"]]
 
 
 def set_model(pane, session, alias):
@@ -198,6 +211,7 @@ if arguments[0] == "display-message":
     print(text)
 elif arguments[0] == "capture-pane":
     screen, line = (question_screen(pane["question"]) if pane.get("question", {}).get("open")
+                    else menu_screen(pane["menu"]) if pane.get("menu", {}).get("open")
                     else (pane.get("screen", pane["line"]), pane["line"]))
     # With -S and -E, the cursor line alone.
     print(line if "-S" in arguments else screen)
@@ -205,7 +219,16 @@ elif arguments[0] == "send-keys" and record is not None:
     key = arguments[-1]
     session = json.loads(record.read_text())
     before = (json.dumps(session), json.dumps(pane))
-    if pane.get("model") is not None and not pane.get("question", {}).get("open") and "closed" not in pane \
+    if pane.get("menu", {}).get("open"):
+        # The menu takes the keys.
+        if key == "Enter":
+            pane["menu"]["open"] = False
+            pane["picked"] = pane["menu"]["rows"][pane["menu"]["chosen"]]
+            session.update(status="idle", statusUpdatedAt=int(time.time() * 1000))
+            session.pop("waitingFor", None)
+        else:
+            pane.setdefault("astray", []).append(key)
+    elif pane.get("model") is not None and not pane.get("question", {}).get("open") and "closed" not in pane \
             and model_keys(pane, session, arguments[arguments.index("-t") + 2:]):
         pass
     elif pane.get("question", {}).get("open"):

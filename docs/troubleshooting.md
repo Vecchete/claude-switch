@@ -153,10 +153,14 @@ one to you. Elsewhere choose `Continue, and don't ask again for ...`, then `Cont
 between two claude.ai sign-ins, so while a key is among the accounts, claude-switch turns the question off
 for the sessions that start after, see [gateway-keys.md](gateway-keys.md#the-question-about-the-account).
 
-### A session still waits, or retries for hours, after its account met a limit
+### A session waits at a menu, or retries for hours, after its account met a limit
 
 Automatic switching moved the machine, but a session stands still:
 
+- **`What do you want to do?` in a terminal.** Claude Code opens that menu at a limit that resets more than 24 hours
+  later, and the words that wake the session wait behind it. claude-switch leaves it in tmux, and outside tmux once the
+  claude-switch-remote service runs with `strace` beside it. Elsewhere a notification names the session: press Enter in
+  it, and it carries on. `journalctl -u 'claude-switch-remote@*'` says why the service left one to you.
 - **`Continuing automatically at ...` in a terminal.** Claude Code's own wait for the reset. A session claude-switch woke
   shows it until then, though it works on the new account, and Claude Code asks it once more to go on after the reset,
   unless you wrote in it since. Esc at the empty prompt ends that wait.

@@ -406,6 +406,20 @@ check "a request under way at the switch: woken, the new account not refused for
 hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2b", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
 check "a request of the same session that went out before it was woken: not woken again" \
     '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && [ "$(grep -c . "$STORE/.woken/s2b")" = 1 ]'
+# Its session waits at the menu Claude Code opens in a terminal at a limit that resets more than 24 hours later, where
+# nothing can press a key here: the notification says so. The switch before was done with the session already.
+: > "$T/notify"
+open_session
+jq '. + {sessionId: "00000000-0000-4000-8000-00000000002c", status: "waiting", waitingFor: "dialog open", name: "at the menu"}' "$HOME/.claude/sessions/$$.json" \
+    > "$T/session" && mv "$T/session" "$HOME/.claude/sessions/$$.json"
+mkdir -p "$HOME/.claude/projects/-work"
+head -n 3 "$T/transcript.jsonl" | jq -c 'if .isApiErrorMessage then .error = "rate_limit" else . end' > "$HOME/.claude/projects/-work/00000000-0000-4000-8000-00000000002c.jsonl"
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "00000000-0000-4000-8000-00000000002c", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+for _ in $(seq 100); do grep -q "menu is open" "$T/notify" && break; sleep 0.1; done
+check "a session at the menu of a limit, out of reach: woken, and named once" \
+    '[ "$RC" -eq 2 ] && [ "$(grep -c "A usage limit.s menu is open in at the menu" "$T/notify")" = 1 ]'
+rm -rf "$HOME/.claude/projects/-work"
+open_session
 # A transcript whose last API error is an hour old doesn't say when this one failed.
 printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n{"type":"user"}\n' \
     "$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%S.000Z)" > "$T/transcript.jsonl"

@@ -67,6 +67,9 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py remote again --account FILE  remember the sessions an error of their account stopped, once FILE, the
                                           account the machine is on, has room again without a switch, for restore to
                                           hand them /after-switch: exit 1 when there are none
+    usage.py remote woken --session ID    remember the session ID, which the hook of claude-switch wakes, for restore
+                                          to leave the menu of the limit that stopped it, where the wake waits: exit 1
+                                          when it shows none
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
                                           Remote Control there and turned it off, and the session takes keys: at its
                                           prompt, idle or with a command of its own running in the background, or
@@ -90,12 +93,16 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           switch to a long-lived token or a key, or off a gateway, in a session with
                                           work to carry on alone. A session known by its waiter alone gets it once an
                                           error stopped its turn.
+                                          Leave the menu Claude Code opens at a limit that resets more than 24 hours
+                                          later, by its own Stop and wait, in a session that goes on, before anything
+                                          else: nothing reaches the session until then.
                                           Answer Claude Code's question about the account, when it names two
                                           accounts kept here, as the user would: Continue, and don't ask again, then
                                           Continue, in tmux on what the pane shows, outside tmux through the
                                           service, which reads what the session draws. Prints back, lost or told, a
-                                          tab and the name of each session, and stuck where the gateway's model
-                                          stays, exit 1 when another restore runs
+                                          tab and the name of each session, stuck where the gateway's model stays,
+                                          and menu where a session waits at the menu of a limit that nothing here can
+                                          leave, exit 1 when another restore runs
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
                                           a long-lived token. One name a line, exit 1 when there are none
@@ -206,8 +213,14 @@ KEEP_ANSWER = "Continue, and don't ask again for "
 CONFIRMATION = "Continue this session as "
 GO_ON, GO_BACK = "Continue", "Go Back"
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w")
+# The menu Claude Code opens in a terminal, once for each reset, when a turn met a limit that resets more than 24 hours
+# later, or any limit where the user turned going on at a reset off, 2.1.234 and later: its title and the row it opens
+# on, which only closes it. Another one signs in again, for a higher plan. What wakes the session waits behind it.
+MENU = "What do you want to do?"
+MENU_STOP = "Stop and wait for limit to reset"
 # What Claude Code writes in the conversation as it starts to wait for a reset itself, and once the user cancelled that
-# wait. It says the latter with other words behind it where a restart or a move of the session ended the wait.
+# wait, or turned it off in that menu. It says the latter with other words behind it where a restart or a move of the
+# session ended the wait.
 WAITING = re.compile(r".*\bset to continue automatically\b", re.DOTALL)
 CANCELLED = re.compile(r"Automatic continue cancelled\b.*/rate-limit-options", re.DOTALL)
 # What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
@@ -1533,6 +1546,18 @@ def question_of(pane, pid):
     return {"confirming": confirming, "rows": rows, "chosen": chosen, "accounts": accounts}
 
 
+def limit_menu(pane, pid):
+    """True when PANE shows the menu Claude Code opens at a limit while it runs the Claude Code of PID, out of copy mode,
+    and Stop and wait, the row it opens on, is the one chosen, read below its title alone."""
+    screen = tmux("capture-pane", "-p", "-t", pane) if cursor_of(pane, pid) else None
+    lines = [line.replace(chr(0xA0), " ").strip() for line in (screen or "").splitlines()]
+    if MENU not in lines:
+        return False
+    below = lines[len(lines) - lines[::-1].index(MENU):]
+    chosen = [line[2:].strip() for line in below if line.startswith(f"{PROMPTS[0]} ")]
+    return len(chosen) == 1 and re.fullmatch(rf"(?:\d+\. )?{re.escape(MENU_STOP)}", chosen[0]) is not None
+
+
 def kept_emails():
     """The emails of the claude.ai accounts kept here."""
     emails = set()
@@ -1541,6 +1566,28 @@ def kept_emails():
         if isinstance(email, str) and EMAIL.fullmatch(email):
             emails.add(email)
     return emails
+
+
+def menu_from_root(entry, session):
+    """Has the claude-switch-remote service leave the menu of a limit in the session of ENTRY, outside tmux, once each
+    time the session starts waiting on a dialog of its own. Returns its answer, left once it did, refused dialog for
+    another dialog, where it takes back the one key it pressed, and None when it wasn't asked again."""
+    if not root_service() or not own_terminal(session.get("pid")):
+        return "out of reach"
+    since = session.get("statusUpdatedAt")
+    if "menu_looked" in entry and entry["menu_looked"] == since:
+        return None
+    entry["menu_looked"] = since
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            # It waits for what the session draws after each key.
+            connection.settimeout(60)
+            connection.connect(REMOTE_SOCKET)
+            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} l\n".encode())
+            answer = connection.makefile("rb").readline()
+    except (OSError, TypeError, ValueError):
+        return "out of reach"
+    return answer.decode("ascii", "replace").strip()
 
 
 def answer_from_root(entry, session):
@@ -1566,6 +1613,40 @@ def answer_from_root(entry, session):
     return answer.decode("ascii", "replace").strip() or None
 
 
+def at_dialog(session):
+    """True while SESSION waits on a dialog of Claude Code's own."""
+    return session.get("status") == "waiting" and session.get("waitingFor") == OPEN_DIALOG
+
+
+def leave_menu(entry, session, now):
+    """Leaves the menu Claude Code opened at the limit that stopped the session of ENTRY, once the session goes on: Enter
+    on Stop and wait, the row it opens on, in its tmux pane, or by the claude-switch-remote service outside tmux, which
+    reads what the session draws. The words the hook woke it with wait behind the menu, and /after-switch would too. On
+    another row the user is there, and the menu stays. Returns True while the session is still to leave it, False where
+    it shows none, or none this may leave."""
+    if entry.get("waiter") or not at_dialog(session):
+        return False
+    if entry.get("left") is not None:
+        # Its record follows a moment after the menu closed.
+        return now - entry["left"] <= REMOTE_BACK * 1000
+    last = last_turn(session)
+    if not api_error(last) or not of_account(last) or not (entry.get("tell", True) or carries_on(entry, session)):
+        return False
+    pane = entry.get("pane")
+    if pane:
+        if not limit_menu(pane, entry.get("pid")):
+            return False
+        tmux("send-keys", "-t", pane, "Enter")
+    else:
+        answer = menu_from_root(entry, session)
+        if answer != "left":
+            if answer not in (None, "refused dialog"):
+                entry["menu"] = answer
+            return False
+    entry["left"] = now_ms()
+    return True
+
+
 def answer_question(entry, session, now):
     """Answers Claude Code's question about the account in the tmux pane of ENTRY as the user would, when it names only
     accounts kept here: Continue, and don't ask again, then Continue. One key a step, chosen on what the pane shows:
@@ -1574,7 +1655,7 @@ def answer_question(entry, session, now):
     Remote Control from a session that had it, which comes back once it's answered, and a question it doesn't answer
     waits on you. Returns True while the question shows in the pane, or once the service found it."""
     pane = entry.get("pane")
-    if session.get("status") != "waiting" or session.get("waitingFor") != OPEN_DIALOG:
+    if not at_dialog(session):
         return False
     if pane:
         shown = question_of(pane, entry.get("pid"))
@@ -2124,7 +2205,7 @@ def turns_of(session):
     """The entries of the conversation of SESSION that tell how its last turn ended, the last first: what was asked and
     answered, and what Claude Code said beside it."""
     path = transcript_of(session)
-    resting = session.get("status") in AT_PROMPT
+    resting = session.get("status") in AT_PROMPT or at_dialog(session)
     for entry in last_entries(path) if path else ():
         if entry.get("type") in ("user", "assistant"):
             if not entry.get("isSidechain") and not local_command(entry) and not notice(entry, resting):
@@ -2462,7 +2543,8 @@ def command_remote_again(arguments):
     found, recorded = [], set()
     for session in running_sessions():
         recorded.add(session.get("pid"))
-        if session.get("status") in AT_PROMPT and goes_again(session, reading, now):
+        # At its prompt, or at the menu of the limit, which restore leaves first.
+        if (session.get("status") in AT_PROMPT or at_dialog(session)) and goes_again(session, reading, now):
             found.append((session, {}))
     found += [(session, {"waiter": True}) for session in waiters()
               if session.get("pid") not in recorded and goes_again(session, reading, now)]
@@ -2495,6 +2577,19 @@ def remember_to_go_on(found, now):
             added.append(session)
         write_private(REMOTE, {"sessions": list(kept.values())})
     return added
+
+
+def command_remote_woken(arguments):
+    """Remembers the session --session, which the hook of claude-switch wakes with words of its own, for restore to leave
+    the menu of the limit that stopped it, see leave_menu: in a terminal Claude Code opens it as soon as the limit comes,
+    and the words wait behind it. A switch that comes with them remembers the session already, but one that came just
+    before can be done with it. Exit 1 when the session waits on no dialog."""
+    found = [(session, {}) for session in running_sessions()
+             if arguments.session and session.get("sessionId") == arguments.session and at_dialog(session)]
+    if not found:
+        return 1
+    remember_to_go_on(found, now_ms())
+    return 0
 
 
 def command_remote_held(arguments):
@@ -2550,8 +2645,11 @@ def remote_step(entry, now):
         session = live_session(SESSIONS / f"{entry.get('pid')}.json")
     if session is None or session.get("procStart") != entry.get("start"):
         return "gone"
-    if answer_question(entry, session, now):
+    if leave_menu(entry, session, now) or answer_question(entry, session, now):
         return None
+    if not at_dialog(session):
+        for mark in ("left", "menu"):
+            entry.pop(mark, None)
     if awaits_remote_control(entry):
         outcome = remote_control_step(entry, session, now)
         if outcome == "back":
@@ -2585,8 +2683,8 @@ def model_step(entry, session, now):
     if typed is not None:
         if model_set(session, alias, typed):
             return "moved" if put_back_model(alias, entry.get("target", False)) else None
-        if pane and session.get("status") == "waiting" and session.get("waitingFor") == OPEN_DIALOG \
-                and (entry.get("model_yes") or 0) < REMOTE_TRIES and model_question(pane, entry.get("pid")):
+        if pane and at_dialog(session) and (entry.get("model_yes") or 0) < REMOTE_TRIES \
+                and model_question(pane, entry.get("pid")):
             # The dialog of /model opens on Yes.
             tmux("send-keys", "-t", pane, "Enter")
             entry["model_yes"] = (entry.get("model_yes") or 0) + 1
@@ -2737,6 +2835,8 @@ def command_remote_restore(arguments):
                         continue
                     if entry.get("model") == "lost":
                         print(f"stuck\t{entry.get('name')}", flush=True)
+                    if entry.get("menu"):
+                        print(f"menu\t{entry.get('name')}", flush=True)
                     if outcome != "gone":
                         print(f"{outcome}\t{entry.get('name')}", flush=True)
                 if waiting:
@@ -2789,17 +2889,18 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "aside", "again", "restore", "held", "would", "unbind"))
+    remote.add_argument("step", choices=("save", "aside", "again", "woken", "restore", "held", "would", "unbind"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--moved", action="store_true")
     remote.add_argument("--model")
     remote.add_argument("--account")
     remote.add_argument("--left")
+    remote.add_argument("--session")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
         return {"save": command_remote_save, "aside": command_remote_aside, "again": command_remote_again,
-                "restore": command_remote_restore, "held": command_remote_held, "would": command_remote_would,
-                "unbind": command_remote_unbind}[arguments.step](arguments)
+                "woken": command_remote_woken, "restore": command_remote_restore, "held": command_remote_held,
+                "would": command_remote_would, "unbind": command_remote_unbind}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
             "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tests of remote-keys.py, the service of root that presses Ctrl+X Ctrl+Q or Ctrl+X Ctrl+R in a Claude Code session
-outside tmux, or answers Claude Code's question about the account there. A stand-in Claude Code runs on a
-pseudo-terminal of its own and logs each read of its terminal; the stand-in of the question draws its list as Claude
-Code 2.1.339 does, and logs what each key did. Every request goes over a socket, handed to the service as systemd hands
+outside tmux, answers Claude Code's question about the account there, or leaves the menu of a usage limit. A stand-in
+Claude Code runs on a pseudo-terminal of its own and logs each read of its terminal; the stand-in of the question draws
+its list as Claude Code 2.1.339 does, the one of the menu as 2.1.357 does, and both log what each key did. Every request
+goes over a socket, handed to the service as systemd hands
 it over. As any user every check runs up to the press, which the kernel refuses without CAP_SYS_ADMIN. As root with
 CAP_SYS_ADMIN the keys reach the stand-in, and the checks that need a second user run too, which docker run --user root
 --cap-add SYS_ADMIN gives. The question is answered with strace, which reads a process of another user with
@@ -161,6 +162,69 @@ with open(log, "ab", buffering=0) as keys:
             else:
                 events.write(f"astray {byte:02x}\n")
 '''
+# The menu of a usage limit that resets more than 24 hours later, as Claude Code 2.1.357 draws it: a move writes the two
+# rows it changes from where the cursor is, on the row chosen, and leaves the cursor on the new one. ARGV[2] says what it
+# does: menu opens on its first row, as Claude Code opens it, moved on the second, last on the third, from which the list
+# wraps around to the first; short has two rows; other is another dialog; stuck writes no row once it goes back up; fidget
+# moves on by itself a moment after it went back up. It logs each read of its terminal, and in ARGV[1].events what each
+# key did.
+MENU_STANDIN = r'''
+import os, select, sys, time, tty
+log, mode = sys.argv[1:3]
+tty.setraw(0)
+MARK = chr(0x276F)
+ROWS = ["Stop and wait for limit to reset", "Wait here, then continue automatically at Dec 26, 12:51pm", "Upgrade your plan"]
+if mode == "short":
+    ROWS = [ROWS[0], ROWS[2]]
+if mode == "other":
+    ROWS = ["Yes", "Yes, and don't ask again", "No"]
+chosen = {"moved": 1, "last": 2}.get(mode, 0)
+events = open(log + ".events", "a", buffering=1)
+fidget, closed = None, False
+
+
+def row(index):
+    return f"\x1b[38;5;153m{MARK}\x1b[8G{ROWS[index]}\x1b[39m" if index == chosen else f" \x1b[8G{ROWS[index]}"
+
+
+def move(step):
+    global chosen
+    old, chosen = chosen, (chosen + step) % len(ROWS)
+    upper, lower = sorted((old, chosen))
+    below = len(ROWS) + 2
+    text = f"\x1b(B\x0f\x1b[?2004h\x1b[2D\x1b[{below - old}B\r\x1b[2C\x1b[{below - upper}A" + row(upper)
+    text += f"\r\x1b[2C\x1b[{lower - upper}B" + row(lower)
+    text += "\r" + "\r\n" * (below - lower) + f"\x1b[2C\x1b[{below - chosen}A"
+    if not (mode == "stuck" and step < 0):
+        os.write(1, text.encode())
+    events.write(f"chosen {chosen}\n")
+
+
+with open(log, "ab", buffering=0) as keys:
+    keys.write(f"ready {os.getpid()}\n".encode())
+    while True:
+        wait = None if fidget is None else max(fidget - time.monotonic(), 0)
+        if not select.select([0], [], [], wait)[0]:
+            fidget = None
+            move(1)
+            events.write("fidgeted\n")
+            continue
+        data = os.read(0, 64)
+        if not data:
+            break
+        keys.write(f"{data.hex()} {time.monotonic()}\n".encode())
+        for byte in data:
+            if byte in (0x0E, 0x10) and not closed:
+                move(1 if byte == 0x0E else -1)
+                if mode == "fidget" and byte == 0x10:
+                    fidget = time.monotonic() + 0.6
+            elif byte == 0x0D and not closed:
+                closed = True
+                os.write(1, b"\x1b[H\x1b[J")
+                events.write("left\n" if mode != "other" and chosen == 0 else f"picked {chosen}\n")
+            else:
+                events.write(f"astray {byte:02x}\n")
+'''
 # Claude Code's prompt as 2.1.345 draws it in a terminal of 44 rows, for /model: what is typed goes at the cursor and
 # shows from the column after the mark of the prompt, the cursor put after it, with the list of commands above while
 # it is the start of one, the first marked, and Backspace takes back the letter before the cursor. Enter on /model and
@@ -310,7 +374,7 @@ class Bench:
 
     def program(self, name, source=STANDIN):
         folder = self.root / ("question" if source is QUESTION_STANDIN else "model" if source is MODEL_STANDIN
-                              else "plain")
+                              else "menu" if source is MENU_STANDIN else "plain")
         folder.mkdir(exist_ok=True)
         os.chmod(folder, 0o755)
         path = folder / name
@@ -461,6 +525,7 @@ def main():
         try:
             run(bench)
             run_question(bench)
+            run_menu(bench)
             run_model(bench)
         finally:
             bench.close()
@@ -662,6 +727,51 @@ def run_question(bench):
     bench.ask(f"{pid} {start} a {kept}\n")
     answer, _ = bench.ask(f"{pid} {start} a {kept}\n")
     check("the question again at once: refused", answer == "refused again")
+
+
+def run_menu(bench):
+    """The menu Claude Code opens at a usage limit, left by the row it opens on, which only closes it: never by another
+    one, which signs in again for a higher plan, nor where the user went to another one."""
+    def ask(mode):
+        pid, start, log = bench.session(mode=mode, source=MENU_STANDIN)
+        answer, said = bench.ask(f"{pid} {start} l\n")
+        return answer, said, keys(log), events(log), pid
+
+    if not TRACEABLE:
+        answer, _, pressed, _, _ = ask("menu")
+        check("the menu of a limit: refused before a key where strace can't read the session",
+              answer in ("refused trace", "refused kernel", "refused strace") and pressed == [])
+        return
+    seen = []
+    answer, said, pressed, done, pid = ask("menu")
+    seen += done
+    check("the menu of a limit: left", answer == "left" and done[-1:] == ["left"])
+    check("the menu of a limit: Ctrl+N to know it, Ctrl+P back, Enter on Stop and wait", pressed == ["0e", "10", "0d"])
+    check("the menu of a limit: the journal says where it was left",
+          f"left the menu of a usage limit for uid {USER}, pid {pid}" in said)
+    answer, _, pressed, done, _ = ask("short")
+    seen += done
+    check("the menu of a limit with two rows: left", answer == "left" and pressed == ["0e", "10", "0d"])
+    for mode, name, moves in (("moved", "the menu on a row the user went to", ["chosen 2", "chosen 1"]),
+                              ("other", "another dialog", ["chosen 1", "chosen 0"])):
+        answer, _, pressed, done, _ = ask(mode)
+        seen += done
+        check(f"{name}: refused, its choice put back",
+              answer == "refused dialog" and pressed == ["0e", "10"] and done == moves)
+    answer, _, pressed, done, _ = ask("last")
+    seen += done
+    check("the menu on its last row, from which it wraps around to the first: refused, its choice put back",
+          answer == "refused dialog" and pressed == ["0e", "10"] and done == ["chosen 0", "chosen 2"])
+    for mode, name in (("stuck", "no row read once back up"), ("fidget", "a choice that moved since it was read")):
+        answer, _, pressed, done, _ = ask(mode)
+        seen += done
+        check(f"the menu of a limit, {name}: refused, no Enter", answer == "refused screen" and pressed == ["0e", "10"])
+    check("the menu of a limit: no other row taken, nothing astray",
+          not [event for event in seen if event.split()[0] in ("picked", "astray")])
+    pid, start, log = bench.session(mode="menu", source=MENU_STANDIN)
+    bench.ask(f"{pid} {start} l\n")
+    answer, _ = bench.ask(f"{pid} {start} l\n")
+    check("the menu of a limit again at once: refused", answer == "refused again")
 
 
 def run_model(bench):

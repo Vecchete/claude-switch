@@ -269,6 +269,10 @@ out before the switch, on the account the machine left, so they only wake their 
 subagents fail with its own, and one wake does for them all. A session is woken 3 times in 10 minutes at most, so one
 every account refuses doesn't go round in circles.
 
+In a terminal, Claude Code opens a menu when the limit resets more than 24 hours later, `What do you want to do?`, and
+the words of the hook wait behind it. claude-switch leaves it for you once the session goes on, see
+[switch.md](switch.md#the-menu-of-a-usage-limit).
+
 When no account has room, nothing switches and the session isn't woken. It carries on once an account has room
 again, see below. claude-switch shows a desktop notification, once a day, naming the account that has room again
 first.

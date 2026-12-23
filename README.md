@@ -427,6 +427,9 @@ report a problem.
   carry on get it. With automatic switching on, a waiter Claude Code runs in each session
   takes it from inside, outside tmux, in an IDE and in Yep Anywhere too, and the key goes only where none
   waits. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change its words or turn it off.
+- In a terminal without Remote Control, Claude Code opens a menu at a limit that resets more than 24 hours later, and
+  nothing wakes the session until it closes. claude-switch closes it in tmux, and outside tmux with the
+  claude-switch-remote service. Elsewhere a notification names the session, and Enter in it does.
 - After a switch that leaves a gateway key, each running session it can reach on a model only the gateway
   serves gets `/model` and the claude.ai model of its family typed at its empty prompt, which also saves that
   model for new sessions, so claude-switch puts back the `model` of `settings.json` after it. A choice by hand
