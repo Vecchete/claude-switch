@@ -217,9 +217,10 @@ Two things move the machine:
   it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, or an unknown error
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
   moves the machine to the best account with room, and wakes the session. It adds the two hooks of the
-  [waiter](switch.md#the-waiter) too, which hands every session `/after-switch` from inside after a switch, and
-  `claude-switch auto off` takes all three out. The watch brings the hooks an older claude-switch wrote up to
-  date while its `StopFailure` hook is there, and `claude-switch auto` says when the waiter's are gone.
+  [waiter](switch.md#the-waiter) too, which hands every session `/after-switch` from inside after a switch, and the
+  [wait at a limit](#a-program-that-waits-a-limit-out), and `claude-switch auto off` takes all of it out. The watch
+  brings the hooks an older claude-switch wrote up to date while its `StopFailure` hook is there, and
+  `claude-switch auto` says when the waiter's are gone.
 
 A gateway key another program wrote in `settings.json`, the key of a gateway it keeps for instance, is
 the active account too: every command, the hook's and the watch's included, keeps it first as an account
@@ -269,6 +270,17 @@ one every account refuses doesn't go round in circles.
 When no account has room, nothing switches and the session isn't woken. Claude Code itself says when the limit
 resets and carries on then. claude-switch shows a desktop notification, once a day, naming the account that has
 room again first.
+
+### A program that waits a limit out
+
+A program can have Claude Code wait for the reset of a limit inside the request itself, with
+`CLAUDE_CODE_RETRY_WATCHDOG`, as Yep Anywhere does. That request keeps the account it went out on, and its turn never
+ends, so the hook never runs: a session waited 7 hours on an account the machine had left (2026-12-23). So
+`claude-switch auto on` also writes `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS`, 60000, in the `env` of
+`~/.claude/settings.json`: with a reset more than a minute away the request fails at once, the turn ends, and the
+hook moves the machine and the session on. Claude Code takes it in from 2.1.301 on, and does nothing with it in a
+terminal, where no request waits a limit out. A value you set yourself stays, and `claude-switch auto off` takes out
+the one claude-switch wrote. The watch adds it where an older claude-switch didn't.
 
 ### What moves with an automatic switch
 
@@ -335,14 +347,14 @@ A time today shows as `17:20`, one this week as `Fri 22:00`, one later as `01/12
 
 `claude-switch auto on`:
 
-1. adds the hook to `~/.claude/settings.json`, beside your other hooks, once, and the rest of the file stays as
-   it is, with the same care as a [key switch](gateway-keys.md#how-settingsjson-is-written). A hook of
-   claude-switch installed elsewhere before, or written the way the Windows version writes it, gives way to it.
-   The sessions already open take it in too,
+1. adds the hooks and the [wait at a limit](#a-program-that-waits-a-limit-out) to `~/.claude/settings.json`, beside
+   your other hooks, once, and the rest of the file stays as it is, with the same care as a
+   [key switch](gateway-keys.md#how-settingsjson-is-written). A hook of claude-switch installed elsewhere before, or
+   written the way the Windows version writes it, gives way to it. The sessions already open take them in too,
 2. starts the `claude-switch-watch` timer,
 3. moves the machine to the best account with room right away.
 
-`claude-switch auto off` takes the hook out and stops the timer. A `settings.json` in a folder you can't write
+`claude-switch auto off` takes them out and stops the timer. A `settings.json` in a folder you can't write
 stops `auto on` before anything changes. `install.sh` installs the timer and starts it again only while automatic
 switching is on.
 

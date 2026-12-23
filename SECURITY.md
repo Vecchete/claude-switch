@@ -58,6 +58,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   the session, or by pressing `Ctrl+X Ctrl+R` the same way where none waits. That key runs `/after-switch`, a
   skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there, and one Claude never runs on
   its own. In tmux it presses it only at the prompt of the session's own pane, out of copy mode.
+- With automatic switching on, the `env` of `~/.claude/settings.json` holds
+  `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS`, so that no request waits hours for the reset of a limit on the
+  account it went out on. A value of yours stays.
 - After a switch that leaves a gateway for a claude.ai account or a long-lived token, it moves each running
   session on a model only the gateway serves to the claude.ai model of its family: at its prompt, with nothing
   typed there, it types `/model` and `opus`, `fable`, `sonnet`, `haiku` or `default`, letters alone, then Enter,

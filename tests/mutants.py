@@ -796,6 +796,17 @@ MUTANTS = [
      "        for session in with_remote_control():\n"),
     ("save-resets-a-waiting-session", "usage", "usage", "            if fresh or (remote and not following):\n",
      "            if True:\n"),
+    # Yep Anywhere has Claude Code wait out a limit inside its request, on the account it went out on: the turn never
+    # ends, and the hook never runs (2026-12-23).
+    ("limit-wait-unwritten", "switch", "auto",
+     '(if (.env[$wait]? // "") == "" then .env = ((.env // {}) + {($wait): $wait_ms}) else . end)\n            | .hooks',
+     ".hooks"),
+    ("limit-wait-over-own", "switch", "auto", '(if (.env[$wait]? // "") == "" then', "(if true then"),
+    ("limit-wait-missing-unnoticed", "switch", "auto", '        and ($settings.env[$wait]? // "") != ""\n', ""),
+    ("limit-wait-left-behind", "switch", "auto",
+     "\n            | if .env[$wait]? == $wait_ms then del(.env[$wait]) | if .env == {} then del(.env) else . end else . end'",
+     "'"),
+    ("limit-wait-own-taken-out", "switch", "auto", "if .env[$wait]? == $wait_ms then", "if true then"),
     # The sessions set aside at a switch to a long-lived token get Remote Control back at the next switch to a claude.ai
     # account, those and no other, once.
     ("aside-not-brought-back", "usage", "usage", "        aside = remembered(REMOTE_ASIDE)\n", "        aside = []\n"),
@@ -1056,7 +1067,7 @@ MUTANTS = [
      'if [ "$ROOT_STEP" = --root ]; then\n    if ! systemctl show-environment >/dev/null 2>&1; then\n',
      'if [ "$ROOT_STEP" = --root ]; then\n    if false; then\n'),
     ("install-stops-without-systemd", "install", "install",
-     "if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/null 2>&1; then\n", "if true; then\n"),
+     'if user_systemd; then\n    if changed "$UNITS/*"; then\n', 'if true; then\n    if changed "$UNITS/*"; then\n'),
     # The service of root, installed by root alone.
     ("root-service-without-root", "install", "install",
      'if [ -n "$ROOT_STEP" ] && [ "$ROOT_STEP" != --check-root ] && [ "$(id -u)" -ne 0 ] && [ -z "$SYSTEM" ]; then\n',
@@ -1067,7 +1078,8 @@ MUTANTS = [
      "    systemctl enable --now claude-switch-remote.socket >/dev/null 2>&1 \\\n", "    true >/dev/null 2>&1 \\\n"),
     ("root-units-not-reloaded", "install", "install",
      '    if changed "$SYSTEM_UNITS/*"; then\n        systemctl daemon-reload\n    fi\n', ""),
-    ("root-service-unchecked", "install", "install", 'if [ -e "${ROOT_TARGETS[1]}" ]; then\n', "if false; then\n"),
+    ("root-service-unchecked", "install", "install", 'ROOT_DIFFERS=""\nif [ -e "${ROOT_TARGETS[1]}" ]; then\n',
+     'ROOT_DIFFERS=""\nif false; then\n'),
     ("root-service-difference-unsaid", "install", "install",
      "    printf 'The claude-switch-remote service differs from this checkout. Update it with: sudo %s --root\\n' \"$0\"\n",
      "    :\n"),
@@ -1385,7 +1397,8 @@ MUTANTS = [
     ("host-found-with-pgrep", "install", "install",
      'if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then\n',
      'if changed "$SHARE/chrome-host.py" && pgrep -f "^python3 -I $SHARE/chrome-host.py" >/dev/null; then\n'),
-    ("host-left-running", "install", "install", '        kill "$pid" 2>/dev/null || true\n', "        :\n"),
+    ("host-left-running", "install", "install", '        kill "$pid" 2>/dev/null || true\n    done\n    exec 9>&-\n',
+     "        :\n    done\n    exec 9>&-\n"),
     ("host-stopped-unchanged", "install", "install",
      'if changed "$SHARE/chrome-host.py" && [ -n "$(running_hosts)" ]; then\n',
      'if [ -n "$(running_hosts)" ]; then\n'),

@@ -160,6 +160,10 @@ check "auto on: the other hooks stay" '[ "$(jq -r ".hooks.Stop[0].hooks[0].comma
 check "auto on: the waiter at the start of each session, in the background, for a week, waking it" '[ "$(waiters SessionStart)" = "[$WAITER]" ]'
 check "auto on: and at the end of each turn, after the other hooks" '[ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq -c ".hooks.Stop[-1]" "$SETTINGS")" = "$WAITER" ]'
 check "auto on: the rest of settings stays" '[ "$(jq -r .env.ENABLE_TOOL_SEARCH "$SETTINGS")" = true ] && [ "$(stat -c %a "$SETTINGS")" = 600 ]'
+# Yep Anywhere has Claude Code wait out a limit inside its request, on the account it went out on: the turn never ended,
+# and the hook never ran (2026-12-23).
+limit_wait() { jq -r '.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS // "none"' "$SETTINGS"; }
+check "auto on: no request waits out a limit, in a program that has Claude Code do so" '[ "$(limit_wait)" = 60000 ]'
 check "auto on: the watch timer" 'grep -qx -- "--user enable --now claude-switch-watch.timer" "$T/systemctl.log"'
 check "auto on: to Ultra, the best" '[ "$(live_access)" = U-token ] && grep -q "Switched to ultra: ultra is the best account with room." "$T/out"'
 check "auto on: Desktop restarted without a question" '[ "$(calls)" = "switch acct-u|quit|switch acct-u|start|" ]'
@@ -189,6 +193,21 @@ check "watch, no session: puts the waiter's hooks of an older claude-switch back
 BEFORE=$(md5sum < "$SETTINGS")
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch, no session: leaves settings.json alone once they're there" '[ "$(md5sum < "$SETTINGS")" = "$BEFORE" ]'
+# An older claude-switch wrote no such wait: the next watch does, and leaves one of the user's as it is.
+jq 'del(.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS)' "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: the wait at a limit an older claude-switch didn't write" '[ "$(limit_wait)" = 60000 ]'
+jq '.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = "21600000" | .hooks.StopFailure[-1].matcher = "rate_limit"' \
+    "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: a wait of the user's stays where the hooks of an older claude-switch are written again" \
+    '[ "$(limit_wait)" = 21600000 ] && [ "$(jq -r ".hooks.StopFailure[-1].matcher" "$SETTINGS")" != rate_limit ]'
+cp -a "$HOME" "$T/off-home"
+HOME=$T/off-home "$SCRIPT" auto off > "$T/out" 2>&1
+check "auto off: a wait of the user's stays too" \
+    '[ "$(jq -r .env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS "$T/off-home/.claude/settings.json")" = 21600000 ]'
+rm -rf "$T/off-home"
+jq '.env.CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS = "60000"' "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
 jq '.hooks.SessionStart = [] | .hooks.Stop |= map(select(any(.hooks[]?; .command | endswith("claude-switch/wake.sh")) | not))' \
     "$SETTINGS" > "$T/s" && cat "$T/s" > "$SETTINGS"
 open_session
@@ -514,6 +533,8 @@ jq ".hooks.StopFailure += [$WINDOWS_HOOK]" "$SETTINGS" > "$T/s" && cat "$T/s" > 
 check "auto off: the flag goes" '[ ! -e "$STORE/.auto" ]'
 check "auto off: only the hook of claude-switch goes" '[ "$(jq -c "[.hooks.StopFailure[].hooks[0].command]" "$SETTINGS")" = "[\"other-failure\"]" ] && [ "$(jq -r ".hooks.Stop[0].hooks[0].command" "$SETTINGS")" = other-stop ]'
 check "auto off: the waiter's hooks go too, and nothing empty is left of them" '[ "$(jq -c ".hooks.Stop" "$SETTINGS")" = "[{\"hooks\":[{\"type\":\"command\",\"command\":\"other-stop\"}]}]" ] && [ "$(jq ".hooks | has(\"SessionStart\")" "$SETTINGS")" = false ]'
+check "auto off: the wait at a limit goes with the hooks, the rest of env stays" \
+    '[ "$(limit_wait)" = none ] && [ "$(jq -r .env.ENABLE_TOOL_SEARCH "$SETTINGS")" = true ]'
 check "auto off: the timer stops" 'grep -qx -- "--user disable --now claude-switch-watch.timer" "$T/systemctl.log"'
 before=$(live_access)
 hook '{"session_id": "s7", "error": "rate_limit", "last_assistant_message": "x"}'

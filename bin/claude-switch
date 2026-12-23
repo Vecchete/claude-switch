@@ -61,6 +61,11 @@ AUTO_LOG=$STORE/.auto.log
 WATCH_TIMER=claude-switch-watch.timer
 # What Claude Code passes to the StopFailure hook of claude-switch. A budget comes back as unknown.
 HOOK_MATCHER="rate_limit|billing_error|authentication_failed|unknown"
+# How long a request may wait for the reset of a limit, in milliseconds, in a program that has Claude Code wait one out,
+# CLAUDE_CODE_RETRY_WATCHDOG, as Yep Anywhere does: that request keeps the account it went out on, and its turn never
+# ends, so the hook never runs. With a reset further away it fails at once (2.1.301 and later).
+LIMIT_WAIT=CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS
+LIMIT_WAIT_MS=60000
 # A hook entry of claude-switch in settings.json, whatever path it was installed at.
 # A hook of claude-switch, here or installed elsewhere before: a command line that ends in " hook", or, as Windows
 # writes it, a program with arguments whose last one is hook.
@@ -2753,12 +2758,14 @@ waiter_entry() {
 }
 
 # True when the hooks are the ones of this claude-switch, as set_auto_hook on writes them: its StopFailure hook, and
-# the waiter's once at the start of each session and once at the end of each turn, where it's installed.
+# the waiter's once at the start of each session and once at the end of each turn, where it's installed. The wait of a
+# request too, whatever value of the user's it has.
 hook_current() {
-    jq -e -s --arg command "$(printf '%q' "$SELF") hook" --arg matcher "$HOOK_MATCHER" \
+    jq -e -s --arg command "$(printf '%q' "$SELF") hook" --arg matcher "$HOOK_MATCHER" --arg wait "$LIMIT_WAIT" \
         --argjson waiter "$(waiter_entry)" '(.[0] // {}) as $settings
         | ([$settings.hooks.StopFailure[]? | select(.matcher == $matcher and (.hooks | length) == 1
             and .hooks[0].command == $command and .hooks[0].asyncRewake == true)] | length > 0)
+        and ($settings.env[$wait]? // "") != ""
         and (["SessionStart", "Stop"] | all(. as $event | [$settings.hooks[$event][]? | select('"$OWN_WAKE"')]
             == (if $waiter == null then [] else [$waiter] end)))' "$SETTINGS" >/dev/null 2>&1
 }
@@ -2772,21 +2779,26 @@ wake_in_settings() {
 
 # Adds the hooks of claude-switch to settings.json, or takes them out. Claude Code runs the StopFailure hook in the
 # background when a turn ends on a limit, and its exit 2 wakes the session. It runs the waiter in the background at the
-# start of each session and at the end of each turn, where it waits for /after-switch. Other hooks stay. on|off
+# start of each session and at the end of each turn, where it waits for /after-switch. Other hooks stay. A request
+# doesn't wait out a limit then, see LIMIT_WAIT, but where the user said how long. on|off
 set_auto_hook() {
     if [ "$1" = on ]; then
-        write_settings "$KEEP_OTHERS"'.hooks = ((.hooks // {}) | others("StopFailure"; '"$OWN_HOOK"')
+        write_settings "$KEEP_OTHERS"'(if (.env[$wait]? // "") == "" then .env = ((.env // {}) + {($wait): $wait_ms}) else . end)
+            | .hooks = ((.hooks // {}) | others("StopFailure"; '"$OWN_HOOK"')
             | .StopFailure = ((.StopFailure // []) + [{matcher: $matcher, hooks: [{type: "command", command: $command,
                 asyncRewake: true, timeout: 120}]}])
             | others("SessionStart"; '"$OWN_WAKE"') | others("Stop"; '"$OWN_WAKE"')
             | if $waiter == null then . else .SessionStart = ((.SessionStart // []) + [$waiter])
                 | .Stop = ((.Stop // []) + [$waiter]) end)' \
-            --arg matcher "$HOOK_MATCHER" --arg command "$(printf '%q' "$SELF") hook" --argjson waiter "$(waiter_entry)"
+            --arg matcher "$HOOK_MATCHER" --arg command "$(printf '%q' "$SELF") hook" --argjson waiter "$(waiter_entry)" \
+            --arg wait "$LIMIT_WAIT" --arg wait_ms "$LIMIT_WAIT_MS"
     else
         write_settings "$KEEP_OTHERS"'if (.hooks | type) == "object"
             then .hooks |= (others("StopFailure"; '"$OWN_HOOK"')
             | others("SessionStart"; '"$OWN_WAKE"') | others("Stop"; '"$OWN_WAKE"')) else . end
-            | if .hooks == {} then del(.hooks) else . end'
+            | if .hooks == {} then del(.hooks) else . end
+            | if .env[$wait]? == $wait_ms then del(.env[$wait]) | if .env == {} then del(.env) else . end else . end' \
+            --arg wait "$LIMIT_WAIT" --arg wait_ms "$LIMIT_WAIT_MS"
     fi
 }
 

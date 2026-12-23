@@ -153,6 +153,13 @@ one to you. Elsewhere choose `Continue, and don't ask again for ...`, then `Cont
 between two claude.ai sign-ins, so while a key is among the accounts, claude-switch turns the question off
 for the sessions that start after, see [gateway-keys.md](gateway-keys.md#the-question-about-the-account).
 
+### A session retries for hours after its account met a limit
+
+A program can have Claude Code wait a limit out inside the request, on the account it went out on, as Yep Anywhere does.
+`claude-switch auto on` keeps that wait to a minute, see [auto.md](auto.md#a-program-that-waits-a-limit-out). Claude Code
+takes it in from 2.1.301 on. An older one, or a value of your own in
+`CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS`, waits on: stop the turn and send the message again.
+
 ### A session sends its last reply again after a switch
 
 That's `/after-switch`, which claude-switch runs in every running session once Remote Control is back, so

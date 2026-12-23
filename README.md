@@ -461,8 +461,8 @@ sudo ./install.sh --remove-root   # when the service of root is installed
 ```
 
 `--remove` turns automatic switching off and takes out the command, its files, its timers and the native
-messaging host of Chrome. It also takes out what claude-switch wrote in `~/.claude`: its hooks in
-`settings.json`, the `ctrl+x ctrl+q` and `ctrl+x ctrl+r` bindings in `keybindings.json`, and the skill
+messaging host of Chrome. It also takes out what claude-switch wrote in `~/.claude`: its hooks and the longest wait at
+a limit in `settings.json`, the `ctrl+x ctrl+q` and `ctrl+x ctrl+r` bindings in `keybindings.json`, and the skill
 `after-switch`. What you changed there stays.
 
 Then remove Claude account switch in `chrome://extensions`. Claude Code stays on the account it is on.
