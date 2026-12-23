@@ -216,6 +216,8 @@ MODELS_FILE=""
 MODEL_BEFORE=""
 MODEL_CHANGED=""
 MODEL_FOLLOWED=""
+# The account the machine was on before the switch of this run, see model_follow.
+LEFT_ACCOUNT=""
 # Set by --dry-run. DRY is set in the run on a copy --dry-run makes, see cmd_dry_run, where nothing reaches claude.ai
 # in Chrome, Claude Desktop or the sessions. DRY_HOME is that copy, which goes at the end.
 DRY_RUN=""
@@ -1353,21 +1355,24 @@ follow_model() {
             warn "New sessions start on the account's default model, as the gateway's $model names no family of Claude."
         fi
     fi
-    model_follow "$before"
+    model_follow "$before" moved
 }
 
 # A running session keeps its model whatever settings.json says (Claude Code 2.1.345), and keeps it through a switch:
 # claude-switch remote moves each one whose model the account takes under another name to that name, at its prompt,
 # by /model (usage.py remote restore), and leaves one whose model the account doesn't serve, which stops at its next
 # request. BEFORE is the model of settings.json before the switch, the one of a session that sent nothing yet. The
-# account is the gateway key the machine went to, none for an account of Anthropic's. BEFORE
+# account is the gateway key the machine went to, none for an account of Anthropic's. With moved, once the account
+# changed, from LEFT_ACCOUNT, each session a limit of the one left stopped carries on, on a long-lived token and a key
+# too, where no Remote Control comes back. BEFORE [moved]
 model_follow() {
     local account
     MODEL_FOLLOWED=yes
     [ -z "$DRY" ] && [ -x "$USAGE_HELPER" ] || return 0
     account=$(active_file 2>/dev/null || true)
     [ -n "$account" ] && is_gateway "$account" || account=""
-    "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} 9>&- 2>/dev/null || return 0
+    "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} ${2:+--moved} \
+        ${2:+${LEFT_ACCOUNT:+--left="$LEFT_ACCOUNT"}} 9>&- 2>/dev/null || return 0
     remote_follow
 }
 
@@ -1522,8 +1527,8 @@ switch_to_key() {
     before=$(jq -r '.model // empty | strings' "$(settings_target)" 2>/dev/null) || before=""
     set_key_env "$file"
     apply_models "$file"
-    # Each running session keeps its model, under the name the key gives it.
-    model_follow "$before"
+    # Each running session keeps its model, under the name the key gives it, and one a limit stopped carries on.
+    model_follow "$before" moved
     CHANGED=yes
     landed "$file" "$2"
     note_switch
@@ -2075,6 +2080,7 @@ remind_overrides() {
 switch_to() {
     local file=$1 ends key previous names before
     previous=$(active_file || true)
+    LEFT_ACCOUNT=$previous
     read_account "$file"
     if is_key "$file" && ! is_token "$file"; then
         switch_to_key "$file" "$previous"
@@ -2120,7 +2126,8 @@ switch_to() {
     fi
     lock_live
     save_live
-    # Remote Control can't run on a long-lived token: nothing brings it back there, the next claude.ai account does.
+    # Remote Control can't run on a long-lived token: nothing brings it back there, the next claude.ai account does. The
+    # sessions with work to carry on are remembered with their models then, see model_follow.
     if is_token "$file"; then
         remote_save aside
     else
@@ -3333,6 +3340,16 @@ cmd_watch() {
     refresh_hooks
     learn_models
     route || true
+    [ -n "$ROUTED_TO" ] || go_on_again
+}
+
+# The sessions a limit stopped go on once the account the machine stays on has room again, as after a switch: see
+# usage.py remote again.
+go_on_again() {
+    local active
+    [ -x "$USAGE_HELPER" ] && active=$(active_file) || return 0
+    "$USAGE_HELPER" remote again --account="$active" 7>&- 9>&- 2>/dev/null || return 0
+    remote_follow
 }
 
 # What each tier of Claude Code resolves to on Anthropic's own accounts, from what its running sessions asked for since
@@ -3433,7 +3450,7 @@ cmd_hook() {
     else
         "$USAGE_HELPER" refuse "$active" "$reason" "$text" >/dev/null || return 0
         learn_models
-        # Nothing has room: Claude Code waits for the limit to reset by itself.
+        # Nothing has room: the watch wakes the session once an account has.
         route || return 0
         [ -n "$ROUTED_TO" ] || return 0
         message="claude-switch moved this machine to $ROUTED_TO: $ROUTED_WHY."

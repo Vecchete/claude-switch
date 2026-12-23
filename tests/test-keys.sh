@@ -350,25 +350,37 @@ asked() { grep -c -xF -- "$1" "$T/helper" 2>/dev/null || true; }
 set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
 "$SCRIPT" a@example.com >/dev/null 2>&1
 check "a key left for the login: the sessions remembered to follow, with the model before" \
-    '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m]")" = 1 ] && ! grep -q -- --by-hand "$T/helper"'
+    '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m] --moved --left=$HOME/.claude-accounts/key_gw1.json")" = 1 ] && ! grep -q -- --by-hand "$T/helper"'
 : > "$T/helper"
 "$SCRIPT" b@example.com >/dev/null 2>&1
 check "between two logins: remembered too, here with the model of a login" \
-    '[ "$(asked "remote save --model=opus[1m]")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
+    '[ "$(asked "remote save --model=opus[1m] --moved --left=$HOME/.claude-accounts/a@example.com_org-of-a.json")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
 : > "$T/helper"
 "$SCRIPT" gw1 >/dev/null 2>&1
 check "to a key that keeps the model: remembered to follow too, with the key" \
-    '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw1.json")" = 1 ]'
+    '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw1.json --moved --left=$HOME/.claude-accounts/b@example.com_org-of-b.json")" = 1 ]'
 "$SCRIPT" set gw2 --field default_model=openai/gpt-6.2-sol >/dev/null 2>&1
 : > "$T/helper"
 "$SCRIPT" use gw2 >/dev/null 2>&1
 check "from a key to a key of another model: remembered once, with the model before and the key" \
-    '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw2.json")" = 1 ] &&
+    '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw2.json --moved --left=$HOME/.claude-accounts/key_gw1.json")" = 1 ] &&
     [ "$(grep -c -- --model "$T/helper")" = 1 ]'
+# A long-lived token too, but for Remote Control, which can't run on one: the sessions that have it are set aside before
+# the switch, and those with work to carry on remembered after it (Lucas, 2026-12-23).
+printf 'sk-ant-oat01-F-secret\n' | "$SCRIPT" key add ftok >/dev/null 2>&1
+"$SCRIPT" b@example.com >/dev/null 2>&1
+: > "$T/helper"
+"$SCRIPT" ftok >/dev/null 2>&1
+check "to a long-lived token: Remote Control set aside, then the sessions remembered to follow and carry on" \
+    '[ "$(grep "^remote \(aside\|save\)" "$T/helper" | tr "\n" "|")" \
+        = "remote aside|remote save --model=opus[1m] --moved --left=$HOME/.claude-accounts/b@example.com_org-of-b.json|" ]'
+: > "$T/helper"
+"$SCRIPT" ftok >/dev/null 2>&1
+check "the same token again: nothing remembered" '! grep -q "^remote" "$T/helper"'
 "$SCRIPT" gw1 >/dev/null 2>&1
 set_env 'del(.model)'
 "$SCRIPT" key remove gw1 >/dev/null 2>&1
-check "the key in use removed: remembered, with no model before" '[ "$(asked "remote save --model=")" = 1 ]'
+check "the key in use removed: remembered, with no model before" '[ "$(asked "remote save --model= --moved")" = 1 ]'
 rm -f "$HOME/.local/share/claude-switch/usage.py"
 
 # Every model name Claude Code reads belongs to the key: kept with it, emptied when the machine leaves it.

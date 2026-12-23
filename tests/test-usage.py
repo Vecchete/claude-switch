@@ -1586,6 +1586,231 @@ def waiter_checks(m, sessions):
         service.server_close()
 
 
+def carry_on_checks(m, sessions):
+    """Who gets /after-switch where no Remote Control comes back, after a switch to a long-lived token or a key, and once
+    the account in use has room again without one (Lucas, 2026-12-23: "I want that claude-switch switch the long live
+    token as well, just skip the remote"): the sessions with work to carry on, through their waiters, one of Yep Anywhere
+    known by its waiter alone too."""
+    env = {**m.env, "CLAUDE_SWITCH_REMOTE_SETTLE": "0.2", "CLAUDE_SWITCH_REMOTE_BACK": "1",
+           "CLAUDE_SWITCH_REMOTE_WAIT": "3", "CLAUDE_SWITCH_REMOTE_SOCKET": str(m.home.parent / "none.sock")}
+    wake = m.store / ".wake"
+    wake.mkdir(mode=0o700, exist_ok=True)
+    project = m.home / ".claude" / "projects" / "-carry"
+    project.mkdir(parents=True)
+    settings = m.home / ".claude" / "settings.json"
+    settings.write_text(json.dumps({"model": "opus"}))
+    (m.home / ".claude" / "keybindings.json").unlink(missing_ok=True)
+    remote = m.store / ".remote.json"
+    woken = m.store / ".woken"
+    processes, readers, records = {}, {}, []
+
+    def identifier(name):
+        return f"{processes[name].pid:08d}-0000-4000-8000-{name.encode().hex()[:12].ljust(12, '0')}"
+
+    def entry(kind, at, text, **fields):
+        return {"type": kind, "timestamp": iso(at), "isSidechain": False,
+                "message": {"content": [{"type": "text", "text": text}]}, **fields}
+
+    def failed(at, error="rate_limit", text="You've hit your weekly limit", resets=None, limit="seven_day"):
+        noted = {"quotaLimits": {"status": "rejected", "resetsAt": resets // 1000, "rateLimitType": limit}} if resets else {}
+        return entry("assistant", at, text, isApiErrorMessage=True, error=error, **noted)
+
+    def news(at, text="<task-notification>\n<task-id>a1</task-id>\n<status>failed</status>"):
+        return entry("user", at, text, origin={"kind": "task-notification", "producer": "session-task"})
+
+    def asked(at):
+        """What Claude Code writes as a request goes out."""
+        return {"type": "api-request", "timestamp": iso(at), "querySource": "repl_main_thread"}
+
+    def said(at, text):
+        return {"type": "system", "subtype": "informational", "timestamp": iso(at), "content": text}
+
+    def session(name, *entries, status="idle", record=True):
+        """A session of the terminal, or with RECORD False one of Yep Anywhere, whose waiter waits."""
+        processes[name] = subprocess.Popen(["sleep", "300"], start_new_session=True)
+        pid, start = processes[name].pid, start_of(processes[name].pid)
+        (project / f"{identifier(name)}.jsonl").write_text("".join(json.dumps(item) + "\n" for item in entries))
+        if record:
+            records.append(sessions / f"{pid}.json")
+            records[-1].write_text(json.dumps({
+                "pid": pid, "procStart": start, "kind": "interactive", "status": status, "name": name,
+                "sessionId": identifier(name), "bridgeSessionId": None, "statusUpdatedAt": now_ms() - 60000}))
+        (wake / f"{pid}-{start}.json").write_text(json.dumps({
+            "pid": pid, "start": start, "sessionId": identifier(name), "cwd": f"/work/{name}"}))
+        os.mkfifo(wake / f"{pid}-{start}.fifo", 0o600)
+        readers[name] = os.open(wake / f"{pid}-{start}.fifo", os.O_RDONLY | os.O_NONBLOCK)
+
+    def run(*arguments):
+        result = subprocess.run([sys.executable, "-I", str(HELPER), "remote", *arguments], env=env, capture_output=True,
+                                text=True, timeout=90)
+        return result.returncode
+
+    def told():
+        """Hands over what was remembered, and says who got the words."""
+        if remote.exists():
+            run("restore")
+        got = set()
+        for name, descriptor in readers.items():
+            try:
+                if os.read(descriptor, 65536).startswith(b"tell\n"):
+                    got.add(name)
+            except BlockingIOError:
+                pass
+        remote.unlink(missing_ok=True)
+        return got
+
+    now = now_ms()
+    left = m.account("left", "left@example.com", "default_claude_max_5x", "L-token")
+    active = m.key("carry", {"CLAUDE_CODE_OAUTH_TOKEN": "C-token"})
+
+    def read(file, window=10, week=40, at=None, resets=None):
+        path = m.store / ".usage" / f"{pathlib.Path(file).stem}.json"
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        path.write_text(json.dumps({"at": at or now_ms(), "source": "headers", "error": None, "scoped": [],
+                                    "weekly": {"used": week, "resets": now + 3 * DAY},
+                                    "window": {"used": window, "resets": resets or now + 2 * HOUR}}))
+
+    try:
+        for path in sessions.glob("*.json"):
+            path.unlink()
+        old = now - 3 * HOUR
+        session("limited", failed(old))
+        # The news of a subagent that stopped with it came after, and waits for the next turn.
+        session("helped", failed(old), news(old + 50))
+        session("spent", failed(old, "unknown", "API Error: 422 Budget has been exceeded! Key=team Max budget: 500.0"))
+        session("suspended", failed(old, "account_on_hold", "Your account is on hold"))
+        session("finished", entry("assistant", now - 2 * HOUR, "Done."))
+        session("wrapped", entry("assistant", now - 3 * 60000, "I stop here. What is left: the tests."))
+        session("broken", failed(old, "invalid_request", "thinking.budget_tokens must be lower than max_tokens"))
+        session("busy", failed(old), status="busy")
+        session("yep", failed(old), news(old + 50), record=False)
+        # Its own hook woke it a moment ago: the turn that carries on runs already.
+        session("woken", failed(now - 4000), news(now - 1000, "<task-notification>\n<summary>Stop hook feedback</summary>"),
+                record=False)
+        session("replied", entry("assistant", now - 60000, "Done."), record=False)
+        stopped = {"limited", "helped", "spent", "suspended", "yep"}
+        read(left, window=100)
+        rc = run("save", "--model=opus", "--moved", f"--left={left}")
+        check("remote save --moved: a session an error of the account left stopped carries on, however long ago, and one that "
+              "may have wrapped up at its 5-hour limit", rc == 0 and told() == stopped | {"wrapped"})
+        read(left, window=60)
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        check("remote save --moved: no wrap-up where the 5 hours of the account left had room", told() == stopped)
+        run("save", "--model=opus")
+        check("remote save --model: the model changed and not the account, none is told of an older error", told() == set())
+        run("save")
+        check("remote save: before a switch to a claude.ai account every one at its prompt is told, as before",
+              told() == stopped | {"finished", "wrapped", "broken"})
+
+        # The account in use has room again without a switch: its limit reset, or a reset was given back early.
+        read(active)
+        rc = run("again", f"--account={active}")
+        check("remote again: the sessions an error of their account stopped, once it has room", rc == 0 and told() == stopped)
+        check("remote again: each wake noted, as the hook does",
+              all(len((woken / identifier(name)).read_text().split()) == 1 for name in stopped)
+              and not (woken / identifier("finished")).exists())
+        read(active, at=old - 1000)
+        check("remote again: a reading from before the error says nothing of it", run("again", f"--account={active}") == 1)
+        read(active, week=100)
+        check("remote again: nothing while the account has no room", run("again", f"--account={active}") == 1)
+        read(active, window=100)
+        check("remote again: nor while its 5 hours are used up", run("again", f"--account={active}") == 1)
+        read(active)
+        refused = m.store / ".usage" / f"{pathlib.Path(active).stem}.refused.json"
+        refused.write_text(json.dumps({"until": now_ms() + HOUR, "reason": "rate_limit", "at": now_ms(), "limits": []}))
+        check("remote again: nor while it is refused", run("again", f"--account={active}") == 1)
+        refused.unlink()
+        settings.write_text(json.dumps({"model": "opus", "autoContinueAtUsageLimit": False}))
+        check("remote again: nothing where the user turned going on at a reset off", run("again", f"--account={active}") == 1)
+        settings.write_text(json.dumps({"model": "opus"}))
+        check("remote again: nothing without an account", run("again") == 1)
+        for name in ("limited", "helped", "spent", "suspended", "yep"):
+            (woken / identifier(name)).write_text("".join(f"{now_ms() - hours * HOUR}\n" for hours in (1, 2, 5)))
+        check("remote again: a session woken 3 times within 6 hours is left alone", run("again", f"--account={active}") == 1)
+        (woken / identifier("limited")).write_text("".join(f"{now_ms() - hours * HOUR}\n" for hours in (1, 2, 7)))
+        check("remote again: and taken up once one of them is older", run("again", f"--account={active}") == 0
+              and told() == {"limited"})
+
+        # A wait the user cancelled with Esc: nothing goes on there, as Claude Code says. A restart that ended the wait is
+        # none of theirs.
+        offered = said(now_ms() - 50000, "Usage limit reached · set to continue automatically at 3:43pm")
+        session("cancelled", failed(now_ms() - 60000), offered,
+                said(now_ms() - 40000, "Automatic continue cancelled · /rate-limit-options to wait again"))
+        session("offered", failed(now_ms() - 60000), offered)
+        session("restarted", failed(now_ms() - 60000), said(now_ms() - 40000, "Automatic continue cancelled · Claude Code "
+                "relaunched during the wait, so the task will not resume on its own when the usage limit resets (send a "
+                "prompt then to continue)"))
+        session("cancelled-before", said(now_ms() - 90000, "Automatic continue cancelled · /rate-limit-options to wait again"),
+                entry("user", now_ms() - 80000, "go on"), failed(now_ms() - 60000))
+        read(active)
+        run("again", f"--account={active}")
+        got = told()
+        check("remote again: nothing where the user cancelled the wait", "cancelled" not in got)
+        check("remote again: a wait that goes on, one a restart ended and one cancelled before the last turn",
+              {"offered", "restarted", "cancelled-before"} <= got)
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        got = told()
+        check("remote save --moved: nor after a switch", "cancelled" not in got and {"offered", "restarted"} <= got)
+
+        # In a terminal Claude Code holds a turn a hook starts while the account is at its limit: the words stay in the
+        # conversation, unanswered, and the session waits at its prompt.
+        hook = news(now_ms() - 30000, "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>")
+        session("held", failed(now_ms() - 60000), hook)
+        session("held-busy", failed(now_ms() - 60000), hook, status="busy")
+        session("answered", failed(now_ms() - 60000), hook, entry("assistant", now_ms() - 20000, "On it."))
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        got = told()
+        check("remote save --moved: a wake Claude Code held at a limit too, the session carries on", "held" in got)
+        check("remote save --moved: none where the wake's turn runs, or was answered",
+              not {"held-busy", "answered"} & got)
+
+        # An error of the account the machine went to is for the hook, which moves on from that one. One of a request that
+        # was under way at the switch is of the account left.
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        moved_at = now_ms()
+        session("met-the-next", asked(moved_at + 100), failed(moved_at + 400))
+        session("under-way", asked(moved_at - 60000), failed(moved_at + 400))
+        session("under-way-older", entry("user", moved_at - 60000, "go on"), failed(moved_at + 400))
+        state = json.loads(remote.read_text())
+        state["sessions"] += [{"pid": processes[name].pid, "start": start_of(processes[name].pid), "pane": None,
+                               "name": name, "since": moved_at, "remote": False, "off": False, "typed": None, "tries": 0,
+                               "tell": False, "moved": True, "model_since": moved_at, "model": "kept"}
+                              for name in ("met-the-next", "under-way", "under-way-older")]
+        remote.write_text(json.dumps(state))
+        got = told()
+        check("remote restore: a limit of the account the machine went to is for the hook", "met-the-next" not in got)
+        check("remote restore: one of a request under way at the switch is of the account left",
+              {"under-way", "under-way-older"} <= got)
+
+        # What the error itself says of its limit.
+        session("early", failed(old, resets=now + DAY))
+        session("model", failed(old, resets=now + DAY, limit="seven_day_opus"))
+        session("model-over", failed(old, resets=now - 2 * 60000, limit="seven_day_opus"))
+        session("just-reset", failed(old, resets=now_ms() - 20000))
+        waits = said(old, "Usage limit reached · set to continue automatically at 3:43pm")
+        session("waits-itself", failed(old, resets=now_ms() - 4 * 60000), waits)
+        session("waited-in-vain", failed(old, resets=now_ms() - 12 * 60000), waits)
+        run("again", f"--account={active}")
+        got = told()
+        check("remote again: a week given back before its reset, and a model's limit past its own, not before it nor in the "
+              "first minute", got & {"early", "model", "model-over", "just-reset"} == {"early", "model-over"})
+        check("remote again: a session left to Claude Code for 10 minutes where it waits for the reset itself",
+              got & {"waits-itself", "waited-in-vain"} == {"waited-in-vain"})
+    finally:
+        for descriptor in readers.values():
+            os.close(descriptor)
+        for process in processes.values():
+            process.kill()
+            process.wait()
+        for path in records:
+            path.unlink(missing_ok=True)
+        for path in wake.iterdir():
+            path.unlink()
+        for file in (left, active):
+            os.remove(file)
+            (m.store / ".usage" / f"{pathlib.Path(file).stem}.json").unlink(missing_ok=True)
+
+
 def model_set_checks(root, port):
     """Rotation by room (dev-ai's model sets, R8'): best goes to the first account with room, whatever models it
     serves; a move writes the default of the account it goes to, as a switch by hand does, which the switch's own suites
@@ -2297,6 +2522,7 @@ def main():
         remote_checks(m, sessions)
         model_checks(m, sessions)
         waiter_checks(m, sessions)
+        carry_on_checks(m, sessions)
         model_set_checks(pathlib.Path(folder), port)
 
         # No token ever reaches the output.

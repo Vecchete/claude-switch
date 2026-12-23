@@ -348,6 +348,8 @@ From then on, the machine stays on the best account that has room left:
 - Every 5 minutes while a Claude Code session is open, a timer checks the accounts and goes back to a better
   one once its limit resets, or once a limit reset, `Reset for free` in the Usage settings of Claude, gives
   it room before then.
+- The sessions a limit stopped earlier carry on too: after a switch to any account, a long-lived token or a key
+  included, and once the account in use has room again without one.
 - A switch you type turns automatic switching off, and says so: the machine stays on the account you chose
   until `claude-switch auto on`, which goes at once to the first account with room.
 - An account you add, or sign in again once it was signed out, is ranked with the others at once, and the
@@ -421,7 +423,8 @@ report a problem.
   account. Each reading of a long-lived token counts a few tokens of input against its subscription.
 - After that switch, every running session it can reach gets `/after-switch`, which tells it the account
   changed: a session a usage limit stopped carries on with its work, another sends its last reply again. One
-  turn in each, on the new account. With automatic switching on, a waiter Claude Code runs in each session
+  turn in each, on the new account. After a switch to a long-lived token or a key only the sessions with work to
+  carry on get it. With automatic switching on, a waiter Claude Code runs in each session
   takes it from inside, outside tmux, in an IDE and in Yep Anywhere too, and the key goes only where none
   waits. [docs/switch.md](docs/switch.md#the-last-reply-again) says how to change its words or turn it off.
 - After a switch that leaves a gateway key, each running session it can reach on a model only the gateway

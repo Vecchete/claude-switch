@@ -48,7 +48,7 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           not, its limits or its budget, when it was read, its models and default
                                           model, and the model a session opened there starts with, from MODEL, the
                                           person's own, never a secret
-    usage.py remote save [--model BEFORE] [--account FILE]
+    usage.py remote save [--model BEFORE] [--account FILE] [--moved] [--left FILE]
                                           remember the running sessions before a switch to another claude.ai
                                           account, and which have Remote Control on, which the switch takes from
                                           them, and those Claude Code keeps no record of whose waiter waits. Bind
@@ -58,7 +58,14 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           With --model, once a switch left the machine on another account, FILE
                                           for a gateway key, remember every running session for restore to keep its
                                           model under that account's name for it, with BEFORE, the model of
-                                          settings.json before the switch, and the one settings.json has now
+                                          settings.json before the switch, and the one settings.json has now. With
+                                          --moved, once the account changed, those a limit or another error of the
+                                          account left stopped get /after-switch too, however long ago, and those
+                                          that may have wrapped up at its 5-hour limit when FILE of --left, the
+                                          account left, is at it
+    usage.py remote again --account FILE  remember the sessions an error of their account stopped, once FILE, the
+                                          account the machine is on, has room again without a switch, for restore to
+                                          hand them /after-switch: exit 1 when there are none
     usage.py remote restore               run /remote-control in each session that had it once Claude Code dropped
                                           Remote Control there and turned it off, and the session takes keys: at its
                                           prompt, idle or with a command of its own running in the background, or
@@ -79,8 +86,9 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           Then hand /after-switch to the waiter of every session at its prompt, or
                                           press Ctrl+X Ctrl+R the same way where no waiter waits, so it shows its last
                                           reply again, or carries on with the work a usage limit stopped, and after a
-                                          switch that only left a gateway in a session an error stopped since. A
-                                          session known by its waiter alone gets it once an error stopped its turn.
+                                          switch to a long-lived token or a key, or off a gateway, in a session with
+                                          work to carry on alone. A session known by its waiter alone gets it once an
+                                          error stopped its turn.
                                           Answer Claude Code's question about the account, when it names two
                                           accounts kept here, as the user would: Continue, and don't ask again, then
                                           Continue, in tmux on what the pane shows, outside tmux through the
@@ -148,6 +156,18 @@ KINDS = ("ultra", "key", "max")
 MINUTE = 60 * 1000
 HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "budget": 60 * MINUTE,
          "sign-in": 60 * MINUTE}
+# How Claude Code names an error its account caused, as its StopFailure hook does, and how a gateway or the API says
+# that a budget is spent, which comes under another name. budget_tokens are those of the thinking.
+ACCOUNT_ERRORS = ("rate_limit", "billing_error", "authentication_failed", "oauth_org_not_allowed", "account_on_hold")
+SPENT = re.compile(r"budget(?!_tokens)|credit balance|insufficient_quota|spend limit", re.IGNORECASE)
+# How long before a switch a turn may have wrapped up at the 5-hour limit of the account left: the watch, which
+# switches then, looks every 5 minutes.
+WRAPPED_UP = 10 * MINUTE
+# How long after a limit's reset a session it stopped is woken at the earliest, and one where Claude Code waits for the
+# reset itself: it goes on there a while later, 76 seconds in 2.1.357. How often claude-switch wakes one session within 6
+# hours once an account has room again.
+RESET_MARGIN, OWN_WAIT = MINUTE, 10 * MINUTE
+AGAIN_MAX, AGAIN_WINDOW = 3, 6 * 60 * MINUTE
 # The sessions a switch took Remote Control from, and how far bringing it back went.
 REMOTE = STORE / ".remote.json"
 # The sessions that had Remote Control when the machine went to a long-lived token, until the next switch to a claude.ai
@@ -164,6 +184,8 @@ REMOTE_TRIES = 3
 # Where the waiter of each Claude Code process, share/wake.sh, which Claude Code runs at the start of each session and
 # at the end of each turn, keeps its record and the FIFO it waits on for /after-switch: PID-START.json, PID-START.fifo.
 WAKE = STORE / ".wake"
+# When each session was woken, one file a session, a time in milliseconds a line: the hook keeps it too.
+WOKEN = STORE / ".woken"
 # The words of /after-switch a waiter gets, at most, in bytes: below PIPE_BUF, they go in one write.
 WORDS_MAX = 3800
 # How long Remote Control is back before /after-switch goes: the new connection uploads the conversation first.
@@ -183,6 +205,10 @@ KEEP_ANSWER = "Continue, and don't ask again for "
 CONFIRMATION = "Continue this session as "
 GO_ON, GO_BACK = "Continue", "Go Back"
 EMAIL = re.compile(r"[\w.+-]+@[\w.-]+\w")
+# What Claude Code writes in the conversation as it starts to wait for a reset itself, and once the user cancelled that
+# wait. It says the latter with other words behind it where a restart or a move of the session ended the wait.
+WAITING = re.compile(r".*\bset to continue automatically\b", re.DOTALL)
+CANCELLED = re.compile(r"Automatic continue cancelled\b.*/rate-limit-options", re.DOTALL)
 # What a session that waits records in waitingFor while a dialog of its own is open, the one the key of Remote Control
 # opens too early for one. Anything else, a permission prompt or a question, waits on you.
 OPEN_DIALOG = "dialog open"
@@ -215,9 +241,9 @@ description: What claude-switch sends to each running session once it moved this
 disable-model-invocation: true
 ---
 
-claude-switch moved this machine to another Claude account, so a usage limit of the account it left doesn't stop
-you anymore. If Remote Control was on here, it reconnected under that account, so the Claude app may be missing your
-last reply.
+claude-switch moved this machine to another Claude account, or its account takes requests again, so a usage limit you
+met doesn't stop you anymore. If Remote Control was on here, it may have reconnected under another account, so the
+Claude app may be missing your last reply.
 
 If a usage limit stopped your last turn with work still to do, whether it cut you off or you wrapped up early with a
 summary of what's left, carry on with that work now, from where it stopped, as if the limit had reset. Do the same
@@ -227,7 +253,8 @@ to repeat yet, say so in one line.
 """
 # The texts earlier versions wrote, by their SHA-256, which a switch replaces with this one. One the user changed stays
 # as it is.
-EARLIER_MESSAGES = {"25d2d7ee3973259294e9cbaa9d8698e1f42c55cc5c0e9edad87374dcadea8ec6"}
+EARLIER_MESSAGES = {"25d2d7ee3973259294e9cbaa9d8698e1f42c55cc5c0e9edad87374dcadea8ec6",
+                    "6901eb1b7511cd7f9aa08ed8a911de47e9f3ac8f48c0afac4c9f1affcecb7df0"}
 # The claude-switch-remote service, which runs as root: only root can press a key in a session outside tmux.
 REMOTE_SOCKET = os.environ.get("CLAUDE_SWITCH_REMOTE_SOCKET") or "/run/claude-switch-remote.sock"
 # Once the machine left a gateway for a claude.ai login or a long-lived token, a running session on a model only the
@@ -2069,17 +2096,116 @@ def model_set(session, alias, since):
     return False
 
 
+def text_of(entry):
+    """The text of ENTRY, a prompt, a reply or an error, its parts one after the other."""
+    content = (entry.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return content
+    return " ".join(part["text"] for part in content or ()
+                    if isinstance(part, dict) and isinstance(part.get("text"), str))
+
+
+def notice(entry, resting):
+    """True for a prompt Claude Code wrote into the conversation itself and that waits there unanswered once an error
+    stopped the turn before: a reminder, or the news of a task in the background, a subagent that stopped with the
+    session for one. What a hook said starts a turn, so it is one only while the session is RESTING at its prompt: in a
+    terminal Claude Code asks what the account has left first, and holds the turn where it's at its limit too."""
+    origin = entry.get("origin")
+    return entry.get("isMeta") is True or (isinstance(origin, dict) and origin.get("kind") == "task-notification"
+                                           and (resting or "<task-id>" in text_of(entry)))
+
+
+def turns_of(session):
+    """The entries of the conversation of SESSION that tell how its last turn ended, the last first: what was asked and
+    answered, and what Claude Code said beside it."""
+    path = transcript_of(session)
+    resting = session.get("status") in AT_PROMPT
+    for entry in last_entries(path) if path else ():
+        if entry.get("type") in ("user", "assistant"):
+            if not entry.get("isSidechain") and not local_command(entry) and not notice(entry, resting):
+                yield entry
+        elif entry.get("type") in ("system", "api-request"):
+            yield entry
+
+
+def last_turn(session):
+    """How the conversation of SESSION stands, by its last entry: a prompt not answered yet, a reply, or the error of
+    the API its last turn ended on. None without one."""
+    return next((entry for entry in turns_of(session) if entry["type"] in ("user", "assistant")), None)
+
+
+def said_since(session, words):
+    """True when Claude Code wrote WORDS, a pattern, in the conversation of SESSION since its last turn."""
+    for entry in turns_of(session):
+        if entry["type"] == "system" and words.match(str(entry.get("content") or "")):
+            return True
+        if entry["type"] in ("user", "assistant"):
+            return False
+    return False
+
+
+def wait_cancelled(session):
+    """True when the user cancelled the wait for a reset in SESSION since its last turn: nothing goes on there until they
+    say so, as Claude Code has it."""
+    return said_since(session, CANCELLED)
+
+
+def asked_at(session):
+    """When the request went out that ended the last turn of SESSION on an error, in milliseconds: the entry Claude Code
+    writes as it asks, or, in an older one, the last thing said before. None where nothing tells."""
+    failed = False
+    for entry in turns_of(session):
+        if failed and entry["type"] != "system":
+            return epoch_ms(entry.get("timestamp"))
+        failed = failed or api_error(entry)
+    return None
+
+
+def api_error(entry):
+    """True when ENTRY is an error of the API, which ended a turn."""
+    return entry is not None and entry.get("type") == "assistant" and entry.get("isApiErrorMessage") is True
+
+
+def of_account(entry):
+    """True when ENTRY, an error of the API, comes from the account the request went out on: a limit, a spent budget or
+    a refused sign-in, which another account doesn't have, and this one no more after its reset."""
+    return entry.get("error") in ACCOUNT_ERRORS or SPENT.search(text_of(entry)) is not None
+
+
+def reset_of(entry):
+    """When the limit behind ENTRY, an error of the API, resets, in milliseconds, and which limit it is, as Claude Code
+    noted them: five_hour, seven_day, or another name for a limit of some models alone. None twice for one that names
+    none."""
+    limits = entry.get("quotaLimits") or (entry.get("apiErrorParams") or {}).get("rate_limit_info")
+    limits = limits if isinstance(limits, dict) else {}
+    resets = number(limits.get("resetsAt"))
+    return None if resets is None else int(resets * 1000), limits.get("rateLimitType")
+
+
 def stopped_since(session, since):
     """True when the last turn of SESSION ended on an error of the API at the time SINCE, in milliseconds, or later: the
     model of the gateway it went on asking for, refused by the login, or a limit."""
-    path = transcript_of(session)
-    for entry in last_entries(path) if path else ():
-        if entry.get("type") not in ("user", "assistant") or entry.get("isSidechain") or local_command(entry):
-            continue
-        when = epoch_ms(entry.get("timestamp"))
-        return entry.get("type") == "assistant" and entry.get("isApiErrorMessage") is True \
-            and when is not None and when >= since - 2000
-    return False
+    last = last_turn(session)
+    when = epoch_ms(last.get("timestamp")) if api_error(last) else None
+    return when is not None and when >= since - 2000
+
+
+def carries_on(entry, session):
+    """True when the session of ENTRY, which isn't told whatever it did, has work to carry on: an error of the API
+    stopped its last turn since the switch, or an error of the account it was on did, however long ago, now that it
+    goes out on another one or that one has room again, unless the user cancelled its wait since. An error of the
+    account the machine went to is for the hook, which moves on from that one. In a terminal also when its last turn
+    may have wrapped up at the 5-hour limit of the account left, which ends it with a reply, see command_remote_save."""
+    last = last_turn(session)
+    when = epoch_ms(last.get("timestamp")) if last is not None else None
+    if when is None:
+        return False
+    if api_error(last):
+        changed = entry.get("model_since") or entry.get("since") or 0
+        if entry.get("moved") is True and of_account(last):
+            return (asked_at(session) or when) < changed and not wait_cancelled(session)
+        return when >= changed - 2000
+    return last.get("type") == "assistant" and not entry.get("waiter") and when >= (entry.get("wrapped") or math.inf)
 
 
 def settings_model():
@@ -2235,10 +2361,14 @@ def command_remote_save(arguments):
     the account or the model, each running session is remembered to follow, with the model settings.json had before,
     BEFORE, the one the switch gave it, and the account it went to, --account, a file of the store, none for one of
     Anthropic's: to its own model under that account's name for it, see model_target. A session the switch didn't
-    otherwise remember gets /after-switch only once an error stopped its turn since."""
+    otherwise remember, as one to a long-lived token or a key doesn't, where no Remote Control comes back, gets
+    /after-switch only with work to carry on, see carries_on: --moved says the account changed, and --left names the one
+    left, whose 5-hour limit, once reached, had a turn wrap up shortly before the switch."""
     now = now_ms()
     following = arguments.model is not None
     target = settings_model() if following else False
+    left = load(arguments.left) if arguments.left else None
+    wrapped = now - WRAPPED_UP if left is not None and spent(latest(arguments.left, left).get("window"), now) else None
     with remote_lock(".remote.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         kept = {entry.get("pid"): entry for entry in remembered(REMOTE)}
@@ -2258,15 +2388,20 @@ def command_remote_save(arguments):
                 kept[session.get("pid")].update(model="due", before=arguments.model or None, target=target,
                                                 model_since=now, alias=None, model_typed=None, model_tries=0,
                                                 account=arguments.account or None)
+            if arguments.moved:
+                kept[session.get("pid")].update(moved=True, wrapped=wrapped)
         # The sessions Claude Code keeps no record of, those of Yep Anywhere for instance, known by their waiter alone:
         # no Remote Control or model of theirs to bring back.
         for session in waiters():
             pid, waiting = session.get("pid"), kept.get(session.get("pid"))
-            if pid in recorded or (waiting is not None and waiting.get("start") == session.get("procStart")):
+            if pid in recorded:
                 continue
-            kept[pid] = {"pid": pid, "start": session.get("procStart"), "pane": None, "name": name_of(session),
-                         "since": now, "remote": False, "off": False, "typed": None, "tries": 0, "tell": not following,
-                         "waiter": True}
+            if waiting is None or waiting.get("start") != session.get("procStart"):
+                kept[pid] = {"pid": pid, "start": session.get("procStart"), "pane": None, "name": name_of(session),
+                             "since": now, "remote": False, "off": False, "typed": None, "tries": 0,
+                             "tell": not following, "waiter": True}
+            if arguments.moved:
+                kept[pid]["moved"] = True
         write_private(REMOTE, {"sessions": list(kept.values())})
         if not following:
             # Used once, by the switch itself: the model step comes after a switch to a token too.
@@ -2274,6 +2409,87 @@ def command_remote_save(arguments):
     if kept and key_bindings(write=True)[TELL] == "bound":
         write_message()
     return 0
+
+
+def woken_lately(identifier, now):
+    """How often the session IDENTIFIER was woken in the last AGAIN_WINDOW."""
+    try:
+        moments = (WOKEN / identifier).read_text().split()
+    except (OSError, UnicodeDecodeError):
+        return 0
+    return sum(1 for moment in moments if moment.isdigit() and int(moment) > now - AGAIN_WINDOW)
+
+
+def goes_again(session, reading, now):
+    """True when the last turn of SESSION stopped on an error of its account that is over, as READING tells, taken since
+    on the account in use, which has room. A limit of some models alone holds until its own reset: the room of an
+    account says nothing of it. A session is left to Claude Code for a while after a reset where it waits for it itself,
+    and to the user where they cancelled that wait."""
+    identifier, last = session.get("sessionId"), last_turn(session)
+    if not api_error(last) or not of_account(last) or not isinstance(identifier, str) \
+            or not SESSION_ID.fullmatch(identifier) or wait_cancelled(session):
+        return False
+    when = epoch_ms(last.get("timestamp"))
+    if when is None or (reading.get("at") or 0) <= when:
+        return False
+    resets, limit = reset_of(last)
+    if resets is not None:
+        if now < resets and limit not in ("five_hour", "seven_day"):
+            return False
+        if resets <= now < resets + (OWN_WAIT if said_since(session, WAITING) else RESET_MARGIN):
+            return False
+    return woken_lately(identifier, now) < AGAIN_MAX
+
+
+def command_remote_again(arguments):
+    """Remembers, for restore to hand them /after-switch, the sessions an error of their account stopped, once --account,
+    the file of the account the machine is on, has room again without a switch: its limit reset, or a gateway gave a
+    key more budget. Claude Code goes on by itself at a reset only where it waits for one: up to 24 hours away, and
+    never with Remote Control on, on a key or in a program of the Agent SDK. Nothing goes on where the user turned that
+    off, autoContinueAtUsageLimit in settings.json. Exit 1 when there is none."""
+    now = now_ms()
+    account = load(arguments.account) if arguments.account else None
+    if account is None or (load(os.path.realpath(SETTINGS)) or {}).get("autoContinueAtUsageLimit") is False:
+        return 1
+    reading = latest(arguments.account, account)
+    if signed_out(account, now, reading) or refused_until(arguments.account, now) or full_until(reading, now, True):
+        return 1
+    found, recorded = [], set()
+    for session in running_sessions():
+        recorded.add(session.get("pid"))
+        if session.get("status") in AT_PROMPT and goes_again(session, reading, now):
+            found.append((session, {}))
+    found += [(session, {"waiter": True}) for session in waiters()
+              if session.get("pid") not in recorded and goes_again(session, reading, now)]
+    if not found:
+        return 1
+    WOKEN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for session in remember_to_go_on(found, now):
+        with open(WOKEN / session["sessionId"], "a", encoding="utf-8") as handle:
+            handle.write(f"{now}\n")
+    if key_bindings(write=True)[TELL] == "bound":
+        write_message()
+    return 0
+
+
+def remember_to_go_on(found, now):
+    """Remembers for restore the sessions FOUND, each with what else is known of it, that carry on with no switch: those
+    remembered now, without the ones a switch remembered already."""
+    added = []
+    with remote_lock(".remote.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        kept = {entry.get("pid"): entry for entry in remembered(REMOTE)}
+        for session, known in found:
+            waiting = kept.get(session.get("pid"))
+            if waiting is not None and waiting.get("start") == session.get("procStart"):
+                continue
+            kept[session.get("pid")] = {"pid": session.get("pid"), "start": session.get("procStart"),
+                                        "pane": None if known else pane_of(session), "name": name_of(session),
+                                        "since": now, "remote": False, "off": False, "typed": None, "tries": 0,
+                                        "tell": False, "moved": True, **known}
+            added.append(session)
+        write_private(REMOTE, {"sessions": list(kept.values())})
+    return added
 
 
 def command_remote_held(arguments):
@@ -2450,9 +2666,8 @@ def tell_step(entry, session, now):
         return waiter_tell_step(entry, session, now)
     done = "back" if entry.get("back") is not None else "gone"
     told = entry.get("told")
-    # After a switch that left the account as it was, only a session that an error stopped since the switch goes on.
-    if told is None and not entry.get("tell", True) \
-            and not stopped_since(session, entry.get("model_since") or entry.get("since", now)):
+    # After a switch that brings no Remote Control back, only a session with work to carry on is told.
+    if told is None and not entry.get("tell", True) and not carries_on(entry, session):
         return done
     if told is not None and ((session.get("statusUpdatedAt") or 0) >= told
                              or session.get("status") not in AT_PROMPT):
@@ -2485,11 +2700,11 @@ def tell_step(entry, session, now):
 
 def waiter_tell_step(entry, session, now):
     """Hands /after-switch to the waiter of a session Claude Code keeps no record of, one of Yep Anywhere for instance,
-    which nothing tells waiting at its prompt: only once an error of the API stopped its last turn, since the switch
-    where the switch didn't otherwise remember the sessions, as tell_step has it. Returns told or gone once it's done
-    with, None while it waits."""
-    since = 0 if entry.get("tell", True) else entry.get("since", now)
-    if key_bindings()[TELL] != "bound" or not stopped_since(session, since):
+    which nothing tells waiting at its prompt: only once an error of the API stopped its last turn, one with work to
+    carry on where the switch didn't otherwise remember the sessions, as tell_step has it. Returns told or gone once
+    it's done with, None while it waits."""
+    stopped = stopped_since(session, 0) if entry.get("tell", True) else carries_on(entry, session)
+    if key_bindings()[TELL] != "bound" or not stopped:
         return "gone"
     if now - entry.get("since", now) < REMOTE_SETTLE * 1000:
         return None
@@ -2569,14 +2784,16 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "aside", "restore", "held", "would", "unbind"))
+    remote.add_argument("step", choices=("save", "aside", "again", "restore", "held", "would", "unbind"))
     remote.add_argument("--all", action="store_true")
+    remote.add_argument("--moved", action="store_true")
     remote.add_argument("--model")
     remote.add_argument("--account")
+    remote.add_argument("--left")
     arguments = parser.parse_args(argv)
     if arguments.command == "remote":
-        return {"save": command_remote_save, "aside": command_remote_aside, "restore": command_remote_restore,
-                "held": command_remote_held, "would": command_remote_would,
+        return {"save": command_remote_save, "aside": command_remote_aside, "again": command_remote_again,
+                "restore": command_remote_restore, "held": command_remote_held, "would": command_remote_would,
                 "unbind": command_remote_unbind}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,

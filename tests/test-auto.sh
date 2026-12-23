@@ -271,6 +271,54 @@ week_passed "$U"
 "$SCRIPT" watch > "$T/out" 2>&1
 check "watch: back to Ultra once its week reset" '[ "$(live_access)" = U-token ] && [ -z "$(env_token)" ] && marked ultra'
 
+# The sessions a limit stopped before go on, through their waiter: after the watch moved the machine to a key, where no
+# Remote Control comes back, and once the account in use has room again without a switch (Lucas, 2026-12-23: "I want that
+# claude-switch switch the long live token as well"). The session is this shell.
+export CLAUDE_SWITCH_REMOTE_SETTLE=0.5
+WAITS=$STORE/.wake/$$-$(sed 's/.*) //' "/proc/$$/stat" | cut -d' ' -f20)
+# Its last turn stopped at a limit an hour ago, and its waiter waits.
+stopped_session() {
+    mkdir -p "$STORE/.wake" "$HOME/.claude/projects/-work"
+    open_session
+    jq --arg id 00000000-0000-4000-8000-000000000001 '. + {sessionId: $id, status: "idle"}' "$HOME/.claude/sessions/$$.json" \
+        > "$T/session" && mv "$T/session" "$HOME/.claude/sessions/$$.json"
+    jq -cn --arg at "$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%S.000Z)" '{type: "assistant", timestamp: $at,
+        isApiErrorMessage: true, error: "rate_limit", message: {content: [{type: "text", text: "You have hit your limit"}]}}' \
+        > "$HOME/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl"
+    rm -f "$WAITS.fifo"
+    mkfifo "$WAITS.fifo"
+    exec 8<> "$WAITS.fifo"
+    jq -n --argjson pid $$ --arg start "${WAITS##*-}" '{pid: $pid, start: $start}' > "$WAITS.json"
+}
+# True once the waiter was handed /after-switch, within SECONDS: the session starts a turn then. SECONDS
+handed() {
+    local words=""
+    IFS= read -r -d '' -t "$1" words <&8
+    [[ $words == tell$'\n'*"carry on with that work now"* ]] || return 1
+    jq --argjson at "$(now)" '.statusUpdatedAt = $at' "$HOME/.claude/sessions/$$.json" > "$T/session" \
+        && mv "$T/session" "$HOME/.claude/sessions/$$.json"
+}
+# Waits for the end of claude-switch remote, which the switch and the watch leave in the background.
+settled() { for _ in $(seq 100); do [ -e "$STORE/.remote.json" ] || return 0; sleep 0.1; done; return 1; }
+stopped_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: the account has room again, the session its limit stopped goes on" 'handed 15 && marked ultra && [ ! -s "$T/out" ]'
+check "watch: done with it once it started a turn" settled
+check "watch: that wake noted" '[ "$(grep -c . "$STORE/.woken/00000000-0000-4000-8000-000000000001")" = 1 ]'
+stopped_session
+answer /api/oauth/usage U-token 200 "$(week 100 $(($(now) + 2 * DAY)))"
+stale "$U"
+"$SCRIPT" watch > "$T/out" 2>&1
+check "watch: moved to a key, the session the limit stopped before goes on there" 'marked gw && handed 15'
+check "watch: done with it there too, told once" 'settled && ! handed 1'
+rm -f "$WAITS".* "$HOME/.claude/projects/-work/"*.jsonl
+exec 8<&-
+answer /api/oauth/usage U-token 200 "$(week 5 $(($(now) + 7 * DAY)))"
+stale "$U"
+open_session
+"$SCRIPT" watch > /dev/null 2>&1
+check "watch: on Ultra again" 'marked ultra'
+
 # A switch typed by hand turns automatic switching off, and says so (Lucas, 2026-12-16: "when a provider is manually
 # selected by the auto rotate should be disabled"). auto on goes back to the first account with room at once.
 old_switch

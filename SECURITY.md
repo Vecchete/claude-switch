@@ -57,7 +57,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   `/after-switch`, once and 3 times at most, never one that started a turn meanwhile: through the waiter of
   the session, or by pressing `Ctrl+X Ctrl+R` the same way where none waits. That key runs `/after-switch`, a
   skill it writes in `~/.claude/skills/after-switch/SKILL.md` when it isn't there, and one Claude never runs on
-  its own. In tmux it presses it only at the prompt of the session's own pane, out of copy mode.
+  its own. In tmux it presses it only at the prompt of the session's own pane, out of copy mode. After a switch to a
+  long-lived token or a key only a session with work to carry on gets it, one an error of its account stopped for
+  instance, and also with no switch, once that account has room again, 3 times in 6 hours at most.
 - With automatic switching on, the `env` of `~/.claude/settings.json` holds
   `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS`, so that no request waits hours for the reset of a limit on the
   account it went out on. A value of yours stays.

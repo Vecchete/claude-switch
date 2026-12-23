@@ -217,7 +217,7 @@ Two things move the machine:
   it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, or an unknown error
   whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
   moves the machine to the best account with room, and wakes the session. It adds the two hooks of the
-  [waiter](switch.md#the-waiter) too, which hands every session `/after-switch` from inside after a switch, and the
+  [waiter](switch.md#the-waiter) too, which hands a session `/after-switch` from inside after a switch, and the
   [wait at a limit](#a-program-that-waits-a-limit-out), and `claude-switch auto off` takes all of it out. The watch
   brings the hooks an older claude-switch wrote up to date while its `StopFailure` hook is there, and
   `claude-switch auto` says when the waiter's are gone.
@@ -267,9 +267,31 @@ When several sessions meet the limit together, the first hook switches. The othe
 their own request failed, so they only wake their session. A session is woken 3 times in 10 minutes at most, so
 one every account refuses doesn't go round in circles.
 
-When no account has room, nothing switches and the session isn't woken. Claude Code itself says when the limit
-resets and carries on then. claude-switch shows a desktop notification, once a day, naming the account that has
-room again first.
+When no account has room, nothing switches and the session isn't woken. It carries on once an account has room
+again, see below. claude-switch shows a desktop notification, once a day, naming the account that has room again
+first.
+
+The other sessions a limit stopped earlier, on the account the machine left or on one before it, carry on after a
+switch too, whatever account it goes to: a claude.ai account, a long-lived token or a key. They get
+[`/after-switch`](switch.md#the-last-reply-again).
+
+### Once the account has room again
+
+A session can wait for a limit with no switch to come, on the only account there is for instance. Claude Code goes on
+by itself when the limit resets, in a terminal, with the reset 24 hours away at most, and never with Remote Control
+on, on a key, or in a program that runs its sessions with the Agent SDK, as Yep Anywhere does. So when the machine
+stays where it is, the watch looks at what the account in use has left. Once a reading taken after the error shows it
+with room again, its week, its 5 hours and its budget, the sessions an error of their account stopped get
+[`/after-switch`](switch.md#the-last-reply-again) and carry on: at the reset of the limit, after a
+[limit reset](#a-limit-reset), or once a gateway gave the key more budget.
+
+- A limit of some models alone holds until its own reset, which Claude Code notes with the error: the room of the
+  account says nothing of it.
+- Where Claude Code waits for the reset itself, the session is left to it for 10 minutes after the reset.
+- A session is woken this way 3 times in 6 hours at most.
+- A session where you cancelled the wait with Esc, `Automatic continue cancelled`, stays stopped until you write in it.
+- `autoContinueAtUsageLimit` set to `false` in `~/.claude/settings.json`, which turns off what Claude Code does by
+  itself at a reset, turns this off too. A switch still wakes the session a limit stopped.
 
 ### A program that waits a limit out
 
@@ -295,7 +317,8 @@ Remote Control on, the machine doesn't go to a better claude.ai account until th
 nothing could bring Remote Control back there. See [switch.md](switch.md#running-sessions). Remote Control can't
 run on a long-lived token at all, so while any session has it on, in tmux too, the machine doesn't go to a better
 long-lived token either until the account in use runs out. The sessions that had it then get it back at the next
-switch to a claude.ai account.
+switch to a claude.ai account. Everything else goes to a long-lived token as to any account: the sessions follow it
+at their next request, each on its model, and the ones a limit stopped carry on.
 
 When the session that met the limit runs in Claude Desktop, in its Code tab, the hook runs inside Desktop, and
 closing Desktop would end the hook with the session. So the machine moves on, Desktop stays on its account, and

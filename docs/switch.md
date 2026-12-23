@@ -109,7 +109,8 @@ Remote Control can't run on a [long-lived token](gateway-keys.md#a-long-lived-to
 for some hours after the switch to one, then drops it with `Claude.ai login expired`. So before that switch
 claude-switch sets aside the sessions that have it on, and the next switch to a claude.ai account brings it back
 in them as above, however long the machine stayed on the token. A session you turned it off in meanwhile gets it
-back too.
+back too. That is all a switch to a token leaves out: the sessions take in the token at their next request, each
+keeps its model, and the ones a limit stopped [carry on](#the-last-reply-again).
 
 A session keeps the name you gave it, with `--name` or `/rename`. After a switch, Claude Code takes a
 conversation that came over from another claude.ai account for one of another sign-in, and names its
@@ -152,15 +153,15 @@ browsers keep the account they're on.
 ### The last reply again
 
 The Claude app can miss the last reply of a session once Remote Control is back, and a session a usage limit
-stopped waits for that limit to reset, so claude-switch tells every running session that the account changed. A
-few seconds after Remote Control is back, or right after the switch in a session that didn't have it, it hands the
-session `/after-switch`: through [the waiter](#the-waiter) of claude-switch when one waits there, else by
-`Ctrl+X Ctrl+R`, pressed the same way as the other key, as if you typed it. `/after-switch` is a skill it writes in
-`~/.claude/skills/after-switch/SKILL.md`:
+stopped waits for that limit to reset, so after a switch to another claude.ai account claude-switch tells every
+running session that the account changed. A few seconds after Remote Control is back, or right after the switch in a
+session that didn't have it, it hands the session `/after-switch`: through [the waiter](#the-waiter) of claude-switch
+when one waits there, else by `Ctrl+X Ctrl+R`, pressed the same way as the other key, as if you typed it.
+`/after-switch` is a skill it writes in `~/.claude/skills/after-switch/SKILL.md`:
 
-> claude-switch moved this machine to another Claude account, so a usage limit of the account it left doesn't
-> stop you anymore. If Remote Control was on here, it reconnected under that account, so the Claude app may be
-> missing your last reply.
+> claude-switch moved this machine to another Claude account, or its account takes requests again, so a usage limit
+> you met doesn't stop you anymore. If Remote Control was on here, it may have reconnected under another account, so
+> the Claude app may be missing your last reply.
 >
 > If a usage limit stopped your last turn with work still to do, whether it cut you off or you wrapped up early
 > with a summary of what's left, carry on with that work now, from where it stopped, as if the limit had reset.
@@ -172,6 +173,23 @@ At its 5-hour limit Claude Code lets a turn wrap up: Claude stops at a point it 
 done and what's left. Claude Code goes on with the task by itself when the limit of that account resets, not when
 the machine moves to another account. So a session that wrapped up carries on, on the account the machine moved to,
 when `/after-switch` comes.
+
+A switch to a long-lived token or a key, or one that only leaves a key, takes no reply from the Claude app, and each
+`/after-switch` costs a turn. So there it goes only to the sessions with work to carry on:
+
+- one whose last turn stopped on an error of the account it was on, however long ago: a usage limit, a spent budget, a
+  credit too low, a refused sign-in or an account on hold,
+- one whose last turn stopped on another error of the API since the switch,
+- one at its prompt in a terminal whose last turn ended in the 10 minutes before the switch, when the account the
+  machine left was at its 5-hour limit, since that turn may have wrapped up.
+
+What came into the conversation since doesn't hide the error: the news of a background task or of a subagent that
+stopped with the session, or the words of a hook, which Claude Code holds in a terminal while the account is at its
+limit too. An error of the account the machine went to is for the hook of [automatic switching](auto.md), which moves
+on from that one. A session where you cancelled the wait for the reset with Esc stays stopped.
+
+The watch of automatic switching gives it to the first kind too once the account in use has room again without a
+switch, see [auto.md](auto.md#once-the-account-has-room-again).
 
 Each session gets it once, and it takes a turn there, on the account the machine moved to. It goes
 nowhere Remote Control didn't come back, and not to a session busy with a turn when Remote Control came
@@ -202,10 +220,11 @@ itself, which nothing inside a session can run.
 
 Claude Code keeps no record in `~/.claude/sessions` of a session of Yep Anywhere, or of another program of the
 Agent SDK, so nothing tells whether it waits at its prompt. Such a session gets `/after-switch` only once a usage
-limit or another error of the API stopped its last turn, after a switch that left a gateway once that error came
-after the switch. A session of Desktop starts no waiter: it keeps the login of Desktop. A run of `claude -p`, or of
-the Agent SDK for one prompt, starts none either: Claude Code waits for its background hooks before such a run ends,
-and a waiter would hold it there. A session of the Agent SDK starts one when it takes its messages as a stream and
+limit or another error of the API stopped its last turn, and after a switch to a long-lived token or a key, or off a
+key, only with work to carry on, [as above](#the-last-reply-again). A session of Desktop starts no waiter: it keeps the
+login of Desktop. A run of `claude -p`, or of the Agent SDK for one prompt, starts none either: Claude Code waits for
+its background hooks before such a run ends, and a waiter would hold it there. A session of the Agent SDK starts one
+when it takes its messages as a stream and
 shows its replies as they're written, with `--include-partial-messages`, as Yep Anywhere does. A waiter exits 0 in
 every other case, when its session ends, when its process is gone and when it gets anything but those words, so it
 never wakes a session in a loop. Claude Code ends it at its timeout, a week, and the end of the next turn starts

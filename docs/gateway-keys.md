@@ -146,6 +146,10 @@ Claude app doesn't reach the session in between, so [automatic switching](auto.m
 long-lived token while a session has Remote Control on, until the account in use runs out. Its claude.ai
 connectors don't load either. MCP servers of your own do.
 
+The rest of a switch to a token is the one to any account: the running sessions go on with the token at their next
+request, each on its model, and a session a usage limit stopped carries on with its work, however long ago it stopped,
+see [switch.md](switch.md#the-last-reply-again).
+
 Claude Code can also be signed in with a long-lived token in `~/.claude/.credentials.json`, as the login itself:
 one without a refresh token. That token is no claude.ai account's login, even where `~/.claude.json` still names
 an account, so claude-switch keeps it as a long-lived token, named `long-lived token`, and says so once. It's the
