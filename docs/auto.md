@@ -214,13 +214,13 @@ Two things move the machine:
   open. A program that runs Claude Code sessions for you as other users, whose sessions this user can't see,
   says one is open with `claude-switch watch --open`, and the rest goes the same way.
 - **The hook.** `claude-switch auto on` adds a `StopFailure` hook to `~/.claude/settings.json`. Claude Code runs
-  it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, or an unknown error
-  whose text says a budget ran out, which is how LiteLLM answers, the hook marks the active account as refused,
-  moves the machine to the best account with room, and wakes the session. It adds the two hooks of the
-  [waiter](switch.md#the-waiter) too, which hands a session `/after-switch` from inside after a switch, and the
-  [wait at a limit](#a-program-that-waits-a-limit-out), and `claude-switch auto off` takes all of it out. The watch
-  brings the hooks an older claude-switch wrote up to date while its `StopFailure` hook is there, and
-  `claude-switch auto` says when the waiter's are gone.
+  it when a turn ends on an API error. On a usage limit, an empty credit, a refused sign-in, an account on hold at
+  Anthropic, an organization that doesn't allow Claude Code, or an unknown error whose text says a budget ran out,
+  which is how LiteLLM answers, the hook marks the active account as refused, moves the machine to the best account
+  with room, and wakes the session. It adds the two hooks of the [waiter](switch.md#the-waiter) too, which hands a
+  session `/after-switch` from inside after a switch, and the [wait at a limit](#a-program-that-waits-a-limit-out),
+  and `claude-switch auto off` takes all of it out. The watch brings the hooks an older claude-switch wrote up to
+  date while its `StopFailure` hook is there, and `claude-switch auto` says when the waiter's are gone.
 
 A gateway key another program wrote in `settings.json`, the key of a gateway it keeps for instance, is
 the active account too: every command, the hook's and the watch's included, keeps it first as an account
@@ -249,6 +249,7 @@ key room again. When nothing says when:
 | Credit too low | A day, or until `claude-switch key renew` |
 | A gateway budget without a reset date | An hour |
 | A refused sign-in | An hour, or until a new sign-in with `claude-switch login` |
+| An account on hold, or an organization that doesn't allow Claude Code | A day, or until a new sign-in with `claude-switch login` |
 
 ### The session carries on
 
@@ -263,9 +264,10 @@ The session sends its request again, on the new account: a running session takes
 at its next request. Everything else claude-switch says while it switches goes to `~/.claude-accounts/.auto.log`,
 since Claude reads what the hook says.
 
-When several sessions meet the limit together, the first hook switches. The others see that the switch came after
-their own request failed, so they only wake their session. A session is woken 3 times in 10 minutes at most, so
-one every account refuses doesn't go round in circles.
+When several sessions meet the limit together, the first hook switches. The others see that their own request went
+out before the switch, on the account the machine left, so they only wake their session. The requests of a session's
+subagents fail with its own, and one wake does for them all. A session is woken 3 times in 10 minutes at most, so one
+every account refuses doesn't go round in circles.
 
 When no account has room, nothing switches and the session isn't woken. It carries on once an account has room
 again, see below. claude-switch shows a desktop notification, once a day, naming the account that has room again

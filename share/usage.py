@@ -38,8 +38,9 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           accounts: the newest model of each tier the main thread of a running
                                           session asked for since MS, a time in milliseconds, under Anthropic's
                                           own name
-    usage.py refuse FILE REASON [MESSAGE] FILE refused a session for REASON: rate_limit, billing_error, budget or
-                                          authentication_failed. Prints why, as a phrase
+    usage.py refuse FILE REASON [MESSAGE] FILE refused a session for REASON: rate_limit, billing_error, budget,
+                                          authentication_failed, oauth_org_not_allowed or account_on_hold. Prints
+                                          why, as a phrase
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
     usage.py first [--five-hour] FILE...  the account that has room again first, and when
     usage.py accounts [--five-hour] [--own MODEL] FILE...
@@ -155,7 +156,7 @@ KINDS = ("ultra", "key", "max")
 # How long a refusal holds when nothing says when it ends.
 MINUTE = 60 * 1000
 HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "budget": 60 * MINUTE,
-         "sign-in": 60 * MINUTE}
+         "sign-in": 60 * MINUTE, "closed": 24 * 60 * MINUTE}
 # How Claude Code names an error its account caused, as its StopFailure hook does, and how a gateway or the API says
 # that a budget is spent, which comes under another name. budget_tokens are those of the thinking.
 ACCOUNT_ERRORS = ("rate_limit", "billing_error", "authentication_failed", "oauth_org_not_allowed", "account_on_hold")
@@ -1226,6 +1227,10 @@ def command_refuse(arguments):
                 limits = ["budget"]
     elif reason == "authentication_failed":
         text, until = "had its sign-in refused", now + HOLDS["sign-in"]
+    elif reason == "oauth_org_not_allowed":
+        text, until = "may not run Claude Code, by its organization", now + HOLDS["closed"]
+    elif reason == "account_on_hold":
+        text, until = "is on hold at Anthropic", now + HOLDS["closed"]
     else:
         print(f"{reason} is not a reason this knows.", file=sys.stderr)
         return 2

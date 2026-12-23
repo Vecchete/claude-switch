@@ -155,7 +155,7 @@ check "auto on: one hook of claude-switch" '[ "$(jq "[.hooks.StopFailure[] | sel
 check "auto on: the hook as Windows writes it is replaced too" '[ "$(jq "[.hooks.StopFailure[] | select(.hooks[0].args)] | length" "$SETTINGS")" = 0 ]'
 check "auto on: the hook runs this claude-switch" '[ "$(jq -r ".hooks.StopFailure[-1].hooks[0].command" "$SETTINGS")" = "$(printf %q "$SCRIPT") hook" ]'
 check "auto on: in the background, waking the session" '[ "$(jq -r ".hooks.StopFailure[-1].hooks[0].asyncRewake" "$SETTINGS")" = true ]'
-check "auto on: on the errors a switch can help" '[ "$(jq -r ".hooks.StopFailure[-1].matcher" "$SETTINGS")" = "rate_limit|billing_error|authentication_failed|unknown" ]'
+check "auto on: on the errors a switch can help" '[ "$(jq -r ".hooks.StopFailure[-1].matcher" "$SETTINGS")" = "rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown" ]'
 check "auto on: the other hooks stay" '[ "$(jq -r ".hooks.Stop[0].hooks[0].command, .hooks.StopFailure[0].hooks[0].command" "$SETTINGS" | tr "\n" " ")" = "other-stop other-failure " ]'
 check "auto on: the waiter at the start of each session, in the background, for a week, waking it" '[ "$(waiters SessionStart)" = "[$WAITER]" ]'
 check "auto on: and at the end of each turn, after the other hooks" '[ "$(waiters Stop)" = "[$WAITER]" ] && [ "$(jq -c ".hooks.Stop[-1]" "$SETTINGS")" = "$WAITER" ]'
@@ -390,8 +390,22 @@ check "hook: a wake counted" '[ "$(grep -c . "$STORE/.woken/s1")" = 1 ]'
 printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n' "$(date -u -d "@$((FAILED_AT / 1000 - 5))" +%Y-%m-%dT%H:%M:%S.000Z)" \
     > "$T/transcript.jsonl"
 hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
-check "a second session: woken" '[ "$RC" -eq 2 ] && grep -q "has moved this machine to gw since the request failed" "$T/err"'
+check "a second session: woken" '[ "$RC" -eq 2 ] && grep -q "has moved this machine to gw since the request went out" "$T/err"'
 check "a second session: the new account isn't refused for it" '! refused key_gw && [ "$(env_token)" = G-secret ]'
+# A request under way at the switch, which failed after it: its limit is the one of the account it went out on. Claude
+# Code is writing the last line of the transcript.
+SWITCHED_AT=$(cat "$STORE/.switched")
+stamp() { date -u -d "@$(($1 / 1000)).$(printf '%03d' $(($1 % 1000)))" +%Y-%m-%dT%H:%M:%S.%3NZ; }
+printf '{"type":"api-request","timestamp":"%s"}\n{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n{"type":"system","timestamp":"%s"}\n' \
+    "$(stamp $((SWITCHED_AT - 400)))" "$(stamp $((SWITCHED_AT + 600)))" "$(stamp $((SWITCHED_AT + 600)))" > "$T/transcript.jsonl"
+printf '{"type":"assistant","isApiErr' >> "$T/transcript.jsonl"
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2b", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+check "a request under way at the switch: woken, the new account not refused for it" \
+    '[ "$RC" -eq 2 ] && ! refused key_gw && grep -q "has moved this machine to gw since the request went out" "$T/err"'
+# Its subagents' requests failed with it, and each runs the hook too: one wake for them all, and 3 in 10 minutes left.
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2b", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+check "a request of the same session that went out before it was woken: not woken again" \
+    '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && [ "$(grep -c . "$STORE/.woken/s2b")" = 1 ]'
 # A transcript whose last API error is an hour old doesn't say when this one failed.
 printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n{"type":"user"}\n' \
     "$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%S.000Z)" > "$T/transcript.jsonl"
@@ -488,6 +502,17 @@ check "an unkept proxy key: refused, the machine moves on, the session woken" \
     '[ "$RC" -eq 2 ] && refused key_127.0.0.1 && [ "$(env_token)" != P-secret-wxyz ]'
 rm -f "$STORE/key_127.0.0.1.json" "$STORE/.usage/key_127.0.0.1.json" "$STORE/.usage"/*.refused.json
 by_hand a@example.com
+# An account Anthropic put on hold, or whose organization turned Claude Code off for subscriptions, takes no request: the
+# machine moves on, and comes back a day later at the earliest.
+for error in account_on_hold oauth_org_not_allowed; do
+    old_switch
+    hook "{\"session_id\": \"s15-$error\", \"error\": \"$error\", \"last_assistant_message\": \"x\"}"
+    check "hook, $error: the account refused for a day, the machine moves on, the session woken" \
+        '[ "$RC" -eq 2 ] && ! marked a@example.com && [ "$(jq -r .reason "$STORE/.usage/$A.refused.json")" = "$error" ] \
+        && [ "$(jq -r .until "$STORE/.usage/$A.refused.json")" -gt $(($(now) + DAY - 60000)) ]'
+    rm -f "$STORE/.usage"/*.refused.json
+    by_hand a@example.com
+done
 
 # The order the kinds of account rank in.
 "$SCRIPT" auto order > "$T/out" 2>&1

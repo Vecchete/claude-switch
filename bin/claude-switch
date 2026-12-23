@@ -60,7 +60,7 @@ REMOTE=$STORE/.remote.json
 AUTO_LOG=$STORE/.auto.log
 WATCH_TIMER=claude-switch-watch.timer
 # What Claude Code passes to the StopFailure hook of claude-switch. A budget comes back as unknown.
-HOOK_MATCHER="rate_limit|billing_error|authentication_failed|unknown"
+HOOK_MATCHER="rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown"
 # How long a request may wait for the reset of a limit, in milliseconds, in a program that has Claude Code wait one out,
 # CLAUDE_CODE_RETRY_WATCHDOG, as Yep Anywhere does: that request keeps the account it went out on, and its turn never
 # ends, so the hook never runs. With a reset further away it fails at once (2.1.301 and later).
@@ -3377,17 +3377,22 @@ note_wake() {
     date +%s%3N >> "$STORE/.woken/$1"
 }
 
-# When the request of the session failed, in milliseconds: the API error its transcript ends on, when that one is
-# from the last minute, else a moment before this run started. TRANSCRIPT
-failed_at() {
-    local when=""
+# When the request of the session that failed went out, in milliseconds, on the account of that moment, one the machine
+# may have left while it was under way: the entry before the API error its transcript ends on, when that one is from the
+# last minute. Nothing where the transcript doesn't say. TRANSCRIPT
+asked_at() {
+    local when="" asked=""
     if [ -f "$1" ]; then
-        when=$(tail -n 50 "$1" | jq -r 'select(.isApiErrorMessage == true) | .timestamp // empty' 2>/dev/null | tail -n 1)
+        IFS=$'\t' read -r when asked < <(tail -n 50 "$1" | jq -rRn '[inputs | fromjson? | select(type == "object" and .isSidechain != true
+                and (.timestamp | type) == "string" and (.type | IN("api-request", "user", "assistant")))]
+            | (map(.isApiErrorMessage == true) | rindex(true)) as $failed | select($failed != null)
+            | [.[$failed].timestamp, (if $failed > 0 then .[$failed - 1].timestamp else "" end)] | @tsv' 2>/dev/null) || true
         # date takes an empty date for midnight.
         [ -z "$when" ] || when=$(date -d "$when" +%s%3N 2>/dev/null || true)
-        [ -z "$when" ] || [ "$when" -gt $((STARTED - 60000)) ] || when=""
+        [ -n "$when" ] && [ "$when" -gt $((STARTED - 60000)) ] || when="" asked=""
+        [ -z "$asked" ] || asked=$(date -d "$asked" +%s%3N 2>/dev/null || true)
     fi
-    printf '%s\n' "${when:-$((STARTED - 1500))}"
+    printf '%s\n' "${asked:-$when}"
 }
 
 # The last 4 characters of the key a gateway's error names, as LiteLLM writes it: sk-...wxyz. Fails when it
@@ -3408,14 +3413,14 @@ token_ends_with() {
 # session with a sentence on stderr for Claude, which sends its request again. claude-switch says the rest
 # in ~/.claude-accounts/.auto.log, since Claude reads the hook's stderr.
 cmd_hook() {
-    local input error text reason session active switched message budget_words named file
+    local input error text reason session active switched message budget_words named file asked
     budget_words='budget|credit balance|insufficient_quota|spend limit'
     input=$(head -c 1048576 || true)
     auto_on || return 0
     error=$(jq -r '.error // empty' <<< "$input" 2>/dev/null || true)
     text=$(jq -r '[.last_assistant_message, .error_details] | map(strings) | join(" ")' <<< "$input" 2>/dev/null || true)
     case $error in
-        rate_limit|billing_error|authentication_failed) reason=$error ;;
+        rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold) reason=$error ;;
         unknown)
             # A gateway's budget comes back as an unknown error, only its words tell it.
             [[ ${text,,} =~ $budget_words ]] || return 0
@@ -3427,10 +3432,12 @@ cmd_hook() {
     may_wake "$session" || return 0
     active=$(active_file) || return 0
     switched=$(cat "$SWITCHED" 2>/dev/null || echo 0)
-    if [ "${switched:-0}" -gt "$(failed_at "$(jq -r '.transcript_path // empty' <<< "$input" 2>/dev/null)")" ]; then
-        # The machine moved after the request failed, by another session's hook or by hand.
+    asked=$(asked_at "$(jq -r '.transcript_path // empty' <<< "$input" 2>/dev/null)")
+    if [ "${switched:-0}" -gt "${asked:-$((STARTED - 1500))}" ]; then
+        # The machine moved after the request went out, by another session's hook or by hand: the limit is the one of the
+        # account it left.
         read_account "$active"
-        message="claude-switch has moved this machine to $LABEL since the request failed."
+        message="claude-switch has moved this machine to $LABEL since the request went out."
     elif named=$(named_key "$text") && ! token_ends_with "$active" "$named"; then
         # The gateway names the key it refused, and that isn't the active one: the request went out before the
         # session took in a switch. The key it names is refused, never the active account.
@@ -3461,6 +3468,10 @@ cmd_hook() {
         printf 'The session runs in Claude Desktop, which keeps its account until it restarts: it is not woken.\n'
         return 0
     fi
+    # The requests of its subagents fail together with its own, and each runs this hook: the session was woken since they
+    # went out, and one turn is enough for them all.
+    [ -z "$session" ] || [ -z "$asked" ] \
+        || [ "$(tail -n 1 "$STORE/.woken/$session" 2>/dev/null || echo 0)" -le "$asked" ] || return 0
     note_wake "$session"
     printf '%s The request that failed can go out again now: carry on with the task where it stopped.\n' "$message" >&3
     exit 2

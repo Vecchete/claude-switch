@@ -2325,6 +2325,14 @@ def main():
         m.run("refuse", max1, "authentication_failed", "")
         check("best: a sign-in refused on the account, its backup takes its place", best() == tok3)
         os.remove(refusal_of(max1))
+        # The account itself closed, by its organization or by Anthropic: its backup is closed too, for a day.
+        closed = {"oauth_org_not_allowed": "may not run Claude Code, by its organization", "account_on_hold": "is on hold at Anthropic"}
+        for reason, words in closed.items():
+            rc, out, _ = m.run("refuse", max1, reason, "")
+            until = json.loads(refusal_of(max1).read_text())["until"]
+            check(f"refuse {reason}: said, for a day, and for its backup too", rc == 0 and out.startswith(f"{words}, until ")
+                  and abs(until - now_ms() - DAY) < 60000 and best() == ultra2)
+        os.remove(refusal_of(max1))
         pathlib.Path(max1).write_text(json.dumps({**json.loads(pathlib.Path(max1).read_text()), "dead": True}))
         check("best: the account signed out, its backup before the next subscription", best() == tok3)
         rc, out, _ = m.run("best", "--hold", tok3, *four)
