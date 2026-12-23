@@ -37,8 +37,14 @@ USAGE_HELPER=$HOME/.local/share/claude-switch/usage.py
 # the session /after-switch from inside once claude-switch says so, where no key reaches it too.
 WAKE_HELPER=$HOME/.local/share/claude-switch/wake.sh
 SELF=$(readlink -f "$0")
+# date in milliseconds, cut from its nanoseconds: the date of Ubuntu 26.04 drops the zeros %3N starts with, so 69 ms
+# came out as 690. [ARGUMENTS OF DATE]
+date_ms() {
+    local at
+    at=$(date "$@" +%s%N) && printf '%s\n' "${at%??????}"
+}
 # When this run started: a hook tells by it whether its session failed before the last switch.
-STARTED=$(date +%s%3N)
+STARTED=$(date_ms)
 
 # Automatic switching is on while this file is there.
 AUTO_FLAG=$STORE/.auto
@@ -1552,7 +1558,7 @@ say_switched() {
 # When the last switch happened, for automatic switching: a session that failed before it only has to send
 # its request again.
 note_switch() {
-    ! any_auto || date +%s%3N > "$SWITCHED"
+    ! any_auto || date_ms > "$SWITCHED"
 }
 
 # True while automatic switching is on in a group.
@@ -2115,7 +2121,7 @@ switch_to() {
         fail signed-out "$LABEL was signed out, nothing changed. Sign in again: $(login_hint)"
     fi
     ends=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$file")
-    if [ "$ends" -gt 0 ] && [ "$ends" -lt "$(date +%s%3N)" ]; then
+    if [ "$ends" -gt 0 ] && [ "$ends" -lt "$(date_ms)" ]; then
         fail signed-out "The login of $LABEL ended on $ENDS, nothing changed. Sign in again: $(login_hint)"
     fi
     # The login of .credentials.json goes, and one no account keeps would be lost: one without its account in
@@ -2528,7 +2534,7 @@ finish_stub() {
         mv "$file.tmp" "$file"
         CHANGED=yes
         printf '%s: refreshed, access token good for %s\n' "$LABEL" \
-            "$(hours $(( $(jq -r '.login.claudeAiOauth.expiresAt' "$file") - $(date +%s%3N) )))"
+            "$(hours $(( $(jq -r '.login.claudeAiOauth.expiresAt' "$file") - $(date_ms) )))"
     fi
     rm -rf "$stub"
 }
@@ -2543,7 +2549,7 @@ refresh_account() {
         DEAD=1
         return 0
     fi
-    now=$(date +%s%3N)
+    now=$(date_ms)
     ends=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$file")
     if [ "$ends" -gt 0 ] && [ "$ends" -lt "$now" ]; then
         printf '%s: the sign-in ended on %s, sign in again: %s\n' "$LABEL" "$ENDS" "$(login_hint)"
@@ -2591,7 +2597,7 @@ signin_reminder() {
     local ends now
     read_account "$1"
     ends=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$1")
-    now=$(date +%s%3N)
+    now=$(date_ms)
     if jq -e '.dead' "$1" >/dev/null; then
         printf '%s is signed out. Sign in again: %s\n' "$LABEL" "$(login_hint)"
     elif [ "$ends" -le 0 ] || [ $((ends - now)) -ge "$2" ]; then
@@ -3371,7 +3377,7 @@ learn_models() {
 may_wake() {
     local now
     [ -n "$1" ] || return 0
-    now=$(date +%s%3N)
+    now=$(date_ms)
     [ "$(awk -v since=$((now - 600000)) '$1 > since' "$STORE/.woken/$1" 2>/dev/null | wc -l)" -lt 3 ]
 }
 
@@ -3379,7 +3385,7 @@ note_wake() {
     [ -n "$1" ] || return 0
     mkdir -p "$STORE/.woken"
     find "$STORE/.woken" -type f -mmin +1440 -delete 2>/dev/null || true
-    date +%s%3N >> "$STORE/.woken/$1"
+    date_ms >> "$STORE/.woken/$1"
 }
 
 # When the request of the session that failed went out, in milliseconds, on the account of that moment, one the machine
@@ -3393,9 +3399,9 @@ asked_at() {
             | (map(.isApiErrorMessage == true) | rindex(true)) as $failed | select($failed != null)
             | [.[$failed].timestamp, (if $failed > 0 then .[$failed - 1].timestamp else "" end)] | @tsv' 2>/dev/null) || true
         # date takes an empty date for midnight.
-        [ -z "$when" ] || when=$(date -d "$when" +%s%3N 2>/dev/null || true)
+        [ -z "$when" ] || when=$(date_ms -d "$when" 2>/dev/null || true)
         [ -n "$when" ] && [ "$when" -gt $((STARTED - 60000)) ] || when="" asked=""
-        [ -z "$asked" ] || asked=$(date -d "$asked" +%s%3N 2>/dev/null || true)
+        [ -z "$asked" ] || asked=$(date_ms -d "$asked" 2>/dev/null || true)
     fi
     printf '%s\n' "${asked:-$when}"
 }

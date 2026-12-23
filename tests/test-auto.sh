@@ -395,7 +395,7 @@ check "a second session: the new account isn't refused for it" '! refused key_gw
 # A request under way at the switch, which failed after it: its limit is the one of the account it went out on. Claude
 # Code is writing the last line of the transcript.
 SWITCHED_AT=$(cat "$STORE/.switched")
-stamp() { date -u -d "@$(($1 / 1000)).$(printf '%03d' $(($1 % 1000)))" +%Y-%m-%dT%H:%M:%S.%3NZ; }
+stamp() { printf '%s.%03dZ\n' "$(date -u -d "@$(($1 / 1000))" +%Y-%m-%dT%H:%M:%S)" $(($1 % 1000)); }
 printf '{"type":"api-request","timestamp":"%s"}\n{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n{"type":"system","timestamp":"%s"}\n' \
     "$(stamp $((SWITCHED_AT - 400)))" "$(stamp $((SWITCHED_AT + 600)))" "$(stamp $((SWITCHED_AT + 600)))" > "$T/transcript.jsonl"
 printf '{"type":"assistant","isApiErr' >> "$T/transcript.jsonl"
@@ -420,6 +420,16 @@ check "a session at the menu of a limit, out of reach: woken, and named once" \
     '[ "$RC" -eq 2 ] && [ "$(grep -c "A usage limit.s menu is open in at the menu" "$T/notify")" = 1 ]'
 rm -rf "$HOME/.claude/projects/-work"
 open_session
+# The date of Ubuntu 26.04 gives 690 for 69 ms, which put a request that went out 300 ms before the switch after it.
+cp "$HERE/fake-date.sh" "$T/bin/date"
+SECOND=$(($(now) / 1000 - 5))
+printf '%s369\n' "$SECOND" > "$STORE/.switched"
+printf '{"type":"api-request","timestamp":"%s"}\n{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n' \
+    "$(stamp "${SECOND}069")" "$(stamp "${SECOND}969")" > "$T/transcript.jsonl"
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s2c", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+check "a request right before the switch, in the first 100 ms of a second: the new account not refused for it" \
+    '[ "$RC" -eq 2 ] && ! refused key_gw && grep -q "has moved this machine to gw since the request went out" "$T/err"'
+rm "$T/bin/date"
 # A transcript whose last API error is an hour old doesn't say when this one failed.
 printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n{"type":"user"}\n' \
     "$(date -u -d "1 hour ago" +%Y-%m-%dT%H:%M:%S.000Z)" > "$T/transcript.jsonl"

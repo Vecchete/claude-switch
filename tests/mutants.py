@@ -590,6 +590,10 @@ MUTANTS = [
      '    if [ "${switched:-0}" -gt "999${asked:-$((STARTED - 1500))}" ]; then\n'),
     ("auto-hook-trusts-an-old-error", "switch", "auto",
      '        [ -n "$when" ] && [ "$when" -gt $((STARTED - 60000)) ] || when="" asked=""\n', ""),
+    # The date of Ubuntu 26.04 gives 690 for 69 ms, so a request right before the switch counted as one after it, and the
+    # new account was refused for the limit of the old one (23/12/2026).
+    ("auto-milliseconds-lose-their-zeros", "switch", "auto",
+     "    at=$(date \"$@\" +%s%N) && printf '%s\\n' \"${at%??????}\"\n", '    date "$@" +%s%3N\n'),
     ("auto-hook-says-everything", "switch", "auto", '        exec 3>&2 >>"$AUTO_LOG" 2>&1\n', "        exec 3>&2\n"),
     ("auto-log-cut-after-the-hook-opens-it", "switch", "auto", '        trim_log\n        exec 3>&2 >>"$AUTO_LOG" 2>&1\n',
      '        exec 3>&2 >>"$AUTO_LOG" 2>&1\n        trim_log\n'),
