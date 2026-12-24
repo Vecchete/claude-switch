@@ -80,7 +80,9 @@ Only the latest commit of `main` gets fixes. There are no releases yet.
   `sonnet`, `haiku` and `default`, Enter and Backspace as below, and nothing else, only when all of these hold:
   - the session runs as the user who asks, read from the socket, is called `claude`, and started when
     the request says, so a pid used again is never taken for it,
-  - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode,
+  - its controlling terminal is a pseudo-terminal of that user, where it is the foreground, in raw mode. The
+    service opens the terminal the session holds, not one by its number, since a container has pseudo-terminals
+    of its own under the same numbers,
   - every process on that terminal runs as that user, so no program of another user, a root shell the
     session runs under for one, ever reads the keys. A process on a terminal of the same number in a
     container, which has pseudo-terminals of its own, is on another terminal, of another session,

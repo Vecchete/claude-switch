@@ -15,7 +15,8 @@ and r for Ctrl+R, nothing or q for Ctrl+Q, a and the emails of the accounts kept
 question, m and opus, fable, sonnet, haiku or default for /model, or l for the menu of a usage limit. The answer is one
 line: pressed, answered, switched, left, or refused and why. It presses those keys and nothing else, and only when
 - the process runs as the user who asks, read from the socket, is called claude and started at START,
-- its controlling terminal is a pseudo-terminal of that user, where it is the foreground,
+- its controlling terminal is a pseudo-terminal of that user, which it holds as its standard input, output or error,
+  and where it is the foreground,
 - the terminal is in raw mode, as Claude Code keeps it while it reads keys,
 - every process on that terminal runs as that user, so no program of another user, a root shell the session runs
   under for one, ever reads a key it presses. A container's terminal of the same number, in a devpts of its own, is
@@ -167,6 +168,17 @@ def same(pid, start, terminal):
         and found["tpgid"] == found["pgrp"]
 
 
+def held(pid, major, minor):
+    """The path of the terminal MAJOR MINOR as PID holds it, as its standard input, output or error, and not /dev/pts/N: a
+    container has terminals of its own under the same numbers. Raises OSError when PID holds it as none of them."""
+    for number in range(3):
+        path = f"/proc/{pid}/fd/{number}"
+        info = os.stat(path)
+        if stat.S_ISCHR(info.st_mode) and (os.major(info.st_rdev), os.minor(info.st_rdev)) == (major, minor):
+            return path
+    raise OSError("another terminal")
+
+
 def terminal_of(uid, pid, start):
     """The terminal of the session, open, once the keys may go there. Raises Refused."""
     found = process(pid)
@@ -182,7 +194,7 @@ def terminal_of(uid, pid, start):
     if found["tpgid"] != found["pgrp"]:
         raise Refused("foreground")
     try:
-        fd = os.open(f"/dev/pts/{(major - PTS[0]) * 256 + minor}", os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
+        fd = os.open(held(pid, major, minor), os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
         raise Refused("terminal") from None
     try:

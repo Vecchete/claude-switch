@@ -78,8 +78,9 @@ docker run --rm --network none --user root --cap-add SYS_ADMIN --cap-add SYS_PTR
 ```
 
 `--security-opt apparmor=unconfined` lets the suite mount a devpts of its own, as a container has, for the
-check that a process on a terminal of the same number there doesn't hold the keys back. Without it that
-check is skipped, and so is the mutant it kills.
+checks that a process on a terminal of the same number there doesn't hold the keys back, and that the keys
+of a session there don't go to the terminal of that number here. Without it those checks are skipped, and so
+are the mutants they kill.
 
 ## Mutants
 
@@ -268,6 +269,8 @@ real services and apps:
   request of its own first, and held the turn, the words of the hook in the conversation and no error after them. The
   Claude Code of Yep Anywhere sent the request and got the error. Both write an `api-request` entry in the transcript as
   a request goes out, before its answer.
+- The same Claude Code with a pipe as its input: it read its keys from `/dev/tty`, and the terminal stayed its output
+  and its error. After a limit it went on by itself, in tmux and through the service of root outside it.
 - Yep Anywhere 0.15.1 with its Claude Code 2.1.346, offline against the same stand-in API, which has it wait a limit out
   with `CLAUDE_CODE_RETRY_WATCHDOG`: with `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS` at 60000 in the `env` of
   `settings.json`, written by `claude-switch auto on` before the session started or while it worked, the request failed at

@@ -19,6 +19,7 @@ import sys
 import tempfile
 import termios
 import time
+import tty
 
 HELPER = pathlib.Path(sys.argv[1]).resolve()
 ROOT = os.geteuid() == 0
@@ -37,8 +38,10 @@ passes = 0
 STANDIN = '''
 import os, signal, sys, time, tty
 mode = sys.argv[2]
+# As Claude Code does, which reads its keys from the terminal when its standard input is a pipe.
+keyboard = 0 if os.isatty(0) else 1
 if mode in ("raw", "background"):
-    tty.setraw(0)
+    tty.setraw(keyboard)
 if mode == "background":
     child = os.fork()
     if child == 0:
@@ -53,7 +56,7 @@ with open(sys.argv[1], "ab", buffering=0) as log:
     if mode in ("background", "detached"):
         time.sleep(300)
     while True:
-        data = os.read(0, 64)
+        data = os.read(keyboard, 64)
         if not data:
             break
         log.write(f"{data.hex()} {time.monotonic()}\\n".encode())
@@ -371,6 +374,7 @@ class Bench:
         os.chmod(self.logs, 0o777)
         self.processes = []
         self.masters = []
+        self.mounts = []
 
     def program(self, name, source=STANDIN):
         folder = self.root / ("question" if source is QUESTION_STANDIN else "model" if source is MODEL_STANDIN
@@ -392,17 +396,18 @@ class Bench:
             time.sleep(0.05)
         raise RuntimeError("the stand-in didn't start")
 
-    def session(self, name="claude", mode="raw", owner=USER, under_root=False, source=STANDIN, extra=()):
+    def session(self, name="claude", mode="raw", owner=USER, under_root=False, source=STANDIN, extra=(),
+                terminal=None, piped=False):
         """Starts a stand-in on a pseudo-terminal of its own: its pid, its start and its log. UNDER_ROOT puts a root
         process on its terminal, the leader of the terminal's session. SOURCE is the stand-in, EXTRA what it's given
-        after its log and MODE."""
+        after its log and MODE. TERMINAL gives both ends of the terminal to use, PIPED a pipe as the standard input."""
         program = self.program(name, source)
         log = self.logs / f"{len(self.processes)}.log"
         log.touch()
         os.chmod(log, 0o666)
-        master, slave = os.openpty()
+        master, slave = terminal or os.openpty()
         if ROOT and owner is not None:
-            os.chown(os.ttyname(slave), owner, -1)
+            os.fchown(slave, owner, -1)
         pid = os.fork()
         if pid == 0:
             try:
@@ -418,6 +423,8 @@ class Bench:
                     os.setpgid(0, 0)
                 for fd in (0, 1, 2):
                     os.dup2(slave, fd)
+                if piped:
+                    os.dup2(os.pipe()[0], 0)
                 os.close(slave)
                 os.close(master)
                 if ROOT:
@@ -452,6 +459,30 @@ class Bench:
                 return False
             time.sleep(0.05)
         return False
+
+    def same_number(self):
+        """Both ends of a terminal in a devpts of its own, as a container has, and one of USER's here under the same number,
+        to read from without waiting. None where the kernel lets no devpts be mounted here."""
+        place = self.root / "pts"
+        place.mkdir()
+        if subprocess.run(["mount", "-t", "devpts", "-o", "newinstance,ptmxmode=0666", "devpts", str(place)],
+                          capture_output=True).returncode:
+            return None
+        self.mounts.append(place)
+        mine, here = os.openpty()
+        number = int(os.ttyname(here).rpartition("/")[2])
+        self.masters += [mine, here]
+        os.fchown(here, USER, -1)
+        tty.setraw(here)
+        os.set_blocking(here, False)
+        while True:
+            master = os.open(place / "ptmx", os.O_RDWR | os.O_NOCTTY)
+            # TIOCGPTN, the number it got: one after the other from 0. TIOCSPTLCK unlocks it.
+            if int.from_bytes(fcntl.ioctl(master, 0x80045430, b"\0\0\0\0"), "little") == number:
+                break
+            self.masters.append(master)
+        fcntl.ioctl(master, 0x40045431, b"\0\0\0\0")
+        return (master, os.open(place / str(number), os.O_RDWR | os.O_NOCTTY)), here
 
     def detached(self):
         """A stand-in with no terminal."""
@@ -497,6 +528,8 @@ class Bench:
                 pass
         for master in self.masters:
             os.close(master)
+        for place in self.mounts:
+            subprocess.run(["umount", "-l", str(place)], check=False)
         for pid in self.processes:
             try:
                 os.waitpid(pid, 0)
@@ -601,6 +634,11 @@ def run(bench):
     answer, _ = bench.ask(f"{pid} {start} r\n")
     check("Ctrl+R again at once: refused", answer == "refused again")
 
+    pid, start, log = bench.session(piped=True)
+    answer, _ = bench.ask(f"{pid} {start}\n")
+    check("a session whose standard input is a pipe gets its keys on its terminal too",
+          answer == ("pressed" if CAPABLE else "refused kernel"))
+
     if not ROOT:
         print("Skipped as another user than root: a session of another user, a terminal of another user, a root "
               "process on the terminal.")
@@ -632,6 +670,21 @@ def run(bench):
             break
         time.sleep(0.05)
     check("the keys reach the session past a container's terminal of the same number", keys(log) == ["18", "11"])
+
+    terminal, here = bench.same_number()
+    pid, start, log = bench.session(terminal=terminal)
+    answer, _ = bench.ask(f"{pid} {start}\n")
+    check("a session in a container that shares the home, on a terminal of the container's: pressed", answer == "pressed")
+    for _ in range(40):
+        if len(keys(log)) >= 2:
+            break
+        time.sleep(0.05)
+    check("the keys reach that session", keys(log) == ["18", "11"])
+    try:
+        got = os.read(here, 64)
+    except BlockingIOError:
+        got = b""
+    check("and not the terminal here that has the same number", got == b"")
 
 
 def run_question(bench):

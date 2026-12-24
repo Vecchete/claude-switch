@@ -1187,6 +1187,11 @@ MUTANTS = [
      '    if found["tpgid"] != found["pgrp"]:\n        raise Refused("foreground")\n', ""),
     ("keys-on-a-terminal-of-another-user", "remote-keys", "remote-keys", "                or info.st_uid != uid:\n",
      "                or False:\n"),
+    # Killed only where a devpts can be mounted, as the one of a container's terminal below.
+    ("keys-on-a-terminal-by-its-number", "remote-keys", "remote-keys", "        fd = os.open(held(pid, major, minor), ",
+     '        fd = os.open(f"/dev/pts/{(major - PTS[0]) * 256 + minor}", '),
+    ("keys-on-the-standard-input-alone", "remote-keys", "remote-keys", "    for number in range(3):\n",
+     "    for number in range(1):\n"),
     ("keys-in-line-mode", "remote-keys", "remote-keys",
      '        if termios.tcgetattr(fd)[3] & (termios.ICANON | termios.ECHO):\n            raise Refused("mode")\n', ""),
     ("keys-past-other-users", "remote-keys", "remote-keys",
