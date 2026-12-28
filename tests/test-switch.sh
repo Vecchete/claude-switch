@@ -260,7 +260,12 @@ jq '.claudeAiOauth.accessToken = "" | .claudeAiOauth.refreshToken = ""' "$HOME/.
 cp "$T/c" "$HOME/.claude/.credentials.json"
 "$SCRIPT" list > "$T/out" 2>&1
 check "emptied live login: the stored one stays" '[ -n "$(jq -r .login.claudeAiOauth.refreshToken "$B_FILE")" ]'
-check "emptied live login: no account shown active" '! grep -q "^\*" "$T/out"'
+check "emptied live login: the account in use, signed out" 'grep -qE "^\* second .* signed out " "$T/out"'
+# Signed in again, then out with /logout, which takes the login out whole: no account is in use from here on.
+jq 'del(.dead)' "$B_FILE" > "$T/c" && cp "$T/c" "$B_FILE"
+printf '{}\n' > "$HOME/.claude/.credentials.json"
+"$SCRIPT" list > "$T/out" 2>&1
+check "no live login: no account shown active" '! grep -q "^\*" "$T/out"'
 
 # Only a new sign-in moves the date a sign-in ends. From 7 days before, list, the prompt and a switch
 # remind it with the command that renews the account, the days counted on the calendar.

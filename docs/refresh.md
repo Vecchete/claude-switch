@@ -66,6 +66,12 @@ When the server refuses a refresh, claude empties both tokens. The account is th
 `claude-switch login` of that account. A notification counts as shown only once `notify-send`
 succeeded, so one lost at boot, before the desktop is up, comes again at the next run.
 
+The sign-in of the account in use can end too, when you sign out of all devices for instance. A running session then
+stops with `Login expired`, and Claude Code leaves both tokens empty in `~/.claude/.credentials.json`. claude-switch
+sees that at its next run and marks the account signed out the same way. With [automatic switching](auto.md) on, that
+run is the hook of the session: the machine moves to the next account and the session carries on there.
+`claude-switch login NAME` puts the new sign-in in place at once when the machine is still on that account.
+
 ## Interrupted runs
 
 A refresh killed after claude rotated the login leaves the new login in its folder, and the copy in the

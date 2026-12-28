@@ -249,6 +249,7 @@ key room again. When nothing says when:
 | Credit too low | A day, or until `claude-switch key renew` |
 | A gateway budget without a reset date | An hour |
 | A refused sign-in | An hour, or until a new sign-in with `claude-switch login` |
+| A sign-in that ended | Until a new sign-in with `claude-switch login`, see [refresh.md](refresh.md#when-a-refresh-is-refused) |
 | An account on hold, or an organization that doesn't allow Claude Code | A day, or until a new sign-in with `claude-switch login` |
 
 ### The session carries on

@@ -32,6 +32,12 @@ Without automatic switching the machine stays on its account, unless `--switch` 
 automatic switching on, NAME is ranked with the others as soon as its login is renewed, and the machine goes
 to it when it comes first.
 
+### A session stops with `Login expired`
+
+The sign-in of the account in use ended. With [automatic switching](auto.md) on and another account with room, the
+machine moves there and the session carries on by itself. Otherwise sign in again with `claude-switch login NAME`, or
+switch to another account, then write in the session.
+
 ### `Several accounts match NAME.`
 
 That name or email belongs to more than one saved account, the same email in two organizations for

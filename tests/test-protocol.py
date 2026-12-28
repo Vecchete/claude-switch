@@ -1044,6 +1044,31 @@ check("a token that backs up no account: the machine stays on it", lambda:
       answer["flow"]["state"] == "done" and listed["active"] == token_id)
 
 
+# The sign-in of the account in use ended: Claude Code empties both tokens, and ~/.claude.json goes on naming the account.
+def sign_in_ends():
+    path = home / ".claude" / ".credentials.json"
+    login = json.loads(path.read_text())
+    login["claudeAiOauth"].update(accessToken="", refreshToken="", expiresAt=0)
+    path.write_text(json.dumps(login))
+
+
+def token_in_place():
+    return json.loads((home / ".claude" / ".credentials.json").read_text())["claudeAiOauth"]["accessToken"]
+
+
+run(home, "use", maxed)
+sign_in_ends()
+status, listed = run(home, "list")
+check("the sign-in of the account in use ended: still the one in use, signed out", lambda: status == 0
+      and listed["active"] == maxed and valid(listed, "list")
+      and [account["state"] for account in listed["accounts"] if account["id"] == maxed] == ["signed-out"])
+answer, listed = sign_in_again(maxed)
+check("signed in again, rotation off: its new login is the one in use at once", lambda:
+      answer["flow"]["state"] == "done" and token_in_place() and listed["active"] == maxed
+      and [account["state"] for account in listed["accounts"] if account["id"] == maxed] != ["signed-out"])
+run(home, "use", token_id)
+
+
 # A link the token's first reading took away, the token made by another claude.ai account than the one it backed up:
 # list says it until the token is linked again or set to back up none, with that account's name now, else the one it
 # had then, and since when (dev-ai, 2026-12-10).
@@ -1080,6 +1105,13 @@ status, answer = run(home, "backup", token_id, "--of", maxed)
 check("backup --of: linked again, list says nothing more of the link taken away", lambda: status == 0
       and answer["account"]["backup_of"] == maxed and answer["account"]["backup_dropped"] is None)
 run(home, "backup", token_id, "--none")
+run(home, "use", maxed)
+status, answer = run(home, "delete", maxed)
+check("delete the account in use: active", lambda: status == 1 and code_of(answer) == "active")
+sign_in_ends()
+status, answer = run(home, "delete", maxed)
+check("...once its sign-in ended: its id, gone", lambda: status == 0 and answer["account"] == maxed
+      and maxed not in [account["id"] for account in run(home, "list")[1]["accounts"]])
 
 # The values a person set by hand on a claude.ai account, of the entries a key carries: a switch to a key keeps them, a
 # switch back from the keys puts them back, and an entry they never had stays unset.

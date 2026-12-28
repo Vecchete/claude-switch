@@ -88,6 +88,8 @@ KEEP_OTHERS='def others(event; own): if (.[event] | type) == "array"
 
 # A login with a token in it. claude empties both tokens when the server refuses a refresh.
 SIGNED_IN='.claudeAiOauth.accessToken | type == "string" and length > 0'
+# What claude leaves of a login then. Its own logout takes the login out whole.
+ENDED='.claudeAiOauth | type == "object" and .accessToken == "" and .refreshToken == ""'
 # A login claude renews, with its refresh token: the login of a claude.ai account. One signed in without it is a
 # long-lived token, which claude setup-token makes, see keep_live_token.
 RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
@@ -500,6 +502,34 @@ live_file() {
     jq -e "$SIGNED_IN" "$CREDENTIALS" >/dev/null 2>&1 || return 1
     jq -e "$RENEWABLE" "$CREDENTIALS" >/dev/null 2>&1 || return 1
     account_file "$CONFIG"
+}
+
+# The file of the claude.ai account whose sign-in ended while Claude Code was on it: claude empties both tokens when the
+# server refuses to renew them, and ~/.claude.json goes on naming the account. Fails when the login there has a token,
+# and when no account keeps it.
+ended_file() {
+    local file
+    jq -e "$ENDED" "$CREDENTIALS" >/dev/null 2>&1 || return 1
+    file=$(account_file "$CONFIG") || return 1
+    [ -f "$file" ] || return 1
+    printf '%s\n' "$file"
+}
+
+# The account whose sign-in ended while Claude Code was on it is signed out from then on, as one whose refresh was
+# refused: only a new sign-in helps, and nothing puts the login kept here back, which the server refused too.
+note_ended() {
+    local file
+    file=$(ended_file) || return 0
+    ! jq -e '.dead' "$file" >/dev/null || return 0
+    mark_signed_out "$file"
+}
+
+# FILE
+mark_signed_out() {
+    jq --arg when "$(date +%d/%m/%Y)" '.dead = $when' "$1" > "$1.tmp"
+    mv "$1.tmp" "$1"
+    read_account "$1"
+    notify_once "dead:${1##*/}" "Claude account $LABEL is signed out" "Sign in again: $(login_hint)"
 }
 
 # BASE, or BASE with a number when an account has that name or its file already: the name of a key claude-switch keeps
@@ -1101,14 +1131,14 @@ keep_unkept_key() {
             "claude-switch rename $(printf %q "$name") NEW_NAME"
 }
 
-# The account the next session starts on: a gateway key before the claude.ai login, as claude chooses,
-# and none when that key is kept by no account.
+# The account the next session starts on: a gateway key before the claude.ai login, as claude chooses, the account
+# whose sign-in ended there too, and none when that key is kept by no account.
 active_file() {
     local file status=0
     file=$(live_key) || status=$?
     case $status in
         0) printf '%s\n' "$file" ;;
-        1) live_file || live_token ;;
+        1) live_file || live_token || ended_file ;;
         *) return 1 ;;
     esac
 }
@@ -2271,7 +2301,7 @@ cmd_login() {
         web_restore
     fi
     if [ -n "$known" ]; then
-        if [ "$file" = "$(live_file || true)" ]; then
+        if [ "$file" = "$(live_file || ended_file || true)" ]; then
             lock_live
             apply_account "$file"
             release_locks
@@ -2365,7 +2395,7 @@ delete_account() {
     local file=$1 name=${1##*/} uuid="" other owner emptied="" shared="" group
     read_account "$file"
     # Another program never deletes the account the machine is on: it switches away first, as its group needs.
-    [ -z "$JSON" ] || [ "$file" != "$(active_file || true)" ] \
+    [ -z "$JSON" ] || [ "$file" != "$(active_file || true)" ] || [ "$file" = "$(ended_file || true)" ] \
         || fail active "$LABEL is the account Claude Code is on: switch to another one before you delete it."
     if is_key "$file"; then
         # A long-lived token Claude Code is signed in with: the next run would keep it again.
@@ -2518,10 +2548,8 @@ finish_stub() {
     elif jq -e '.claudeAiOauth | (.accessToken // "") == "" or (.refreshToken // "") == ""' \
         "$stub/.credentials.json" >/dev/null; then
         # claude empties the tokens when the server refuses the refresh. Only a new sign-in helps.
-        jq --arg when "$(date +%d/%m/%Y)" '.dead = $when' "$file" > "$file.tmp"
-        mv "$file.tmp" "$file"
+        mark_signed_out "$file"
         printf '%s: the login was refused, sign in again: %s\n' "$LABEL" "$(login_hint)"
-        notify_once "dead:${file##*/}" "Claude account $LABEL is signed out" "Sign in again: $(login_hint)"
         DEAD=1
     elif ! stub_moved "$stub"; then
         printf '%s: not refreshed this time: %s\n' "$LABEL" "$(grep -v '^{' "$stub/.out" 2>/dev/null | head -1 || true)"
@@ -2661,7 +2689,7 @@ tidy_signins() {
             stored=$(jq -r '.login.claudeAiOauth.refreshTokenExpiresAt // 0' "$file" 2>/dev/null || echo 0)
             if [ "$ends" -gt "$stored" ]; then
                 store_account "$dir/.credentials.json" "$dir/.claude.json" "$file"
-                if [ "$file" = "$(live_file || true)" ]; then
+                if [ "$file" = "$(live_file || ended_file || true)" ]; then
                     lock_live
                     apply_account "$file"
                     release_locks
@@ -3466,7 +3494,8 @@ cmd_hook() {
         read_account "$active"
         message="claude-switch let Claude Code use the key $LABEL."
     else
-        "$USAGE_HELPER" refuse "$active" "$reason" "$text" >/dev/null || return 0
+        # A sign-in that ended is signed out already, for longer than any refusal.
+        jq -e '.dead' "$active" >/dev/null || "$USAGE_HELPER" refuse "$active" "$reason" "$text" >/dev/null || return 0
         learn_models
         # Nothing has room: the watch wakes the session once an account has.
         route || return 0
@@ -4924,7 +4953,7 @@ cmd_login_worker() {
     elif [ -z "$known" ] && [ "$switch" != true ]; then
         web_restore
     fi
-    if [ -n "$known" ] && [ "$account" = "$(live_file || true)" ]; then
+    if [ -n "$known" ] && [ "$account" = "$(live_file || ended_file || true)" ]; then
         lock_live
         apply_account "$account"
         release_locks
@@ -5055,6 +5084,7 @@ rm -f "$(real_path "$CREDENTIALS").switch" "$(real_path "$CONFIG").switch" "$(se
 recover_refreshes
 repair_live
 save_live
+note_ended
 save_live_key
 save_live_model
 ensure_store

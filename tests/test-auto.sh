@@ -537,6 +537,68 @@ for error in account_on_hold oauth_org_not_allowed; do
     rm -f "$STORE/.usage"/*.refused.json
     by_hand a@example.com
 done
+# The sign-in ended while the machine was on it. Claude Code empties both tokens as Anthropic refuses to renew them, before
+# it runs the hook, and ~/.claude.json goes on naming the account.
+sign_in_ends() {
+    jq '.claudeAiOauth += {accessToken: "", refreshToken: "", expiresAt: 0}' "$HOME/.claude/.credentials.json" > "$T/c" \
+        && mv "$T/c" "$HOME/.claude/.credentials.json"
+}
+EXPIRED='{"session_id": "s16", "error": "authentication_failed", "last_assistant_message": "Login expired · Please run /login"}'
+cp "$STORE/$A.json" "$T/a.json"
+sign_in_ends
+old_switch
+: > "$T/notify"
+hook "$EXPIRED"
+check "an ended sign-in: the machine moves on, the session woken" \
+    '[ "$RC" -eq 2 ] && [ -n "$(live_access)$(env_token)" ] && ! marked a@example.com \
+    && grep -qE "^claude-switch moved this machine to .*: a@example.com is signed out\. The request that failed" "$T/err"'
+check "an ended sign-in: the account is signed out, with no wait of an hour" 'jq -e .dead "$STORE/$A.json" && ! refused "$A"'
+check "an ended sign-in: said on the desktop, once" '[ "$(grep -c "Claude account a@example.com is signed out" "$T/notify")" = 1 ]'
+"$SCRIPT" a@example.com > "$T/out" 2>&1; rc=$?
+check "an ended sign-in: no switch goes back to it" '[ "$rc" -ne 0 ] && grep -q "^claude-switch: a@example.com was signed out, nothing changed" "$T/out"'
+# Without automatic switching, or with no other account with room, it stays the account in use, and nothing puts the login
+# kept here back, which Anthropic refused too.
+cp "$T/a.json" "$STORE/$A.json"
+by_hand a@example.com
+sign_in_ends
+rm -f "$STORE/.auto"
+"$SCRIPT" list > "$T/out" 2>&1
+check "an ended sign-in: the list marks it, signed out" 'grep -qE "^\* a@example.com .* signed out +signed out$" "$T/out"'
+check "an ended sign-in: the list says how to sign in again" \
+    'grep -q "a@example.com is signed out. Sign in again: claude-switch login a@example.com" "$T/out"'
+: > "$STORE/.auto"
+order=$(cat "$STORE/.auto-order" 2>/dev/null)
+"$SCRIPT" auto order max ultra key > /dev/null 2>&1
+check "an ended sign-in: automatic switching never goes back to it" '! marked a@example.com && [ -n "$(live_access)$(env_token)" ]'
+printf '%s\n' "$order" > "$STORE/.auto-order"
+[ -n "$order" ] || rm -f "$STORE/.auto-order"
+# A new sign-in of the account in use goes in place at once, as one of an account that is signed in does.
+cp "$T/a.json" "$STORE/$A.json"
+by_hand a@example.com
+sign_in_ends
+rm -f "$STORE/.auto"
+STUB_EMAIL=a@example.com STUB_TOKEN=A2 STUB_ORG=org-a-0000 "$SCRIPT" login a@example.com > "$T/out" 2>&1; rc=$?
+check "an ended sign-in: a new one of the account in use is the login at once" \
+    '[ "$rc" -eq 0 ] && [ "$(live_access)" = A2-access ] && marked a@example.com && ! jq -e .dead "$STORE/$A.json"'
+# Signed in again in Claude Code itself, by /login: the next command takes that login, and the account isn't signed out.
+sign_in_ends
+"$SCRIPT" list > /dev/null 2>&1
+check "an ended sign-in: signed out again" 'jq -e .dead "$STORE/$A.json"'
+jq '.claudeAiOauth += {accessToken: "A-token", refreshToken: "A-refresh", expiresAt: 4102444800000}' \
+    "$HOME/.claude/.credentials.json" > "$T/c" && mv "$T/c" "$HOME/.claude/.credentials.json"
+"$SCRIPT" list > "$T/out" 2>&1
+check "an ended sign-in: signed in again with /login, it counts again" \
+    '! jq -e .dead "$STORE/$A.json" && marked a@example.com && ! grep -q "signed out" "$T/out"'
+# Signed out with /logout, which takes the login out whole: nobody is signed in, and no account's sign-in ended.
+cp "$HOME/.claude/.credentials.json" "$T/credentials"
+printf '{}\n' > "$HOME/.claude/.credentials.json"
+"$SCRIPT" list > "$T/out" 2>&1
+check "after /logout: no account in use, none signed out" '! grep -q "^\*" "$T/out" && ! jq -e .dead "$STORE/$A.json"'
+cp "$T/credentials" "$HOME/.claude/.credentials.json"
+rm -f "$STORE/.usage"/*.refused.json
+by_hand ultra
+cp "$T/a.json" "$STORE/$A.json"
+by_hand a@example.com
 
 # The order the kinds of account rank in.
 "$SCRIPT" auto order > "$T/out" 2>&1
