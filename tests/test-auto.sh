@@ -11,7 +11,7 @@ export HOME=$T/home SHELL=/bin/bash TZ=UTC FAKE_STATE=$T FAKE_DESKTOP_LOG=$T/des
     FAKE_SYSTEMCTL_LOG=$T/systemctl.log no_proxy=127.0.0.1
 unset CLAUDE_CONFIG_DIR ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL CLAUDE_CODE_OAUTH_TOKEN \
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY ANTHROPIC_PROFILE http_proxy https_proxy \
-    HTTP_PROXY HTTPS_PROXY
+    HTTP_PROXY HTTPS_PROXY CLAUDE_PID CLAUDE_CODE_SESSION_ATTENDED CLAUDE_SWITCH_ALONE XDG_RUNTIME_DIR
 SHARE=$HOME/.local/share/claude-switch
 STORE=$HOME/.claude-accounts
 SETTINGS=$HOME/.claude/settings.json
@@ -385,6 +385,49 @@ check "hook: nothing on stdout" '[ ! -s "$T/out" ]'
 check "hook: claude-switch said the rest in its log" 'grep -q "Switched to gw, a gateway key" "$STORE/.auto.log"'
 check "hook: a log past 1 MB keeps its last lines" '[ "$(grep -c "^0" "$STORE/.auto.log")" = 2000 ]'
 check "hook: a wake counted" '[ "$(grep -c . "$STORE/.woken/s1")" = 1 ]'
+
+# A run of claude -p, or one a program gives a single prompt, ends on the error of its turn, and kills the hook it has
+# just started: the machine moves on for the next run all the same. The store is held for longer than the run lasts, so
+# its hook can't be done before. In a session that goes on, the hook wakes it.
+limit='{"session_id": "p1", "hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": "You'"'"'ve hit your weekly limit"}'
+# Waits until another run holds the store.
+held() { for _ in $(seq 100); do flock -n "$STORE/.lock" true || return 0; sleep 0.05; done; }
+at_the_limit() {
+    by_hand ultra
+    old_switch
+    rm -f "$STORE/.usage"/*.refused.json
+}
+for run in "-p question" "-p --output-format stream-json question" "-p --input-format stream-json"; do
+    at_the_limit
+    flock "$STORE/.lock" sleep 3 &
+    held
+    HOOK="$(printf %q "$SCRIPT") hook" python3 -I "$HERE/fake-one-prompt.py" $run <<< "$limit"
+    check "hook: claude $run ended before its hook was done" '[ "$(live_access)" = U-token ] && [ -z "$(env_token)" ]'
+    for _ in $(seq 100); do [ "$(env_token)" = G-secret ] && break; sleep 0.1; done
+    check "hook: claude $run ended with its hook, and the machine moved on all the same" '[ "$(env_token)" = G-secret ] && refused "$U"'
+    wait $!
+done
+for options in "" --include-partial-messages; do
+    at_the_limit
+    python3 -I -c 'import time; time.sleep(60)' -p --input-format stream-json $options &
+    STREAMS=$!
+    CLAUDE_PID=$STREAMS CLAUDE_CODE_SESSION_ATTENDED=0 hook "${limit/p1/streams$options}"
+    check "hook: a session that goes on with the messages a program streams in is woken $options" \
+        '[ "$RC" -eq 2 ] && [ ! -s "$T/out" ] && [ "$(grep -c . "$T/err")" = 1 ] && grep -q "^claude-switch moved this machine to gw: " "$T/err"'
+    kill "$STREAMS"
+done
+# Nothing to say to a session no switch helps: what claude-switch says of it is for its log.
+at_the_limit
+CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ATTENDED=0 hook "${limit/rate_limit/overloaded}"
+check "hook: no word for a session nothing moved for" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && marked ultra'
+mv "$STORE" "$STORE.aside"
+: > "$STORE"
+CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ATTENDED=0 hook "$limit"
+rm "$STORE"
+mv "$STORE.aside" "$STORE"
+check "hook: nor what goes wrong before that log is open" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ]'
+at_the_limit
+CLAUDE_PID=$$ CLAUDE_CODE_SESSION_ATTENDED=0 hook "${limit/p1/s1}"
 
 # A second session failed before that switch: it only has to send its request again.
 printf '{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n' "$(date -u -d "@$((FAILED_AT / 1000 - 5))" +%Y-%m-%dT%H:%M:%S.000Z)" \

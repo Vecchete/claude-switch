@@ -222,6 +222,11 @@ Two things move the machine:
   and `claude-switch auto off` takes all of it out. The watch brings the hooks an older claude-switch wrote up to
   date while its `StopFailure` hook is there, and `claude-switch auto` says when the waiter's are gone.
 
+A run of `claude -p`, or of a program that gives Claude Code a single prompt, ends with the error, and Claude Code
+kills the hook it has just started. So claude-switch does the work of such a hook in a process of its own: the machine
+moves on a few seconds after the run ended, and the next run goes out on the new account. The run that met the limit
+isn't sent again.
+
 A gateway key another program wrote in `settings.json`, the key of a gateway it keeps for instance, is
 the active account too: every command, the hook's and the watch's included, keeps it first as an account
 named after its gateway, see [gateway-keys.md](gateway-keys.md#a-token-no-account-keeps). So its spent

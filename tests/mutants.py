@@ -408,8 +408,8 @@ MUTANTS = [
     ("confirmed-for-any-session", "switch", "auto", "any(.sessions[]?; .remote)", "any(.sessions[]?; true)"),
     ("remote-not-followed", "switch", "auto", '    desktop_switch "$file"\n    remote_follow\n', '    desktop_switch "$file"\n'),
     ("remote-follower-holds-the-store", "switch", "auto",
-     '    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- 9>&- || true\n',
-     '    setsid -f "${command[@]}" </dev/null >/dev/null 2>&1 7>&- || true\n'),
+     '    apart bash "$0" remote </dev/null >/dev/null 2>&1 3>&- 7>&- 9>&- || true\n',
+     '    apart bash "$0" remote </dev/null >/dev/null 2>&1 3>&- 7>&- || true\n'),
     ("remote-back-unsaid", "switch", "auto", '        notify "Remote Control is back"', '        : "Remote Control is back"'),
     ("remote-name-free", "switch", "auto", "watch hook remote use", "watch hook use"),
     # A better account waits while Remote Control runs where nothing can bring it back.
@@ -595,10 +595,12 @@ MUTANTS = [
     # new account was refused for the limit of the old one (23/12/2026).
     ("auto-milliseconds-lose-their-zeros", "switch", "auto",
      "    at=$(date \"$@\" +%s%N) && printf '%s\\n' \"${at%??????}\"\n", '    date "$@" +%s%3N\n'),
-    ("auto-hook-says-everything", "switch", "auto", '        exec 3>&2 >>"$AUTO_LOG" 2>&1\n', "        exec 3>&2\n"),
-    ("auto-log-cut-after-the-hook-opens-it", "switch", "auto", '        trim_log\n        exec 3>&2 >>"$AUTO_LOG" 2>&1\n',
-     '        exec 3>&2 >>"$AUTO_LOG" 2>&1\n        trim_log\n'),
-    ("auto-log-not-cut-by-the-hook", "switch", "auto", "        trim_log\n        exec 3>&2", "        exec 3>&2"),
+    ("auto-hook-says-everything", "switch", "auto", '|| exec 3>&2\n        exec >>"$AUTO_LOG" 2>&1\n', "|| exec 3>&2\n"),
+    ("auto-log-cut-after-the-hook-opens-it", "switch", "auto",
+     '        trim_log\n        [ -n "${CLAUDE_SWITCH_ALONE:-}" ] || exec 3>&2\n        exec >>"$AUTO_LOG" 2>&1\n',
+     '        [ -n "${CLAUDE_SWITCH_ALONE:-}" ] || exec 3>&2\n        exec >>"$AUTO_LOG" 2>&1\n        trim_log\n'),
+    ("auto-log-not-cut-by-the-hook", "switch", "auto", '        trim_log\n        [ -n "${CLAUDE_SWITCH_ALONE:-}" ]',
+     '        [ -n "${CLAUDE_SWITCH_ALONE:-}" ]'),
     ("auto-log-not-cut-by-the-watch", "switch", "auto", "    trim_log\n    refresh_hooks\n    learn_models\n",
      "    refresh_hooks\n    learn_models\n"),
     # An account added, and two of the same kind.
@@ -896,6 +898,13 @@ MUTANTS = [
      "\n            | if .env[$wait]? == $wait_ms then del(.env[$wait]) | if .env == {} then del(.env) else . end else . end'",
      "'"),
     ("limit-wait-own-taken-out", "switch", "auto", "if .env[$wait]? == $wait_ms then", "if true then"),
+    # A run of claude -p kills the hook it starts on the error of its turn, so a script that ran it again and again stayed
+    # on the account at its limit, and so did one prompt of the Agent SDK, half of the times (2.1.358).
+    ("one-prompt-hook-dies-with-it", "switch", "auto", ' && ends_with_its_turn; then\n', " && false; then\n"),
+    ("one-prompt-of-a-program-hook-dies-with-it", "switch", "auto",
+     '    [ -z "$streamed" ] || [ -z "$partial" ]\n', '    [ -z "$streamed" ]\n'),
+    ("one-prompt-words-unsaid", "switch", "auto", "    [ -n \"$said\" ] || exit 0\n", "    exit 0\n"),
+    ("one-prompt-words-of-the-log", "switch", "auto", 'hook 3>&1 >/dev/null 2>&1) || true\n', "hook 3>&1 2>&1) || true\n"),
     # Claude Code empties both tokens of the login once Anthropic refuses to renew them, before it runs the hook, which
     # then knew no account in use and left the session at Login expired (2.1.358).
     ("ended-sign-in-of-nobody", "switch", "auto", "        1) live_file || live_token || ended_file ;;\n",

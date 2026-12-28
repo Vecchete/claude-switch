@@ -272,6 +272,9 @@ real services and apps:
 - The same Claude Code with a pipe as its input: it read its keys from `/dev/tty`, and the terminal stayed its output
 - The same Claude Code, once the API refused to renew the sign-in in use: it emptied both tokens in `.credentials.json`,
   kept the account in `.claude.json`, and ran the `StopFailure` hook with `authentication_failed` after that.
+- The same Claude Code with `-p`: it ended less than a second after a limit and killed its `StopFailure` hook, each time
+  of 8, and in 2 of 4 runs given one message with `--input-format stream-json`. A hook that `setsid -f` started in a
+  session of its own went on, each time of 8.
   and its error. After a limit it went on by itself, in tmux and through the service of root outside it.
 - Yep Anywhere 0.15.1 with its Claude Code 2.1.346, offline against the same stand-in API, which has it wait a limit out
   with `CLAUDE_CODE_RETRY_WATCHDOG`: with `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS` at 60000 in the `env` of
