@@ -599,6 +599,10 @@ MUTANTS = [
      '        [ -n "${CLAUDE_SWITCH_ALONE:-}" ] || exec 3>&2\n        exec >>"$AUTO_LOG" 2>&1\n        trim_log\n'),
     ("auto-log-not-cut-by-the-hook", "switch", "auto", '        trim_log\n        [ -n "${CLAUDE_SWITCH_ALONE:-}" ]',
      '        [ -n "${CLAUDE_SWITCH_ALONE:-}" ]'),
+    # A session that started in a ~/.claude with no folder of skills answered the key of /after-switch with Unknown
+    # command: the switch had just written the skill (2.1.358).
+    ("after-switch-unknown-to-the-sessions-before-it", "switch", "auto",
+     '            "$USAGE_HELPER" remote bind 2>/dev/null || true\n', ""),
     ("auto-log-not-cut-by-the-watch", "switch", "auto", "    trim_log\n    refresh_hooks\n    learn_models\n",
      "    refresh_hooks\n    learn_models\n"),
     # An account added, and two of the same kind.
@@ -1060,8 +1064,7 @@ MUTANTS = [
     ("remote-dialog-escape-again-and-again", "usage", "usage", '            entry["typed"] = None\n', ""),
     ("remote-outside-tmux-said-late", "usage", "usage",
      '            return None if entry.get("pane") or through_root(session) else "lost"\n', "            return None\n"),
-    ("remote-key-not-bound", "usage", "usage", '    if kept and key_bindings(write=True)[TELL] == "bound":\n',
-     "    if False:\n"),
+    ("remote-key-not-bound", "usage", "usage", '    if key_bindings(write=True)[TELL] == "bound":\n', "    if False:\n"),
     ("remote-key-over-a-key-of-the-user", "usage", "usage",
      '                elif key == chord or key.startswith(f"{chord} ") \\\n'
      '                        or (key in ("ctrl+x", chord.split()[1]) and action is not None):\n',
@@ -1113,8 +1116,7 @@ MUTANTS = [
     ("tell-unread-by-a-service-before-it", "usage", "usage",
      '    second = "" if chord == CHORD else f" {chord[-1]}"\n', '    second = f" {chord[-1]}"\n'),
     ("message-not-written", "usage", "usage",
-     '    if kept and key_bindings(write=True)[TELL] == "bound":\n        write_message()\n',
-     "    if kept:\n        key_bindings(write=True)\n"),
+     '    if key_bindings(write=True)[TELL] == "bound":\n        write_message()\n', "    key_bindings(write=True)\n"),
     ("message-over-the-users", "usage", "usage",
      "        if MESSAGE.exists() and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:\n"
      "            return\n", ""),

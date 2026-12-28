@@ -107,6 +107,8 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
                                           a long-lived token. One name a line, exit 1 when there are none
+    usage.py remote bind                  bind the two keys of save in ~/.claude/keybindings.json, and write
+                                          /after-switch, before a session needs them
     usage.py remote unbind                take out of ~/.claude/keybindings.json the two keys save bound, and
                                           /after-switch, unless the user changed it, once claude-switch is removed.
                                           Print the files it changed, one a line
@@ -2523,7 +2525,12 @@ def command_remote_save(arguments):
         if not following:
             # Used once, by the switch itself: the model step comes after a switch to a token too.
             REMOTE_ASIDE.unlink(missing_ok=True)
-    if kept and key_bindings(write=True)[TELL] == "bound":
+    return bind() if kept else 0
+
+
+def bind():
+    """Binds the two keys where the user left them free, and writes /after-switch for its own. Returns 0."""
+    if key_bindings(write=True)[TELL] == "bound":
         write_message()
     return 0
 
@@ -2585,9 +2592,7 @@ def command_remote_again(arguments):
     for session in remember_to_go_on(found, now):
         with open(WOKEN / session["sessionId"], "a", encoding="utf-8") as handle:
             handle.write(f"{now}\n")
-    if key_bindings(write=True)[TELL] == "bound":
-        write_message()
-    return 0
+    return bind()
 
 
 def remember_to_go_on(found, now):
@@ -2898,6 +2903,12 @@ def command_remote_restore(arguments):
             time.sleep(1)
 
 
+def command_remote_bind(_arguments):
+    """A session that started without a folder of skills in ~/.claude doesn't know the skill a switch writes there
+    first: its key says Unknown command (2.1.358). So auto on writes it, before the sessions it is for."""
+    return bind()
+
+
 def command_remote_unbind(_arguments):
     for file, changed in ((KEYBINDINGS, unbind()), (MESSAGE, unwrite_message())):
         if changed:
@@ -2939,7 +2950,8 @@ def main(argv):
     learn = commands.add_parser("learn")
     learn.add_argument("--since", type=float, default=0)
     remote = commands.add_parser("remote")
-    remote.add_argument("step", choices=("save", "aside", "again", "woken", "restore", "held", "would", "unbind"))
+    remote.add_argument("step", choices=("save", "aside", "again", "woken", "restore", "held", "would", "bind",
+                                         "unbind"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--moved", action="store_true")
     remote.add_argument("--model")
@@ -2950,7 +2962,8 @@ def main(argv):
     if arguments.command == "remote":
         return {"save": command_remote_save, "aside": command_remote_aside, "again": command_remote_again,
                 "woken": command_remote_woken, "restore": command_remote_restore, "held": command_remote_held,
-                "would": command_remote_would, "unbind": command_remote_unbind}[arguments.step](arguments)
+                "would": command_remote_would, "bind": command_remote_bind,
+                "unbind": command_remote_unbind}[arguments.step](arguments)
     return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
             "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
             "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)

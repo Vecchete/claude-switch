@@ -197,6 +197,9 @@ back, or that started one meanwhile, from the app or at its prompt, since what t
 it happens. When it didn't take, it tries again a little later, 3 times in all. A session of Desktop doesn't
 get it, nor one without a waiter that no key reaches, outside tmux without the service or in an IDE.
 
+A switch writes it, and `claude-switch auto on` before the first one: a session that started in a `~/.claude` with no
+folder of skills doesn't know a skill written there later.
+
 Change the words of that file as you like: claude-switch writes it only when it isn't there, or when it holds the
 words of an earlier version, which a switch replaces. Those words, from 23/11/2026 to 08/12/2026, had a session
 that wrapped up at its usage limit send its wrap-up again instead of carrying on. To turn `/after-switch` off, bind

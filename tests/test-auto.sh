@@ -151,6 +151,9 @@ rm -f "$T/desktop.log"
 FAKE_DESKTOP_SWITCH=3,0 "$SCRIPT" auto on > "$T/out" 2>&1; rc=$?
 check "auto on: exit 0" '[ "$rc" -eq 0 ]'
 check "auto on: the flag" '[ -f "$STORE/.auto" ]'
+check "auto on: the key of /after-switch and its skill there before the sessions that need them" \
+    '[ "$(jq -r ".bindings[] | select(.context == \"Chat\") | .bindings[\"ctrl+x ctrl+r\"]" "$HOME/.claude/keybindings.json")" = command:after-switch ] \
+    && grep -q "claude-switch moved this machine" "$HOME/.claude/skills/after-switch/SKILL.md"'
 check "auto on: one hook of claude-switch" '[ "$(jq "[.hooks.StopFailure[] | select(.hooks[0].command | endswith(\" hook\"))] | length" "$SETTINGS")" = 1 ]'
 check "auto on: the hook as Windows writes it is replaced too" '[ "$(jq "[.hooks.StopFailure[] | select(.hooks[0].args)] | length" "$SETTINGS")" = 0 ]'
 check "auto on: the hook runs this claude-switch" '[ "$(jq -r ".hooks.StopFailure[-1].hooks[0].command" "$SETTINGS")" = "$(printf %q "$SCRIPT") hook" ]'

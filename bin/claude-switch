@@ -3222,6 +3222,7 @@ cmd_auto() {
             make_group_dir
             [ -f "$AUTO_FLAG" ] || CHANGED=yes
             hook_current || set_auto_hook on
+            "$USAGE_HELPER" remote bind 2>/dev/null || true
             : > "$AUTO_FLAG"
             rm -f "$HOLD"
             if ! systemctl --user enable --now "$WATCH_TIMER" >/dev/null 2>&1; then
