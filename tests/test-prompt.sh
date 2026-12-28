@@ -61,10 +61,10 @@ rows() { plain | grep -E '^ [ >] +[0-9]+\) ' | "$([ "$1" = first ] && echo head 
 names() { rows "$@" | sed -E 's/^ [ >] +[0-9]+\) ([^ ]+).*/\1/' | tr '\n' ' '; }
 # The account chosen in the first or the last block. first|last COUNT
 chosen() { rows "$@" | grep -E '^ > ' | sed -E 's/^ > +[0-9]+\) ([^ ]+).*/\1/'; }
-# TEXT shows in the output of the prompt past its first SEEN bytes, within 10 s. TEXT SEEN
+# TEXT shows in the output of the prompt past its first SEEN bytes, within 10 s, or longer where PATIENCE says so. TEXT SEEN
 shows() {
     local _
-    for _ in $(seq 100); do
+    for _ in $(seq $((70 + PATIENCE * 10))); do
         tail -c +$(($2 + 1)) "$T/out" 2>/dev/null | grep -aqF -- "$1" && return 0
         sleep 0.1
     done
@@ -73,8 +73,8 @@ shows() {
 # Runs the prompt in a terminal of COLUMNS_ columns, 100 unless set, and types each KEYS once TEXT shows past what the
 # keys before it showed: KEYS as printf %b writes them, so \n is Enter and \e an escape. KEYS that start with ! run as a
 # command here instead, and an empty TEXT is waited for by nobody. EXITED says whether the prompt ended by itself within
-# 3 s of the last KEYS, with the input still open. The input ends then, or at a TEXT that doesn't show, and a prompt
-# that still runs 10 s later is stopped. [TEXT KEYS]...
+# PATIENCE seconds of the last KEYS, with the input still open. The input ends then, or at a TEXT that doesn't show, and
+# a prompt that runs on 7 s longer than that is stopped. [TEXT KEYS]...
 drive() {
     local seen=0 pid _
     rm -f "$T/in" "$T/out"
@@ -96,12 +96,12 @@ drive() {
         shift 2
     done
     EXITED=""
-    for _ in $(seq 30); do
+    for _ in $(seq $((PATIENCE * 10))); do
         kill -0 "$pid" 2>/dev/null || { EXITED=yes; break; }
         sleep 0.1
     done
     exec 7>&-
-    for _ in $(seq 100); do
+    for _ in $(seq $((70 + PATIENCE * 10))); do
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.1
     done
@@ -142,7 +142,11 @@ fresh() {
         > "$STORE/key_gw2.json"
     printf '{}\n' > "$SETTINGS"
     chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$SETTINGS" "$STORE"/*.json
+    # The seconds the prompt has for what a key asks: 3, and a few looks at the accounts where one takes that long, as on
+    # a busy computer with jq 1.6, which starts slowly.
+    SECONDS=0
     "$SCRIPT" list > /dev/null 2>&1
+    PATIENCE=$((3 + SECONDS * 4))
 }
 # The number the prompt gives FILE without usage.py: the order of the files.
 row_of() {

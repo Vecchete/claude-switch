@@ -810,14 +810,15 @@ jq -n --argjson pid "$RC_PID" --arg record "$RC_RECORD" \
 confirmed() { jq -e '.remoteDialogSeen == true' "$HOME/.claude.json"; }
 # The switches above had a session open, without Remote Control.
 check "remote: its confirmation left to the user while no session has it on" '! confirmed'
-"$SCRIPT" ultra > "$T/out" 2>&1
+# Claude Code drops it once the store was looked at below, which takes several seconds on a busy computer with jq 1.6.
+CLAUDE_SWITCH_REMOTE_DROP=60 CLAUDE_SWITCH_REMOTE_WAIT=80 "$SCRIPT" ultra > "$T/out" 2>&1
 check "remote: the session with Remote Control is remembered at the switch" \
     'grep -q "^Switched to ultra" "$T/out" && jq -e ".sessions[] | select(.name == \"rc-session\")" "$STORE/.remote.json"'
 check "remote: its confirmation accepted, where the key would leave the session waiting in that dialog" 'confirmed'
-check "remote: the store isn't held while it waits" 'timeout 5 "$SCRIPT" list'
+check "remote: the store isn't held while it waits" 'timeout 30 "$SCRIPT" list'
 # Claude Code drops Remote Control within seconds of the switch.
 jq '.bridgeSessionId = null' "$RC_RECORD" > "$T/r" && mv "$T/r" "$RC_RECORD"
-for _ in $(seq 100); do grep -q "Remote Control is back" "$T/notify" 2>/dev/null && break; sleep 0.2; done
+for _ in $(seq 300); do grep -q "Remote Control is back" "$T/notify" 2>/dev/null && break; sleep 0.2; done
 # What keybindings.json binds KEY to in the Chat context.
 bound_to() { jq -r ".bindings[] | select(.context == \"Chat\") | .bindings[\"$1\"]" "$HOME/.claude/keybindings.json"; }
 check "remote: the key bound to /remote-control" '[ "$(bound_to "ctrl+x ctrl+q")" = command:remote-control ]'
