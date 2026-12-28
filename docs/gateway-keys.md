@@ -119,7 +119,10 @@ token was kept and only changed after, so that's the latest the day can be.
 
 A switch to it puts the token in `~/.claude/.credentials.json` as the login, in place of the claude.ai one, which
 is saved to its account first. It goes there as a login without a refresh token: the token as the access token, a
-year ahead, for inference only. `~/.claude.json` names no claude.ai account then. The gateway entries of
+year ahead, for inference only. It names the plan of the account the token
+[backs up](auto.md#a-long-lived-token-as-a-backup), or of another account of its organization kept here, since Claude
+Code's own default model is Opus on every plan and Sonnet where the login names none. A token whose account isn't kept
+here names none: set your own `model` there. `~/.claude.json` names no claude.ai account then. The gateway entries of
 `settings.json` are emptied, `CLAUDE_CODE_OAUTH_TOKEN` too, so nothing there goes before it. So the sessions that
 read `.credentials.json` follow the switch, as they follow a switch between claude.ai accounts: one that runs at its
 next request, and the ones a sandbox starts after the switch, also a sandbox that copied `settings.json` once, as Yep

@@ -1627,7 +1627,11 @@ MUTANTS = [
      'refreshToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN,\n    expiresAt'),
     ("token-login-expired", "switch", "keys", 'expiresAt: ((now | floor) * 1000 + 31536000000)',
      'expiresAt: ((now | floor) * 1000)'),
-    ("token-login-every-scope", "switch", "keys", 'scopes: ["user:inference"]}}', 'scopes: ["user:inference", "user:profile"]}}'),
+    ("token-login-every-scope", "switch", "keys", 'scopes: ["user:inference"]} + $plan)}',
+     'scopes: ["user:inference", "user:profile"]} + $plan)}'),
+    # A session on Claude Code's default model went from Opus to Sonnet on the token of a Max account (2.1.358).
+    ("token-plan-unsaid", "switch", "keys", '        plan=$(plan_of_token "$1")\n', ""),
+    ("token-plan-of-a-backup-alone", "switch", "auto", '        [ -z "$made" ] || account=', '        true || account='),
     ("token-login-names-the-account", "switch", "keys", "        named='del(.oauthAccount)'\n", "        named='.'\n"),
     ("token-login-beside-the-old", "switch", "keys", '"$DROP_LOGIN + $login"', '". + $login"'),
     ("token-already-on-switched-again", "switch", "keys", '    if [ "$file" = "$(live_file || live_token || true)" ]; then\n',

@@ -1194,6 +1194,8 @@ check "backup: its account signed in again, rotation off: the machine leaves the
     '[ "$rc" -eq 0 ] && marked q@example.com && [ "$(live_access)" = Q3-access ]'
 "$SCRIPT" backup qtok --none > /dev/null 2>&1
 "$SCRIPT" qtok > /dev/null 2>&1
+check "a token that backs up no account: its login names the plan of the account of its organization kept here" \
+    '[ "$(jq -c ".claudeAiOauth | [.accessToken, .subscriptionType]" "$HOME/.claude/.credentials.json")" = "[\"QT-secret\",\"max\"]" ]'
 STUB_EMAIL=q@example.com STUB_TOKEN=Q4 STUB_ORG=org-q-0000 "$SCRIPT" login > "$T/out" 2>&1; rc=$?
 check "a token that backs up no account: the machine stays on it when an account signs in again" \
     '[ "$rc" -eq 0 ] && marked qtok && grep -qx "q@example.com was already here, its login is renewed." "$T/out"'

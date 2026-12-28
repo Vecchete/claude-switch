@@ -279,6 +279,8 @@ real services and apps:
 - The same Claude Code with `-p`: it ended less than a second after a limit and killed its `StopFailure` hook, each time
   of 8, and in 2 of 4 runs given one message with `--input-format stream-json`. A hook that `setsid -f` started in a
   session of its own went on, each time of 8.
+- The same Claude Code on its own default model asked for Opus with a login that names the plan Pro, Team, Enterprise or
+  Max, and for Sonnet with one that names none, as the login of a long-lived token did.
 - The same Claude Code, started in a `~/.claude` with no `skills` folder: `Ctrl+X Ctrl+R` answered `Unknown command:
   /after-switch` once a switch had written the skill.
   and its error. After a limit it went on by itself, in tmux and through the service of root outside it.

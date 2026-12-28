@@ -136,8 +136,9 @@ RENEWABLE='.claudeAiOauth.refreshToken | type == "string" and length > 0'
 # the one scope it has. claude takes it as the login of a subscription, and the sessions that read .credentials.json
 # follow a switch to it, also those a sandbox that copied settings.json once starts after it. A session that bound the
 # file at its start keeps the file it bound: the switch renames a new one into place, as claude's own renewal does.
-TOKEN_LOGIN='{claudeAiOauth: {accessToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN, refreshToken: null,
-    expiresAt: ((now | floor) * 1000 + 31536000000), scopes: ["user:inference"]}}'
+# $plan is its plan, where an account kept here tells it, see plan_of_token.
+TOKEN_LOGIN='{claudeAiOauth: ({accessToken: $account[0].env.CLAUDE_CODE_OAUTH_TOKEN, refreshToken: null,
+    expiresAt: ((now | floor) * 1000 + 31536000000), scopes: ["user:inference"]} + $plan)}'
 # claude setup-token makes a long-lived token valid a year, a date nothing reads from the token: the year counts from
 # the moment claude-switch keeps the token, the moment it was made or after it, in milliseconds as the end of a
 # sign-in. A key keeps no date.
@@ -946,6 +947,21 @@ login_with_id() {
 backed_file() {
     is_token "$1" || return 1
     login_with_id "$(jq -r '.backup_of // ""' "$1")"
+}
+
+# The plan the long-lived token FILE spends, as the sign-in of the claude.ai account it backs up names it, or else that
+# of one kept here whose organization the token's reading names. claude's default model is Opus on every plan, and
+# Sonnet on a login that names none: a session on that default went from one to the other as the machine went to the
+# token (2.1.358). FILE
+plan_of_token() {
+    local account made=${1##*/}
+    if ! account=$(backed_file "$1"); then
+        made=$(jq -r '.organization // ""' "$STORE/.usage/${made%.json}.json" 2>/dev/null) || made=""
+        [ -z "$made" ] || account=$(jq -r --arg made "$made" 'select(.oauthAccount.organizationUuid == $made)
+            | input_filename' "$STORE"/*.json 2>/dev/null | head -n 1) || true
+    fi
+    [ -n "$account" ] && jq -ce '.login.claudeAiOauth | {subscriptionType, rateLimitTier}
+        | with_entries(select(.value != null))' "$account" 2>/dev/null || printf '{}\n'
 }
 
 # The name of the claude.ai account the long-lived token FILE is kept as the backup of. Fails when it backs up no
@@ -1988,11 +2004,12 @@ remote_comes_back() {
 # owner and group. A long-lived token goes there as TOKEN_LOGIN, and ~/.claude.json names no account of claude.ai
 # then, as when claude is signed in with one. FILE
 apply_account() {
-    local stopped="" credentials config login='$account[0].login' named
+    local stopped="" credentials config login='$account[0].login' plan='{}' named
     named=".oauthAccount = \$account[0].oauthAccount | $APPROVE_MOVES"
     ! remote_comes_back || named="$named | .remoteDialogSeen = true"
     if is_token "$1"; then
         login=$TOKEN_LOGIN
+        plan=$(plan_of_token "$1")
         named='del(.oauthAccount)'
     fi
     credentials=$(real_path "$CREDENTIALS")
@@ -2000,7 +2017,7 @@ apply_account() {
     [ -f "$credentials" ] || printf '{}\n' > "$credentials"
     [ -f "$config" ] || printf '{}\n' > "$config"
     WRITING=("$credentials.switch" "$config.switch")
-    jq --slurpfile account "$1" "$DROP_LOGIN + $login" "$credentials" > "$credentials.switch"
+    jq --slurpfile account "$1" --argjson plan "$plan" "$DROP_LOGIN + $login" "$credentials" > "$credentials.switch"
     jq --slurpfile account "$1" --argjson moves "$(account_moves)" "$DROP_CACHES | $named" "$config" > "$config.switch"
     # A stop between the renames would leave the login of one account under the name of the other, so
     # it waits until both are done.

@@ -797,6 +797,12 @@ check "key add --backup-of: kept as the backup of that account, said" \
     && grep -q "^Kept the long-lived token tb, the backup of b@example.com. " "$T/out"'
 "$SCRIPT" list > "$T/out" 2>&1
 check "list: a backup names the account it backs up" 'grep -qE "^  tb +backup of b@example.com +token " "$T/out"'
+BEFORE_TB=$("$SCRIPT" list 2>/dev/null | sed -n 's/^\* \([^ ]*\) .*/\1/p')
+"$SCRIPT" tb > /dev/null 2>&1
+check "token kept as a backup: its login names the plan of that account, which claude takes its default model from" \
+    '[ "$(jq -c ".claudeAiOauth | [.accessToken, .refreshToken, .subscriptionType, has(\"rateLimitTier\")]" "$HOME/.claude/.credentials.json")" \
+    = "[\"sk-ant-oat01-T9-secret\",null,\"pro\",false]" ] && marked tb'
+"$SCRIPT" "$BEFORE_TB" > /dev/null 2>&1
 printf 'G9-secret\n' | "$SCRIPT" key add gb --base-url https://gb.example --backup-of b@example.com > "$T/out" 2>&1
 check "key add --backup-of with a gateway key: refused" \
     '[ ! -e "$HOME/.claude-accounts/key_gb.json" ] && grep -q "Only a long-lived token backs up a claude.ai account" "$T/out"'
