@@ -269,7 +269,10 @@ real services and apps:
   request of its own first, and held the turn, the words of the hook in the conversation and no error after them. The
   Claude Code of Yep Anywhere sent the request and got the error. Both write an `api-request` entry in the transcript as
   a request goes out, before its answer.
-- The same Claude Code with a pipe as its input: it read its keys from `/dev/tty`, and the terminal stayed its output
+- Claude Code 2.1.358, in a container without network against stand-ins for the Anthropic API and a gateway, in tmux
+  and outside it with the service of root: a session at work carried on by itself after a weekly and a 5-hour limit, an
+  empty credit, an account on hold, a sign-in that ended, with three sessions at one limit, once the only account had
+  room again, and on the way to a long-lived token or a gateway key and back. A draft at the prompt stayed.
 - The same Claude Code, woken by a hook at a usage limit: it asked the API for the quota with a request of its own, then
   started the turn. After the next limit of the same session, 5 minutes later, it asked nothing and started no turn, on
   another account too, and the words of the hook stayed in the conversation. With 10 minutes of work between the two
@@ -283,6 +286,7 @@ real services and apps:
   Max, and for Sonnet with one that names none, as the login of a long-lived token did.
 - The same Claude Code, started in a `~/.claude` with no `skills` folder: `Ctrl+X Ctrl+R` answered `Unknown command:
   /after-switch` once a switch had written the skill.
+- Claude Code 2.1.357 with a pipe as its input: it read its keys from `/dev/tty`, and the terminal stayed its output
   and its error. After a limit it went on by itself, in tmux and through the service of root outside it.
 - Yep Anywhere 0.15.1 with its Claude Code 2.1.346, offline against the same stand-in API, which has it wait a limit out
   with `CLAUDE_CODE_RETRY_WATCHDOG`: with `CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS` at 60000 in the `env` of

@@ -52,6 +52,7 @@ check "the sign-in helper is installed" '[ -x "$SHARE/signin.py" ] && cmp -s "$S
 check "the waiter is installed" '[ -x "$SHARE/wake.sh" ] && cmp -s "$SHARE/wake.sh" "$(dirname "$INSTALL")/share/wake.sh"'
 check "the watch runs claude-switch" 'grep -q "/.local/bin/claude-switch watch" "$UNITS/claude-switch-watch.service"'
 check "the watch timer is installed" '[ -f "$UNITS/claude-switch-watch.timer" ]'
+check "the end of the watch leaves what it started for the sessions" 'grep -qx "KillMode=process" "$UNITS/claude-switch-watch.service"'
 check "the watch timer is left off while automatic switching is" '! grep -q "claude-switch-watch" "$T/systemctl.log"'
 check "the extension is installed" '[ -f "$SHARE/chrome-extension/manifest.json" ] && [ -f "$SHARE/chrome-extension/worker.js" ]'
 check "the completion is where bash-completion loads it" \

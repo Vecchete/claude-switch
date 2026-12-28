@@ -7,5 +7,6 @@ Type=oneshot
 ExecStart=/bin/bash -lc '%h/.local/bin/claude-switch watch'
 TimeoutStartSec=300
 Nice=10
-# A stop reaches the script only: a switch it is making finishes.
-KillMode=mixed
+# A stop reaches the script only: a switch it is making finishes. What it leaves running stays too: the end of the
+# script killed the run that brings the sessions along, before that one was in a scope of its own.
+KillMode=process
