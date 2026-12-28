@@ -82,9 +82,7 @@ MUTANTS = [
     # Outside tmux the root service answers it, once each time the session starts waiting on a dialog of its own, and
     # only for a move between two of the accounts kept here (Lucas, 2026-12-08).
     ("question-outside-never", "usage", "usage",
-     '    elif answer_from_root(entry, session) not in ("answered", "refused accounts"):\n', "    elif True:\n"),
-    ("question-outside-every-time", "usage", "usage",
-     '    if "looked" in entry and entry["looked"] == since:\n        return None\n', ""),
+     "        answer = answer_from_root(entry, session)\n        if answer", "        answer = None\n        if answer"),
     ("question-outside-without-the-accounts", "usage", "usage", "{','.join(sorted(kept_emails()))}", ""),
     ("question-outside-unkept-forgotten", "usage", "usage", '("answered", "refused accounts")', '("answered",)'),
     ("question-outside-at-a-permission-prompt", "usage", "usage",
@@ -849,8 +847,22 @@ MUTANTS = [
      "    if not api_error(last) or not of_account(last) or not (entry", "    if not (entry"),
     ("menu-record-not-awaited", "usage", "usage", '        return now - entry["left"] <= REMOTE_BACK * 1000\n',
      "        return False\n"),
+    ("menu-of-the-next-limit-taken-for-the-last", "usage", "usage",
+     ' and entry.get("left_of") == session.get("statusUpdatedAt"):\n', ":\n"),
     ("menu-looked-at-again-and-again", "usage", "usage",
-     '    if "menu_looked" in entry and entry["menu_looked"] == since:\n        return None\n', ""),
+     "    if looked in entry and entry[looked] == since:\n        return None\n", ""),
+    # The service does the same for a session every 20 seconds only, and a menu that came 13 seconds after the last one
+    # stayed open for good (2026-12-28).
+    ("menu-not-asked-about-again", "usage", "usage", '    if answer != "refused again":\n        return answer\n',
+     "    return answer\n"),
+    ("menu-given-up-while-the-service-waits", "usage", "usage",
+     '        answer = menu_from_root(entry, session)\n        if answer == "later":\n            return True\n',
+     "        answer = menu_from_root(entry, session)\n"),
+    ("menu-asked-about-each-second", "usage", "usage",
+     '    if now_ms() < (entry.get(again) or 0):\n        return "later"\n', ""),
+    ("question-given-up-while-the-service-waits", "usage", "usage",
+     '        answer = answer_from_root(entry, session)\n        if answer == "later":\n            return True\n',
+     "        answer = answer_from_root(entry, session)\n"),
     ("menu-out-of-reach-unsaid", "usage", "usage", '                    if entry.get("menu"):\n', "                    if False:\n"),
     ("menu-said-of-another-dialog", "usage", "usage", 'if answer not in (None, "refused dialog"):', "if answer is not None:"),
     ("menu-not-seen-by-the-watch", "usage", "usage", "(session.get(\"status\") in AT_PROMPT or at_dialog(session)) and goes",
@@ -861,6 +873,22 @@ MUTANTS = [
      '    [ -n "$ROUTED_TO" ] || ! "$USAGE_HELPER" remote woken --session="$session" 7>&- 9>&- 2>/dev/null || remote_follow\n',
      ""),
     ("menu-unsaid", "switch", "auto", '            menu) waiting+=("$name") ;;\n', ""),
+    # On a busy computer a move along the menu was drawn too late for the service, or in pieces, and the menu stayed
+    # open for good, the words of the hook behind it (2026-12-28).
+    ("menu-drawn-late-unread", "remote-keys", "remote-keys",
+     "            if whole is not None and not whole(data):\n                until = begun + LATE\n", ""),
+    ("menu-drawn-in-pieces-unread", "remote-keys", "remote-keys",
+     "    return chosen is not None and bool(others)\n", "    return bool(data)\n"),
+    # The session goes on as soon as its menu closed, and strace read what it drew until it stopped drawing: it slowed the
+    # whole turn, and the helper waited, for as long as the turn lasted (2026-12-28).
+    ("menu-left-and-read-on", "remote-keys", "remote-keys",
+     '        if not chosen or not MENU_STOP.fullmatch(chosen):\n            raise Refused("screen")\n'
+     "        screen.press(ENTER, steady=True, last=True)\n",
+     '        if not chosen or not MENU_STOP.fullmatch(chosen):\n            raise Refused("screen")\n'
+     "        screen.press(ENTER, steady=True)\n"),
+    ("question-answered-and-read-on", "remote-keys", "remote-keys",
+     '        else:\n            raise Refused("screen")\n        screen.press(ENTER, steady=True, last=True)\n',
+     '        else:\n            raise Refused("screen")\n        screen.press(ENTER, steady=True)\n'),
     ("menu-keys-in-another-dialog", "remote-keys", "remote-keys",
      " or not MENU_STOP.fullmatch(next(iter(others))):\n", ":\n"),
     ("menu-keys-leave-the-choice-moved", "remote-keys", "remote-keys",
@@ -869,8 +897,9 @@ MUTANTS = [
     ("menu-keys-enter-unread", "remote-keys", "remote-keys",
      "        if not chosen or not MENU_STOP.fullmatch(chosen):\n            raise Refused(\"screen\")\n", ""),
     ("menu-keys-enter-while-it-moved", "remote-keys", "remote-keys",
-     "            raise Refused(\"screen\")\n        screen.press(ENTER, steady=True)\n    finally:\n        screen.close()\n\n\n"
-     "def written(", "            raise Refused(\"screen\")\n        screen.press(ENTER)\n    finally:\n        screen.close()\n\n\n"
+     "            raise Refused(\"screen\")\n        screen.press(ENTER, steady=True, last=True)\n    finally:\n"
+     "        screen.close()\n\n\ndef written(",
+     "            raise Refused(\"screen\")\n        screen.press(ENTER, last=True)\n    finally:\n        screen.close()\n\n\n"
      "def written("),
     ("carry-on-without-wrap-ups", "usage", "usage", 'when >= (entry.get("wrapped") or math.inf)', "False"),
     ("carry-on-every-recent-reply", "usage", "usage",

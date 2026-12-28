@@ -202,6 +202,8 @@ REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
 # How long the words of a hook wait in a conversation before a request goes out with them: Claude Code writes them down
 # and asks what the account has left, then starts the turn, or holds it.
 REMOTE_HOLD = float(os.environ.get("CLAUDE_SWITCH_REMOTE_HOLD") or 8)
+# How long before the claude-switch-remote service is asked again, where it did the same for the session a moment ago.
+REMOTE_AGAIN = float(os.environ.get("CLAUDE_SWITCH_REMOTE_AGAIN") or 3)
 # How long after the drop the key goes: Claude Code keeps Remote Control on for 10 seconds after it dropped it, and
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
@@ -1572,49 +1574,48 @@ def kept_emails():
     return emails
 
 
-def menu_from_root(entry, session):
-    """Has the claude-switch-remote service leave the menu of a limit in the session of ENTRY, outside tmux, once each
-    time the session starts waiting on a dialog of its own. Returns its answer, left once it did, refused dialog for
-    another dialog, where it takes back the one key it pressed, and None when it wasn't asked again."""
-    if not root_service() or not own_terminal(session.get("pid")):
-        return "out of reach"
-    since = session.get("statusUpdatedAt")
-    if "menu_looked" in entry and entry["menu_looked"] == since:
+def ask_root(entry, session, looked, words):
+    """What the claude-switch-remote service answers to the request WORDS for the session of ENTRY, outside tmux, asked
+    once each time the session starts waiting on a dialog of its own, LOOKED in ENTRY says for which it was. later where
+    it has to be asked again: it does the same for a session every 20 seconds only, and the dialog of the next limit can
+    come sooner. None when it wasn't asked again, and out of reach when it doesn't answer."""
+    since, again = session.get("statusUpdatedAt"), f"{looked}_again"
+    if looked in entry and entry[looked] == since:
         return None
-    entry["menu_looked"] = since
+    if now_ms() < (entry.get(again) or 0):
+        return "later"
+    entry[looked] = since
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             # It waits for what the session draws after each key.
             connection.settimeout(60)
             connection.connect(REMOTE_SOCKET)
-            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} l\n".encode())
-            answer = connection.makefile("rb").readline()
+            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} {words}\n".encode())
+            answer = connection.makefile("rb").readline().decode("ascii", "replace").strip()
     except (OSError, TypeError, ValueError):
         return "out of reach"
-    return answer.decode("ascii", "replace").strip()
+    if answer != "refused again":
+        return answer
+    del entry[looked]
+    entry[again] = now_ms() + REMOTE_AGAIN * 1000
+    return "later"
+
+
+def menu_from_root(entry, session):
+    """Has the claude-switch-remote service leave the menu of a limit in the session of ENTRY, outside tmux, see
+    ask_root. Returns its answer: left once it did, refused dialog for another dialog, where it takes back the one key
+    it pressed."""
+    if not root_service() or not own_terminal(session.get("pid")):
+        return "out of reach"
+    return ask_root(entry, session, "menu_looked", "l")
 
 
 def answer_from_root(entry, session):
     """Has the claude-switch-remote service answer Claude Code's question about the account in the session of ENTRY,
-    outside tmux, once each time the session starts waiting on a dialog of its own, as it does on the question. The
-    service reads what the session draws, and answers as answer_question does in a pane, for a move between two of the
-    accounts kept here. In another dialog it takes back the one key it pressed. Returns its answer: answered, refused
-    accounts for a question about another move, which waits on you, None when it wasn't asked or didn't answer."""
-    since = session.get("statusUpdatedAt")
-    if "looked" in entry and entry["looked"] == since:
-        return None
-    entry["looked"] = since
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            # It waits for what the session draws after each key.
-            connection.settimeout(60)
-            connection.connect(REMOTE_SOCKET)
-            connection.sendall(f"{int(entry.get('pid'))} {int(entry.get('start'))} a "
-                               f"{','.join(sorted(kept_emails()))}\n".encode())
-            answer = connection.makefile("rb").readline()
-    except (OSError, TypeError, ValueError):
-        return None
-    return answer.decode("ascii", "replace").strip() or None
+    outside tmux, see ask_root. The service reads what the session draws, and answers as answer_question does in a pane,
+    for a move between two of the accounts kept here. In another dialog it takes back the one key it pressed. Returns its
+    answer: answered, refused accounts for a question about another move, which waits on you."""
+    return ask_root(entry, session, "looked", f"a {','.join(sorted(kept_emails()))}")
 
 
 def at_dialog(session):
@@ -1630,8 +1631,8 @@ def leave_menu(entry, session, now):
     it shows none, or none this may leave."""
     if entry.get("waiter") or not at_dialog(session):
         return False
-    if entry.get("left") is not None:
-        # Its record follows a moment after the menu closed.
+    if entry.get("left") is not None and entry.get("left_of") == session.get("statusUpdatedAt"):
+        # Its record follows a moment after the menu closed. One that opened since is another menu, of the next limit.
         return now - entry["left"] <= REMOTE_BACK * 1000
     last = last_turn(session)
     if not api_error(last) or not of_account(last) or not (entry.get("tell", True) or carries_on(entry, session)):
@@ -1643,11 +1644,13 @@ def leave_menu(entry, session, now):
         tmux("send-keys", "-t", pane, "Enter")
     else:
         answer = menu_from_root(entry, session)
+        if answer == "later":
+            return True
         if answer != "left":
             if answer not in (None, "refused dialog"):
                 entry["menu"] = answer
             return False
-    entry["left"] = now_ms()
+    entry["left"], entry["left_of"] = now_ms(), session.get("statusUpdatedAt")
     return True
 
 
@@ -1657,7 +1660,8 @@ def answer_question(entry, session, now):
     Ctrl+N towards that row, as its list wraps around, Enter on it, Ctrl+P from Go Back to Continue, Enter on that.
     Never Escape, which exits Claude Code. Outside tmux the root service answers it the same way. The question took
     Remote Control from a session that had it, which comes back once it's answered, and a question it doesn't answer
-    waits on you. Returns True while the question shows in the pane, or once the service found it."""
+    waits on you. Returns True while the question shows in the pane, once the service found it, or while it's still to
+    look."""
     pane = entry.get("pane")
     if not at_dialog(session):
         return False
@@ -1665,8 +1669,12 @@ def answer_question(entry, session, now):
         shown = question_of(pane, entry.get("pid"))
         if shown is None:
             return False
-    elif answer_from_root(entry, session) not in ("answered", "refused accounts"):
-        return False
+    else:
+        answer = answer_from_root(entry, session)
+        if answer == "later":
+            return True
+        if answer not in ("answered", "refused accounts"):
+            return False
     if not entry.get("question"):
         entry["question"] = now
         if entry.get("remote", True):

@@ -93,10 +93,13 @@ MENU_STOP = re.compile(r"(?:\d+\. )?Stop and wait for limit to reset")
 MARK = chr(0x276F)
 NEXT, PREVIOUS, ENTER = b"\x0e", b"\x10", b"\r"
 # How many rows down the list it goes at most, how long the drawing of a key is waited for, how long the screen stays
-# as it is once it came, how long before an Enter, and how long strace may take to trace every thread of the session.
+# as it is once it came, how long a move along the list is waited for until it's drawn whole, which comes late and in
+# pieces on a busy computer, how long the screen stays as it is before an Enter, and how long strace may take to trace
+# every thread of the session.
 MOVES = 6
 DRAWN = 2.0
 STILL = 0.3
+LATE = 6.0
 STEADY = 1.0
 ATTACH = 5.0
 # strace on every thread of the session: its writes, each in full, every byte as \xNN, and nothing else.
@@ -312,6 +315,12 @@ def marked(data):
     return chosen, {after(line) for place, line in rows.items() if place != row and line.get(column) == " "} - {""}
 
 
+def moved(data):
+    """True once DATA draws a move along a list whole: the row it marks, alone, and the one marked before."""
+    chosen, others = marked(data)
+    return chosen is not None and bool(others)
+
+
 def question_row(text):
     """True for a row of the list of the question."""
     return text in QUESTION_ROWS or text.startswith(KEEP_ANSWER) \
@@ -372,12 +381,16 @@ class Screen:
             self.close()
             raise
 
-    def drawn(self, wait):
+    def drawn(self, wait, whole=None):
         """What the session wrote on its terminal from now: once something came, until nothing more did for STILL
-        seconds, or nothing after WAIT seconds."""
+        seconds, or nothing after WAIT seconds, and once WHOLE says it's all there, where it's given. For LATE seconds at
+        most: a session at work never stops drawing."""
         data, begun, last = b"", time.monotonic(), None
         while True:
-            left = (last + STILL if last is not None else begun + wait) - time.monotonic()
+            until = begun + wait if last is None else last + STILL
+            if whole is not None and not whole(data):
+                until = begun + LATE
+            left = min(until, begun + LATE) - time.monotonic()
             if left <= 0:
                 return data
             if not select.select([self.tracer.stderr], [], [], left)[0]:
@@ -394,10 +407,11 @@ class Screen:
                     data += b"".join(bytes.fromhex(part.replace("\\x", "")) for part in WRITTEN.findall(text, call.end()))
                     last = time.monotonic()
 
-    def press(self, key, steady=False):
+    def press(self, key, steady=False, whole=None, last=False):
         """Presses KEY in the session, while it is the process that started at START, the foreground of its terminal,
-        with no process of another user there: what it drew then. With STEADY, only once the screen stayed as it was
-        read for a moment, no row marked since. Raises Refused."""
+        with no process of another user there: what it drew then, waited for until WHOLE says it's all there, see drawn.
+        With STEADY, only once the screen stayed as it was read for a moment, no row marked since. With LAST nothing is
+        read after it: the session goes on then. Raises Refused."""
         before = self.drawn(STEADY if steady else 0.05)
         if steady and MARK.encode() in before:
             raise Refused("screen")
@@ -409,7 +423,7 @@ class Screen:
             fcntl.ioctl(self.fd, termios.TIOCSTI, key)
         except OSError:
             raise Refused("kernel") from None
-        return self.drawn(DRAWN)
+        return b"" if last else self.drawn(DRAWN, whole)
 
     def type(self, keys):
         """Puts KEYS in the session one byte after the other, as they come when typed fast, while it is the process that
@@ -445,7 +459,7 @@ def answer_question(fd, terminal, session, uid, pid, start, kept):
     terminal of SESSION, as the user would, when it's about a move between two of KEPT. Raises Refused."""
     screen = Screen(fd, terminal, session, uid, pid, start)
     try:
-        drawing = screen.press(NEXT)
+        drawing = screen.press(NEXT, whole=moved)
         chosen, others = marked(drawing)
         if not chosen or not question_row(chosen) or not all(question_row(row) for row in others):
             if drawing:
@@ -455,7 +469,7 @@ def answer_question(fd, terminal, session, uid, pid, start, kept):
         for _ in range(MOVES):
             if chosen.startswith(KEEP_ANSWER):
                 break
-            chosen, others = marked(screen.press(NEXT))
+            chosen, others = marked(screen.press(NEXT, whole=moved))
             if not chosen or not question_row(chosen):
                 raise Refused("screen")
         # Only the row that goes on and keeps the answer names the move, and a question about a key has none.
@@ -464,14 +478,14 @@ def answer_question(fd, terminal, session, uid, pid, start, kept):
             raise Refused("accounts")
         screen.press(ENTER, steady=True)
         for _ in range(2):
-            chosen, others = marked(screen.press(PREVIOUS))
+            chosen, others = marked(screen.press(PREVIOUS, whole=moved))
             if (chosen, others) == (GO_ON, {GO_BACK}):
                 break
             if (chosen, others) != (GO_BACK, {GO_ON}):
                 raise Refused("screen")
         else:
             raise Refused("screen")
-        screen.press(ENTER, steady=True)
+        screen.press(ENTER, steady=True, last=True)
     finally:
         screen.close()
 
@@ -481,17 +495,17 @@ def leave_menu(fd, terminal, session, uid, pid, start):
     of SESSION, by Enter on the row it opens on, which only closes it. Raises Refused."""
     screen = Screen(fd, terminal, session, uid, pid, start)
     try:
-        drawing = screen.press(NEXT)
+        drawing = screen.press(NEXT, whole=moved)
         chosen, others = marked(drawing)
         if not chosen or len(others) != 1 or not MENU_STOP.fullmatch(next(iter(others))):
             if drawing:
                 # Another dialog, or the menu on a row the user went to: its choice goes back where it was.
                 screen.press(PREVIOUS)
             raise Refused("dialog")
-        chosen, _ = marked(screen.press(PREVIOUS))
+        chosen, _ = marked(screen.press(PREVIOUS, whole=moved))
         if not chosen or not MENU_STOP.fullmatch(chosen):
             raise Refused("screen")
-        screen.press(ENTER, steady=True)
+        screen.press(ENTER, steady=True, last=True)
     finally:
         screen.close()
 

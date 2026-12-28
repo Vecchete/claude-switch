@@ -68,9 +68,10 @@ with open(sys.argv[1], "ab", buffering=0) as log:
 # row that keeps the answer; other is another dialog, with rows of its own, and lookalike one with a row of the
 # question among them; confirming opens on the confirmation, and continuing opens it on Continue; plain draws the mark
 # alone, double a second one, silent nothing; stuck takes no Enter; fidget moves on by itself a moment after it reached
-# the row that goes on; traced has a tracer already, its parent, which no other can then be. It logs each read of its
-# terminal, in ARGV[1].events what each key did, and in ARGV[1].screen a line with the mark for each drawing, as Claude
-# Code writes in files beside its terminal.
+# the row that goes on; busy goes on drawing for 20 seconds once it's answered, as a session at work does; traced has a
+# tracer already, its parent, which no other can then be. It logs each read of its terminal, in ARGV[1].events what each
+# key did, and in ARGV[1].screen a line with the mark for each drawing, as Claude Code writes in files beside its
+# terminal.
 QUESTION_STANDIN = r'''
 import os, select, sys, time, tty
 log, mode, started, logged = sys.argv[1:5]
@@ -155,6 +156,10 @@ with open(log, "ab", buffering=0) as keys:
                     screen = "closed"
                     draw(PREFIX + f"\x1b[{TOP}B\x1b[J")
                     events.write("answered\n")
+                    for _ in range(200 if mode == "busy" else 0):
+                        time.sleep(0.1)
+                        draw("\x1b[H*")
+                        events.write("drew\n")
                 else:
                     screen = "first"
                     events.write("went back\n")
@@ -169,8 +174,9 @@ with open(log, "ab", buffering=0) as keys:
 # rows it changes from where the cursor is, on the row chosen, and leaves the cursor on the new one. ARGV[2] says what it
 # does: menu opens on its first row, as Claude Code opens it, moved on the second, last on the third, from which the list
 # wraps around to the first; short has two rows; other is another dialog; stuck writes no row once it goes back up; fidget
-# moves on by itself a moment after it went back up. It logs each read of its terminal, and in ARGV[1].events what each
-# key did.
+# moves on by itself a moment after it went back up. As on a busy computer, late writes a move 2.5 seconds after its key,
+# and pieces its second row 0.6 seconds after the first. busy goes on drawing for 20 seconds once it's left, as a session
+# at work does. It logs each read of its terminal, and in ARGV[1].events what each key did.
 MENU_STANDIN = r'''
 import os, select, sys, time, tty
 log, mode = sys.argv[1:3]
@@ -196,6 +202,12 @@ def move(step):
     upper, lower = sorted((old, chosen))
     below = len(ROWS) + 2
     text = f"\x1b(B\x0f\x1b[?2004h\x1b[2D\x1b[{below - old}B\r\x1b[2C\x1b[{below - upper}A" + row(upper)
+    if mode == "late":
+        time.sleep(2.5)
+    if mode == "pieces":
+        os.write(1, text.encode())
+        text = ""
+        time.sleep(0.6)
     text += f"\r\x1b[2C\x1b[{lower - upper}B" + row(lower)
     text += "\r" + "\r\n" * (below - lower) + f"\x1b[2C\x1b[{below - chosen}A"
     if not (mode == "stuck" and step < 0):
@@ -225,6 +237,10 @@ with open(log, "ab", buffering=0) as keys:
                 closed = True
                 os.write(1, b"\x1b[H\x1b[J")
                 events.write("left\n" if mode != "other" and chosen == 0 else f"picked {chosen}\n")
+                for _ in range(200 if mode == "busy" else 0):
+                    time.sleep(0.1)
+                    os.write(1, b"\x1b[H*")
+                    events.write("drew\n")
             else:
                 events.write(f"astray {byte:02x}\n")
 '''
@@ -421,6 +437,9 @@ class Bench:
                         os.waitpid(child, 0)
                         os._exit(0)
                     os.setpgid(0, 0)
+                    # It says it's ready as soon as it runs: the terminal is its by then.
+                    while os.tcgetpgrp(slave) != os.getpid():
+                        time.sleep(0.01)
                 for fd in (0, 1, 2):
                     os.dup2(slave, fd)
                 if piped:
@@ -717,6 +736,10 @@ def run_question(bench):
           done == ["chosen 1", "chosen 2", "chosen 3", "confirming", "chosen 2", "answered"])
     check("the journal says where it answered", f"answered the question about the account for uid {USER}, pid {pid}"
           in said)
+    answer, _, pressed, done, _ = ask("busy")
+    seen += done
+    check("a question answered, whose session is at work since: left at once, strace with it",
+          answer == "answered" and done.count("drew") < 20)
     answer, _, pressed, done, _ = ask("middle")
     seen += done
     check("a question left on a row of its list: answered from there",
@@ -805,6 +828,14 @@ def run_menu(bench):
     answer, _, pressed, done, _ = ask("short")
     seen += done
     check("the menu of a limit with two rows: left", answer == "left" and pressed == ["0e", "10", "0d"])
+    answer, _, pressed, done, _ = ask("busy")
+    seen += done
+    check("the menu of a limit left, whose session is at work since: left at once, strace with it",
+          answer == "left" and pressed == ["0e", "10", "0d"] and done.count("drew") < 20)
+    for mode, name in (("late", "seconds after its key"), ("pieces", "in pieces")):
+        answer, _, pressed, done, _ = ask(mode)
+        seen += done
+        check(f"the menu of a limit, a move drawn {name}: left", answer == "left" and pressed == ["0e", "10", "0d"])
     for mode, name, moves in (("moved", "the menu on a row the user went to", ["chosen 2", "chosen 1"]),
                               ("other", "another dialog", ["chosen 1", "chosen 0"])):
         answer, _, pressed, done, _ = ask(mode)

@@ -198,7 +198,9 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     turns Remote Control off, and a, the question answered, ends it, once. In those of UNKEPT, the question is about an
     account not kept, which a doesn't answer, and a in another session finds another dialog. It keeps the emails each
     a came with, and refuses the others, as for a session that isn't the foreground of its terminal. l leaves the menu
-    of a usage limit in those of MENUS, finds another dialog elsewhere, and says nothing to one installed before it."""
+    of a usage limit in those of MENUS, finds another dialog elsewhere, and says nothing to one installed before it. In
+    those of LIMITED_AGAIN the session went on and met its next limit by the time it answers: another menu is open. It
+    does the same for one of TIRED after so many requests only, as it does every 20 seconds."""
     daemon_threads = True
 
     def __init__(self, path, sessions):
@@ -210,6 +212,8 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         self.questions = set()
         self.unkept = set()
         self.menus = set()
+        self.limited_again = set()
+        self.tired = {}
         self.knows_menus = True
         self.emails = []
         # m and an alias run /model in the sessions of MOVERS, which writes in their transcript what Claude Code does.
@@ -228,11 +232,19 @@ class RootRequest(socketserver.StreamRequestHandler):
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
+        if letter in "la" and self.server.tired.get(int(pid), 0) > 0:
+            self.server.tired[int(pid)] -= 1
+            self.wfile.write(b"refused again\n")
+            return
         if letter == "l":
             if not self.server.knows_menus:
                 self.wfile.write(b"refused request\n")
             elif int(pid) not in self.server.menus:
                 self.wfile.write(b"refused dialog\n")
+            elif int(pid) in self.server.limited_again:
+                self.server.limited_again.discard(int(pid))
+                record.write_text(json.dumps({**session, "statusUpdatedAt": now_ms()}))
+                self.wfile.write(b"left\n")
             else:
                 # The record of a session follows a moment later than its screen.
                 session.update(status="idle", waitingFor=None, statusUpdatedAt=now_ms() + 1500)
@@ -889,6 +901,8 @@ def remote_checks(m, sessions):
         service.reconnects.update((pids["doubting"], pids["torn"]))
         service.listens.update((pids["doubting"], pids["torn"]))
         service.questions.add(pids["doubting"])
+        # The service answered another question there a moment ago.
+        service.tired[pids["doubting"]] = 1
         service.unkept.add(pids["torn"])
         run("save")
         update("doubting", bridgeSessionId=None)
@@ -907,7 +921,7 @@ def remote_checks(m, sessions):
                                           for path in m.store.glob("*.json")) if email)
         check("remote restore: outside tmux, the question /after-switch met answered by the service, then Remote "
               "Control back", outcomes.get("doubting") == "back"
-              and [letter for letter, _ in asked("doubting")] == ["q", "r", "a", "q"]
+              and [letter for letter, _ in asked("doubting")] == ["q", "r", "a", "a", "q"]
               and json.loads(records["doubting"].read_text()).get("bridgeSessionId") == "session_new")
         told = [emails for pid, emails in service.emails if pid == pids["doubting"]]
         check("remote restore: the service told the accounts kept here, every one",
@@ -1818,11 +1832,21 @@ def carry_on_checks(m, sessions):
         # On a model the account serves under another name: it waits to follow, however long its dialog stays open.
         session("dialog-service", {**asked(now_ms() - 5100), "params": {"model": "vertex_ai/claude-haiku-5-5"}},
                 failed(now_ms() - 5000), status="waiting", waiting="dialog open")
-        service.menus.add(processes["menu-service"].pid)
+        session("menu-twice", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        session("menu-soon", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        service.menus.update(processes[name].pid for name in ("menu-service", "menu-twice", "menu-soon"))
+        service.limited_again.add(processes["menu-twice"].pid)
+        service.tired[processes["menu-soon"].pid] = 2
         run("save", "--model=opus", "--moved", f"--left={left}")
-        got = told(CLAUDE_SWITCH_REMOTE_BACK="4", **patient)
+        got = told(CLAUDE_SWITCH_REMOTE_BACK="4", CLAUDE_SWITCH_REMOTE_AGAIN="1", **patient)
+        asked_at = [request[3] for request in service.requests if request[0] == processes["menu-soon"].pid]
+        check("remote save --moved: asked again until the service, which left another one lately, leaves the menu",
+              letters("menu-soon") == ["l", "l", "l"] and "menu-soon" in got
+              and all(later - sooner >= 1 for sooner, later in zip(asked_at, asked_at[1:])))
         check("remote save --moved: outside tmux the menu left by the root service, then the session goes on",
               letters("menu-service") == ["l"] and "menu-service" in got)
+        check("remote save --moved: the menu of the next limit left too, one that opened as the first closed",
+              letters("menu-twice") == ["l", "l"] and "menu-twice" in got)
         check("remote save --moved: outside tmux another dialog looked at once for a menu, then for the question, and not "
               "named", letters("dialog-service") == ["l", "a"] and "dialog-service" not in got
               and "menu\tdialog-service" not in lines)
