@@ -2258,7 +2258,7 @@ remote_follow() {
 # Runs /remote-control in each session remote_save remembered with it, once it dropped Remote Control, at its prompt
 # or mid-turn, and /after-switch in every one, then says where Remote Control is back and where it isn't.
 cmd_remote() {
-    local outcome name back=0 lost=() stuck=() waiting=() names
+    local outcome name back=0 lost=() stuck=() waiting=() held=() names
     [ $# -eq 0 ] || die "Usage: claude-switch remote"
     [ -x "$USAGE_HELPER" ] || return 0
     while IFS=$'\t' read -r outcome name; do
@@ -2267,11 +2267,16 @@ cmd_remote() {
             lost) lost+=("$name") ;;
             stuck) stuck+=("$name") ;;
             menu) waiting+=("$name") ;;
+            held) held+=("$name") ;;
         esac
     done < <("$USAGE_HELPER" remote restore 2>/dev/null || true)
     if [ "${#waiting[@]}" -gt 0 ]; then
         names=$(printf '%s, ' "${waiting[@]}")
         notify "A usage limit's menu is open in ${names%, }" "Press Enter in the session: it carries on then."
+    fi
+    if [ "${#held[@]}" -gt 0 ]; then
+        names=$(printf '%s, ' "${held[@]}")
+        notify "A usage limit stopped ${names%, }" "Write in the session, continue for instance: it carries on then."
     fi
     if [ "${#stuck[@]}" -gt 0 ]; then
         names=$(printf '%s, ' "${stuck[@]}")
@@ -3548,7 +3553,7 @@ cmd_hook() {
         || [ "$(tail -n 1 "$STORE/.woken/$session" 2>/dev/null || echo 0)" -le "$asked" ] || return 0
     note_wake "$session"
     # In a terminal Claude Code opens a menu at a limit that resets more than 24 hours later, and the words wait behind it.
-    # A switch of this run remembered the session with the others.
+    # Claude Code can hold the turn the words start, too. A switch of this run remembered the session with the others.
     [ -n "$ROUTED_TO" ] || ! "$USAGE_HELPER" remote woken --session="$session" 7>&- 9>&- 2>/dev/null || remote_follow
     printf '%s The request that failed can go out again now: carry on with the task where it stopped.\n' "$message" >&3
     exit 2

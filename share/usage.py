@@ -101,8 +101,9 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           Continue, in tmux on what the pane shows, outside tmux through the
                                           service, which reads what the session draws. Prints back, lost or told, a
                                           tab and the name of each session, stuck where the gateway's model stays,
-                                          and menu where a session waits at the menu of a limit that nothing here can
-                                          leave, exit 1 when another restore runs
+                                          menu where a session waits at the menu of a limit that nothing here can
+                                          leave, and held where Claude Code holds the words of a hook, see
+                                          unanswered, and no key reaches it, exit 1 when another restore runs
     usage.py remote held [--all]          the sessions with Remote Control on that restore can't reach, outside tmux
                                           without the service, or with --all every one: Remote Control can't run on
                                           a long-lived token. One name a line, exit 1 when there are none
@@ -198,6 +199,9 @@ WOKEN = STORE / ".woken"
 WORDS_MAX = 3800
 # How long Remote Control is back before /after-switch goes: the new connection uploads the conversation first.
 REMOTE_SETTLE = float(os.environ.get("CLAUDE_SWITCH_REMOTE_SETTLE") or 5)
+# How long the words of a hook wait in a conversation before a request goes out with them: Claude Code writes them down
+# and asks what the account has left, then starts the turn, or holds it.
+REMOTE_HOLD = float(os.environ.get("CLAUDE_SWITCH_REMOTE_HOLD") or 8)
 # How long after the drop the key goes: Claude Code keeps Remote Control on for 10 seconds after it dropped it, and
 # until then /remote-control opens a dialog that says it isn't connected, with this line, which the session waits on.
 REMOTE_OFF = float(os.environ.get("CLAUDE_SWITCH_REMOTE_OFF") or 15)
@@ -2214,6 +2218,25 @@ def turns_of(session):
             yield entry
 
 
+def unanswered(session):
+    """When the words of a hook came into the conversation of SESSION, which rests at its prompt and sent no request
+    since, in milliseconds. None where none wait there. At a usage limit Claude Code holds the turn a hook starts: it
+    asks what the account has left first, and starts it where there is room. After the next limit of the session it
+    doesn't ask again for some 10 minutes, and starts none, on whatever account the machine is by then (2.1.358)."""
+    path = transcript_of(session) if session.get("status") in AT_PROMPT else None
+    for entry in last_entries(path) if path else ():
+        if entry.get("type") not in ("user", "assistant", "api-request") or entry.get("isSidechain") \
+                or entry.get("isMeta") is True or local_command(entry):
+            continue
+        origin = entry.get("origin")
+        if entry["type"] != "user" or not isinstance(origin, dict) or origin.get("kind") != "task-notification":
+            return None
+        # The news of a task in the background starts no turn at a limit either, and says nothing of a hook's.
+        if "<task-id>" not in text_of(entry):
+            return epoch_ms(entry.get("timestamp"))
+    return None
+
+
 def last_turn(session):
     """How the conversation of SESSION stands, by its last entry: a prompt not answered yet, a reply, or the error of
     the API its last turn ended on. None without one."""
@@ -2571,8 +2594,9 @@ def remember_to_go_on(found, now):
             if waiting is not None and waiting.get("start") == session.get("procStart"):
                 continue
             kept[session.get("pid")] = {"pid": session.get("pid"), "start": session.get("procStart"),
-                                        "pane": None if known else pane_of(session), "name": name_of(session),
-                                        "since": now, "remote": False, "off": False, "typed": None, "tries": 0,
+                                        "pane": None if known.get("waiter") else pane_of(session),
+                                        "name": name_of(session), "since": now, "remote": False, "off": False,
+                                        "typed": None, "tries": 0,
                                         "tell": False, "moved": True, **known}
             added.append(session)
         write_private(REMOTE, {"sessions": list(kept.values())})
@@ -2582,10 +2606,12 @@ def remember_to_go_on(found, now):
 def command_remote_woken(arguments):
     """Remembers the session --session, which the hook of claude-switch wakes with words of its own, for restore to leave
     the menu of the limit that stopped it, see leave_menu: in a terminal Claude Code opens it as soon as the limit comes,
-    and the words wait behind it. A switch that comes with them remembers the session already, but one that came just
-    before can be done with it. Exit 1 when the session waits on no dialog."""
-    found = [(session, {}) for session in running_sessions()
-             if arguments.session and session.get("sessionId") == arguments.session and at_dialog(session)]
+    and the words wait behind it. At its prompt, for restore to see that the words start a turn, see tell_step. A switch
+    that comes with them remembers the session already, but one that came just before can be done with it. Exit 1 when
+    the session waits on neither."""
+    found = [(session, {} if at_dialog(session) else {"woken": True}) for session in running_sessions()
+             if arguments.session and session.get("sessionId") == arguments.session
+             and (at_dialog(session) or session.get("status") in AT_PROMPT)]
     if not found:
         return 1
     remember_to_go_on(found, now_ms())
@@ -2763,8 +2789,10 @@ def remote_control_step(entry, session, now):
 def tell_step(entry, session, now):
     """Runs /after-switch in the session of ENTRY once it waits at its prompt, a few seconds after Remote Control came
     back and its model moved, or after the switch where neither was due: handed to its waiter where one waits, else by
-    its key. Nothing goes to a session used meanwhile: what it does shows as it happens. Returns back for a session
-    that had Remote Control, told or gone for another, once it's done with, None while it waits."""
+    its key. Words of a hook that Claude Code holds, see unanswered, start no turn and no others would, so the key
+    starts it there: Claude Code takes it for a prompt of the user. Nothing goes to a session used meanwhile: what it
+    does shows as it happens. Returns back for a session that had Remote Control, held for one stopped that no key
+    reaches, told or gone for another, once it's done with, None while it waits."""
     if entry.get("waiter"):
         return waiter_tell_step(entry, session, now)
     done = "back" if entry.get("back") is not None else "gone"
@@ -2774,15 +2802,16 @@ def tell_step(entry, session, now):
         return done
     if told is not None and ((session.get("statusUpdatedAt") or 0) >= told
                              or session.get("status") not in AT_PROMPT):
-        # It took: the session started a turn since.
-        return "back" if done == "back" else "told"
+        # It took: the session started a turn since. Words handed to its waiter show there too, a moment later in the
+        # conversation, where Claude Code holds them.
+        if entry.get("handed") and session.get("status") in AT_PROMPT and now - told <= REMOTE_SETTLE * 1000:
+            return None
+        if not entry.get("handed") or unanswered(session) is None:
+            return "back" if done == "back" else "told"
+        entry["told"] = told = None
     if told is None and session.get("status") not in AT_PROMPT:
         return done
     if key_bindings()[TELL] != "bound" or not MESSAGE.exists():
-        return done
-    waiting = waiter_of(entry.get("pid"), entry.get("start")) is not None
-    # Outside tmux, with no waiter, only the root service can press the key, in a session on a terminal of its own.
-    if not waiting and not entry.get("pane") and not (root_service() and own_terminal(session.get("pid"))):
         return done
     moments = [moment for moment in (entry.get("back"), entry.get("model_moved")) if moment is not None]
     ready = max(moments) if moments else entry.get("since", now)
@@ -2793,9 +2822,22 @@ def tell_step(entry, session, now):
         return done
     if now - ready < REMOTE_SETTLE * 1000:
         return None
+    if not entry.get("held"):
+        since = unanswered(session)
+        if since is None and entry.get("woken"):
+            # The words of the hook are on their way, or were answered: none but those go there.
+            return None if now - ready <= REMOTE_HOLD * 1000 else done
+        if since is not None and now - since <= REMOTE_HOLD * 1000:
+            return None
+        entry["held"] = since is not None
+    waiting = not entry["held"] and waiter_of(entry.get("pid"), entry.get("start")) is not None
+    # Outside tmux, with no waiter, only the root service can press the key, in a session on a terminal of its own.
+    if not waiting and not entry.get("pane") and not (root_service() and own_terminal(session.get("pid"))):
+        return "held" if entry["held"] and api_error(last_turn(session)) else done
     # From before the key: the turn it starts can begin before the press is over.
     pressed = now_ms()
-    if (waiting and hand_over(entry)) or tell(entry):
+    entry["handed"] = waiting and hand_over(entry)
+    if entry["handed"] or tell(entry):
         entry["told"] = pressed
         entry["tells"] = tells + 1
     return None

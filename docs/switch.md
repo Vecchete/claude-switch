@@ -229,7 +229,9 @@ turn, with `asyncRewake`. One waits for each Claude Code process, on a FIFO of i
 without a key, a terminal or root, and the others end at once. After a switch claude-switch writes the words of
 `/after-switch` there, without the frontmatter of its skill. The waiter gives them to Claude and exits 2, which wakes
 the session at once when it waits at its prompt, and right after its turn when it's busy. Claude reads them as
-the feedback of a hook, and the session shows `Stop hook feedback`. The end of that turn starts the next waiter.
+the feedback of a hook, and the session shows `Stop hook feedback`. The end of that turn starts the next waiter. When
+Claude Code holds that turn, as it can after a second usage limit, claude-switch presses the key of `/after-switch` a
+few seconds later, see [auto.md](auto.md#the-session-carries-on).
 
 So `/after-switch` reaches a session outside tmux without the service, in the terminal of an IDE, and in
 [Yep Anywhere](https://github.com/kzahel/yepanywhere), whose Claude Code reads the hooks of `settings.json`. A

@@ -1835,7 +1835,11 @@ def carry_on_checks(m, sessions):
               "menu\tmenu-older-service" in lines)
         service.knows_menus = True
         rc = run("woken", f"--session={identifier('limited')}")
-        check("remote woken: nothing for a session at its prompt", rc == 1 and not remote.exists())
+        state = json.loads(remote.read_text())["sessions"] if remote.exists() else []
+        got = told(CLAUDE_SWITCH_REMOTE_HOLD="1")
+        check("remote woken: a session at its prompt remembered, and nothing but the words of its hook goes there", rc == 0
+              and [(item["name"], item.get("woken")) for item in state] == [("limited", True)] and got == set()
+              and letters("limited") == [])
         session("woken-by-hook", failed(now_ms() - 3000), status="waiting", waiting="dialog open", pane="%7", menu={})
         rc = run("woken", f"--session={identifier('woken-by-hook')}")
         state = json.loads(remote.read_text())["sessions"] if remote.exists() else []
@@ -1880,15 +1884,91 @@ def carry_on_checks(m, sessions):
 
         # In a terminal Claude Code holds a turn a hook starts while the account is at its limit: the words stay in the
         # conversation, unanswered, and the session waits at its prompt.
-        hook = news(now_ms() - 30000, "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>")
+        # After a second limit under the same work it holds every one, on whatever account the machine is, those of a
+        # waiter too (2026-12-28), and only a prompt of the user starts a turn: the key of /after-switch is one.
+        def words(at):
+            return news(at, "<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>")
+
+        def listens(name, pane=None):
+            """The key of /after-switch starts a turn in the session NAME."""
+            service.listens.add(processes[name].pid)
+            if pane:
+                panes[pane]["listens"] = True
+                (fake / "panes.json").write_text(json.dumps(panes))
+
+        def chords(pane):
+            log = [json.loads(line)["args"] for line in (fake / "log").read_text().splitlines()]
+            return [arguments[3:] for arguments in log if arguments[0] == "send-keys" and arguments[2] == pane]
+
+        def holds(name):
+            """Claude Code as it holds what the waiter of the session NAME gives it, once."""
+            for _ in range(400):
+                try:
+                    if os.read(readers[name], 65536):
+                        break
+                except BlockingIOError:
+                    pass
+                time.sleep(0.05)
+            else:
+                return
+            handed.append(name)
+            with open(project / f"{identifier(name)}.jsonl", "a") as handle:
+                handle.write(json.dumps(words(now_ms())) + "\n")
+            path = sessions / f"{processes[name].pid}.json"
+            path.write_text(json.dumps({**json.loads(path.read_text()), "statusUpdatedAt": now_ms()}))
+
+        after_switch, handed = [["C-x"], ["C-r"]], []
+        hook = words(now_ms() - 30000)
         session("held", failed(now_ms() - 60000), hook)
+        # The news of a subagent that stopped with it came last.
+        session("held-paned", failed(now_ms() - 60000), hook, news(now_ms() - 25000), pane="%11")
         session("held-busy", failed(now_ms() - 60000), hook, status="busy")
         session("answered", failed(now_ms() - 60000), hook, entry("assistant", now_ms() - 20000, "On it."))
+        session("asked-since", failed(now_ms() - 60000), hook, asked(now_ms() - 20000), failed(now_ms() - 19000))
+        listens("held")
+        listens("held-paned", "%11")
         run("save", "--model=opus", "--moved", f"--left={left}")
         got = told()
-        check("remote save --moved: a wake Claude Code held at a limit too, the session carries on", "held" in got)
+        check("remote save --moved: a wake Claude Code held at a limit, the session carries on by the key, in tmux and by the "
+              "root service outside it", chords("%11") == after_switch and letters("held") == ["r"]
+              and not {"held", "held-paned"} & got)
         check("remote save --moved: none where the wake's turn runs, or was answered",
-              not {"held-busy", "answered"} & got)
+              not {"held-busy", "answered"} & got and letters("held-busy") == letters("answered") == [])
+        check("remote save --moved: its waiter as before where a request went out since", "asked-since" in got
+              and letters("asked-since") == [])
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        told(CLAUDE_SWITCH_REMOTE_SOCKET=str(m.home.parent / "none.sock"))
+        check("remote restore: names a session held where no key reaches it",
+              [line for line in lines if line.startswith("held")] == ["held\theld"])
+        # The words of its waiter are held too: the key a moment later. The words of its hook alone, once they're held.
+        session("handed", failed(now_ms() - 60000))
+        session("held-since", failed(now_ms() - 3000), words(now_ms() + 1000))
+        session("starting", failed(now_ms() - 3000), words(now_ms() + 1000))
+        for name in ("handed", "held-since", "starting"):
+            listens(name)
+        run("save", "--model=opus", "--moved", f"--left={left}")
+        waits = threading.Thread(target=holds, args=("handed",), daemon=True)
+        waits.start()
+        # Its turn starts within the time it has.
+        starts = threading.Timer(1.5, lambda: (sessions / f"{processes['starting'].pid}.json").write_text(json.dumps(
+            {**json.loads((sessions / f"{processes['starting'].pid}.json").read_text()), "status": "busy"})))
+        starts.start()
+        got = told(CLAUDE_SWITCH_REMOTE_HOLD="2", **patient)
+        waits.join(timeout=10)
+        check("remote restore: the words of a waiter that Claude Code holds, then the key", handed == ["handed"]
+              and letters("handed") == ["r"])
+        check("remote restore: words a hook has just given, held, then the key and no others",
+              letters("held-since") == ["r"] and "held-since" not in got)
+        check("remote restore: neither where their turn starts in time", letters("starting") == [] and "starting" not in got)
+        session("woken-held", failed(now_ms() - 3000), words(now_ms() + 500))
+        session("woken-paned", failed(now_ms() - 3000), words(now_ms() + 500), pane="%12")
+        listens("woken-held")
+        listens("woken-paned", "%12")
+        run("woken", f"--session={identifier('woken-held')}")
+        run("woken", f"--session={identifier('woken-paned')}")
+        got = told(CLAUDE_SWITCH_REMOTE_HOLD="2", **patient)
+        check("remote woken: the words of its hook held, then the key", letters("woken-held") == ["r"] and got == set())
+        check("remote woken: the same in tmux", chords("%12") == after_switch)
 
         # An error of the account the machine went to is for the hook, which moves on from that one. One of a request that
         # was under way at the switch is of the account left.

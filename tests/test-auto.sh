@@ -461,6 +461,20 @@ hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "00000000-0000-400
 for _ in $(seq 100); do grep -q "menu is open" "$T/notify" && break; sleep 0.1; done
 check "a session at the menu of a limit, out of reach: woken, and named once" \
     '[ "$RC" -eq 2 ] && [ "$(grep -c "A usage limit.s menu is open in at the menu" "$T/notify")" = 1 ]'
+# At its prompt, Claude Code can hold the turn the words of the hook start. Nothing can press a key here, so the
+# notification says so.
+jq '. + {sessionId: "00000000-0000-4000-8000-00000000002d", status: "idle", name: "held at its prompt"} | del(.waitingFor)' \
+    "$HOME/.claude/sessions/$$.json" > "$T/session" && mv "$T/session" "$HOME/.claude/sessions/$$.json"
+{
+    head -n 3 "$T/transcript.jsonl" | jq -c 'if .isApiErrorMessage then .error = "rate_limit" else . end'
+    printf '{"type":"user","timestamp":"%s","origin":{"kind":"task-notification"},"message":{"role":"user","content":"Stop hook feedback"}}\n' \
+        "$(stamp $((SWITCHED_AT + 700)))"
+} > "$HOME/.claude/projects/-work/00000000-0000-4000-8000-00000000002d.jsonl"
+CLAUDE_SWITCH_REMOTE_SETTLE=1 CLAUDE_SWITCH_REMOTE_HOLD=1 \
+    hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "00000000-0000-4000-8000-00000000002d", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+for _ in $(seq 150); do grep -q "limit stopped held" "$T/notify" && break; sleep 0.1; done
+check "a session that Claude Code holds at its prompt, out of reach: woken, and named once" \
+    '[ "$RC" -eq 2 ] && [ "$(grep -c "A usage limit stopped held at its prompt" "$T/notify")" = 1 ]'
 rm -rf "$HOME/.claude/projects/-work"
 open_session
 # The date of Ubuntu 26.04 gives 690 for 69 ms, which put a request that went out 300 ms before the switch after it.

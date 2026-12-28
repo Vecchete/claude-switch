@@ -270,6 +270,13 @@ The session sends its request again, on the new account: a running session takes
 at its next request. Everything else claude-switch says while it switches goes to `~/.claude-accounts/.auto.log`,
 since Claude reads what the hook says.
 
+At a usage limit, Claude Code can hold the turn a hook starts: it first asks the API what the account has left. After
+the next limit of the same session it doesn't ask again for about 10 minutes, and starts no turn, whatever account the
+machine is on by then. The words then wait in the conversation. So claude-switch looks at the session it woke. When no
+request went out 8 seconds after the words, it presses the key of
+[`/after-switch`](switch.md#the-last-reply-again) there, which Claude Code takes for a message of yours. Where no key
+reaches the session, a notification names it: write in it, `continue` for instance, and it carries on.
+
 When several sessions meet the limit together, the first hook switches. The others see that their own request went
 out before the switch, on the account the machine left, so they only wake their session. The requests of a session's
 subagents fail with its own, and one wake does for them all. A session is woken 3 times in 10 minutes at most, so one

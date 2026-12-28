@@ -270,6 +270,10 @@ real services and apps:
   Claude Code of Yep Anywhere sent the request and got the error. Both write an `api-request` entry in the transcript as
   a request goes out, before its answer.
 - The same Claude Code with a pipe as its input: it read its keys from `/dev/tty`, and the terminal stayed its output
+- The same Claude Code, woken by a hook at a usage limit: it asked the API for the quota with a request of its own, then
+  started the turn. After the next limit of the same session, 5 minutes later, it asked nothing and started no turn, on
+  another account too, and the words of the hook stayed in the conversation. With 10 minutes of work between the two
+  limits it asked again. The key of `/after-switch` started the turn, and so did a message typed there.
 - The same Claude Code, once the API refused to renew the sign-in in use: it emptied both tokens in `.credentials.json`,
   kept the account in `.claude.json`, and ran the `StopFailure` hook with `authentication_failed` after that.
 - The same Claude Code with `-p`: it ended less than a second after a limit and killed its `StopFailure` hook, each time
