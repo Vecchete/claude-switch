@@ -101,7 +101,7 @@ DRAWN = 2.0
 STILL = 0.3
 LATE = 6.0
 STEADY = 1.0
-ATTACH = 5.0
+ATTACH = 15.0
 # strace on every thread of the session: its writes, each in full, every byte as \xNN, and nothing else.
 TRACE = ("-f", "-qq", "-xx", "-s", "1048576", "-e", "trace=write,writev", "-e", "signal=none", "-p")
 CALL = re.compile(r"(?:\[pid +\d+\] |\d+ +)?writev?\((\d+), ")

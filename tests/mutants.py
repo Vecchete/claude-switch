@@ -859,6 +859,10 @@ MUTANTS = [
     # stayed open for good (2026-12-28).
     ("menu-not-asked-about-again", "usage", "usage", '    if answer != "refused again":\n        return answer\n',
      "    return answer\n"),
+    # On a computer with a busy disk strace took longer than the 5 seconds it had, and the menu stayed (2026-12-28).
+    ("menu-given-up-at-the-first-slow-strace", "usage", "usage", "        if tries < REMOTE_TRIES:\n", "        if False:\n"),
+    ("menu-strace-can-not-read-asked-about-for-ever", "usage", "usage", "        if tries < REMOTE_TRIES:\n",
+     "        if True:\n"),
     ("menu-given-up-while-the-service-waits", "usage", "usage",
      '        answer = menu_from_root(entry, session)\n        if answer == "later":\n            return True\n',
      "        answer = menu_from_root(entry, session)\n"),

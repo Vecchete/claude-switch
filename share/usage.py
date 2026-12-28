@@ -1580,8 +1580,9 @@ def ask_root(entry, session, looked, words):
     """What the claude-switch-remote service answers to the request WORDS for the session of ENTRY, outside tmux, asked
     once each time the session starts waiting on a dialog of its own, LOOKED in ENTRY says for which it was. later where
     it has to be asked again: it does the same for a session every 20 seconds only, and the dialog of the next limit can
-    come sooner. None when it wasn't asked again, and out of reach when it doesn't answer."""
-    since, again = session.get("statusUpdatedAt"), f"{looked}_again"
+    come sooner, or strace, by which it reads the session, started too slowly on a busy computer, REMOTE_TRIES times in
+    all. None when it wasn't asked again, and out of reach when it doesn't answer."""
+    since, again, slow = session.get("statusUpdatedAt"), f"{looked}_again", f"{looked}_slow"
     if looked in entry and entry[looked] == since:
         return None
     if now_ms() < (entry.get(again) or 0):
@@ -1596,6 +1597,11 @@ def ask_root(entry, session, looked, words):
             answer = connection.makefile("rb").readline().decode("ascii", "replace").strip()
     except (OSError, TypeError, ValueError):
         return "out of reach"
+    if answer == "refused trace":
+        tries = 1 + (entry[slow][1] if (entry.get(slow) or [None])[0] == since else 0)
+        entry[slow] = [since, tries]
+        if tries < REMOTE_TRIES:
+            answer = "refused again"
     if answer != "refused again":
         return answer
     del entry[looked]

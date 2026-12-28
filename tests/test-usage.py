@@ -200,7 +200,8 @@ class RootService(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     a came with, and refuses the others, as for a session that isn't the foreground of its terminal. l leaves the menu
     of a usage limit in those of MENUS, finds another dialog elsewhere, and says nothing to one installed before it. In
     those of LIMITED_AGAIN the session went on and met its next limit by the time it answers: another menu is open. It
-    does the same for one of TIRED after so many requests only, as it does every 20 seconds."""
+    refuses one of TIRED first, with each of the answers there: again, as within 20 seconds, or trace, as where strace
+    starts too slowly."""
     daemon_threads = True
 
     def __init__(self, path, sessions):
@@ -232,9 +233,8 @@ class RootRequest(socketserver.StreamRequestHandler):
         record = self.server.sessions / f"{pid}.json"
         session = json.loads(record.read_text())
         self.server.requests.append((int(pid), start, session.get("status"), time.time(), letter))
-        if letter in "la" and self.server.tired.get(int(pid), 0) > 0:
-            self.server.tired[int(pid)] -= 1
-            self.wfile.write(b"refused again\n")
+        if letter in "la" and self.server.tired.get(int(pid)):
+            self.wfile.write(f"refused {self.server.tired[int(pid)].pop(0)}\n".encode())
             return
         if letter == "l":
             if not self.server.knows_menus:
@@ -902,7 +902,7 @@ def remote_checks(m, sessions):
         service.listens.update((pids["doubting"], pids["torn"]))
         service.questions.add(pids["doubting"])
         # The service answered another question there a moment ago.
-        service.tired[pids["doubting"]] = 1
+        service.tired[pids["doubting"]] = ["again"]
         service.unkept.add(pids["torn"])
         run("save")
         update("doubting", bridgeSessionId=None)
@@ -1834,12 +1834,17 @@ def carry_on_checks(m, sessions):
                 failed(now_ms() - 5000), status="waiting", waiting="dialog open")
         session("menu-twice", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
         session("menu-soon", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
-        service.menus.update(processes[name].pid for name in ("menu-service", "menu-twice", "menu-soon"))
+        session("menu-untraced", failed(now_ms() - 5000), status="waiting", waiting="dialog open")
+        service.menus.update(processes[name].pid for name in ("menu-service", "menu-twice", "menu-soon", "menu-untraced"))
         service.limited_again.add(processes["menu-twice"].pid)
-        service.tired[processes["menu-soon"].pid] = 2
+        service.tired[processes["menu-soon"].pid] = ["again", "trace"]
+        service.tired[processes["menu-untraced"].pid] = ["trace"] * 3
         run("save", "--model=opus", "--moved", f"--left={left}")
         got = told(CLAUDE_SWITCH_REMOTE_BACK="4", CLAUDE_SWITCH_REMOTE_AGAIN="1", **patient)
         asked_at = [request[3] for request in service.requests if request[0] == processes["menu-soon"].pid]
+        check("remote save --moved: names a session at the menu that strace can't read, after a few tries",
+              letters("menu-untraced")[:3] == ["l", "l", "l"] and "menu\tmenu-untraced" in lines
+              and "menu-untraced" not in got)
         check("remote save --moved: asked again until the service, which left another one lately, leaves the menu",
               letters("menu-soon") == ["l", "l", "l"] and "menu-soon" in got
               and all(later - sooner >= 1 for sooner, later in zip(asked_at, asked_at[1:])))
