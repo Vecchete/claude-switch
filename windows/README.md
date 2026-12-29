@@ -6,8 +6,8 @@ never run there for real yet, see [Status](#status) and [Not verified yet](#not-
 The port does what the Linux version does as of commit 137c693: the accounts and
 [gateway keys](../docs/gateway-keys.md), the long-lived tokens and their
 [backups](../docs/auto.md#a-long-lived-token-as-a-backup), the default model and the models of each account,
-[automatic switching](../docs/auto.md), and the [protocol](../docs/protocol.md) with `set`, `own` and `--dry-run`.
-The waiter of `share/wake.sh` has no counterpart yet. The port follows `bin/claude-switch` and the programs of
+[automatic switching](../docs/auto.md) with the waiter that brings a session back, and the
+[protocol](../docs/protocol.md) with `set`, `own` and `--dry-run`. It follows `bin/claude-switch` and the programs of
 `share/` function by function and keeps their messages. When the Linux version changes, the port changes with it:
 `windows/tests/run.sh` says on Linux whether it still behaves the same, and `windows\tests\run.ps1` checks on Windows
 what only Windows does. The service `claude-switch-remote` of Linux has no part on Windows, see
@@ -36,6 +36,7 @@ which go over to the next account.
 | The models of each account | `claude-switch.py`, `usage.py` | The 385 runs of the model sets dev-ai shares pass on Windows. With a real Claude Code 2.1.358 and 2.1.332 in a console, on a scratch profile, `/model` typed at the prompt kept a session on Sonnet through a switch to a gateway key and back, and `settings.json` got its own model back |
 | The protocol | `claude-switch.py`, `signin.py`, `install.ps1` | Every command answers with `--json` as [docs/protocol.md](../docs/protocol.md) says, each capability of the Linux version included. `tests/test-protocol.py`, the contract, passes against the port on Linux but for one check of the bash version's own lock. `login start` leads `claude auth login` on a pseudo console, with a stand-in claude so far. Not driven by a real program yet |
 | Automatic switching | `claude-switch.py`, `usage.py`, `hook.py`, the scheduled task `claude-switch-watch` | By its logs it moved the test machine 7 times from December 7 to 15, 4 of them by the watch, 2 of those off an account at its weekly limit. On 2026-12-29 a real Claude Code 2.1.358 and 2.1.332 met a weekly limit on a scratch profile, in a console, against a stand-in of the Anthropic API: the machine was on the next account 1.4 to 1.7 seconds after the request, and the session went on there by itself within 3 seconds. `claude -p`, which ends its hook 0.13 to 0.22 seconds after it started it, moved the machine 24 times out of 24 |
+| The waiter of a session | `wake.py`, `usage.py` | A real session stopped at a limit with no account left: once one had room, the watch moved the machine and the session went on a second later, through its waiter. It ends with its session. On a scratch profile too |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | By the log of the test machine, claude.ai followed two switches with its tabs reloaded, and three were left for Chrome to take up at its next start |
 | Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet |
 | Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. After a switch, the key that brings Remote Control back and the one that runs `/after-switch` are pressed in the console of each session, and a session that was given a name gets it back by a rename on claude.ai: with stand-in sessions in consoles of their own, and a stand-in endpoint. The offline profile above has no Remote Control, so neither key was pressed in a real session yet |
@@ -100,17 +101,19 @@ The places of the Linux version, under the user profile:
 | Linux | Windows | What |
 |---|---|---|
 | `~/.local/bin/claude-switch` | `%USERPROFILE%\.local\bin\claude-switch.cmd` | The command. `claude.exe` can be in that folder (the native installer) or in `%LOCALAPPDATA%\Microsoft\WinGet\Links` (winget), it only has to be in the `PATH` |
-| `~/.local/share/claude-switch/` | `%USERPROFILE%\.local\share\claude-switch\` | `claude-switch.py`, `hook.py`, which Claude Code runs, the helpers (`usage.py` and `signin.py` among them), `notify.ps1`, `completion.ps1`, the extension, the host manifest, and `version`, the commit `install.ps1` installed from |
+| `~/.local/share/claude-switch/` | `%USERPROFILE%\.local\share\claude-switch\` | `claude-switch.py`, `hook.py` and `wake.py`, which Claude Code runs, the helpers (`usage.py` and `signin.py` among them), `notify.ps1`, `completion.ps1`, the extension, the host manifest, and `version`, the commit `install.ps1` installed from |
 | `~/.claude/.credentials.json`, `~/.claude.json` | `%USERPROFILE%\.claude\.credentials.json`, `%USERPROFILE%\.claude.json` | The login and the account a switch moves |
 | `~/.claude/settings.json` | `%USERPROFILE%\.claude\settings.json` | Where the entries of a gateway key go, in its `env` |
 | `~/.claude/keybindings.json` | `%USERPROFILE%\.claude\keybindings.json` | Where Ctrl+X Ctrl+Q is bound to `/remote-control` and Ctrl+X Ctrl+R to `/after-switch`, beside the keys of the user |
 | `~/.claude/skills/after-switch/SKILL.md` | `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` | `/after-switch`, what each running session is asked after a switch, written when it isn't there |
-| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, each with an `id` that stays across renames, the gateway keys and long-lived tokens (`key_<name>.json`, a token with `backup_of`, the id of the account it backs up), `.own-env`, your own values of the gateway entries while a key is in use, the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.order` (an order of your own, UTF-8 with LF line ends), `.auto-5-hour`, `.usage\`, `.hold` (from an earlier version), `.switched`, `.woken\` and `.auto.log`, `.own-model` and `.model-written`, your own model while another one is in `settings.json` and the one claude-switch wrote, and `.remote.json`, the running sessions of the last switch |
+| `~/.claude-accounts/` | `%USERPROFILE%\.claude-accounts\` | The accounts, each with an `id` that stays across renames, the gateway keys and long-lived tokens (`key_<name>.json`, a token with `backup_of`, the id of the account it backs up), `.own-env`, your own values of the gateway entries while a key is in use, the saved sessions, the lock, `.task.log`, what automatic switching keeps: `.auto`, `.auto-order`, `.order` (an order of your own, UTF-8 with LF line ends), `.auto-5-hour`, `.usage\`, `.hold` (from an earlier version), `.switched`, `.woken\`, `.wake\`, a record of each waiter, and `.auto.log`, `.own-model` and `.model-written`, your own model while another one is in `settings.json` and the one claude-switch wrote, and `.remote.json`, the running sessions of the last switch |
 | `~/.claude-accounts/.group`, `.groups/proxy/`, `.flows/` | `%USERPROFILE%\.claude-accounts\.group`, `.groups\proxy\`, `.flows\` | The group the machine is on when it isn't `own`, the settings of the group `proxy`, kept as those of `own` are in the store itself, with `.last`, the account it was on when it left, and the sign-ins `login start` leads, a file each, with the code `login input` gives beside it until the sign-in typed it |
 | | `%USERPROFILE%\.claude-accounts\.desktop\<accountUuid>.web\` | The storage of Desktop's window as each account left it, from which what the account lost comes back |
 | The systemd timer `claude-switch-refresh` | The scheduled task `claude-switch-refresh` | 2 and 15 minutes after logon, then every 4 hours |
 | The systemd timer `claude-switch-watch` | The scheduled task `claude-switch-watch` | Every 5 minutes, turned on only while automatic switching is |
 | The `StopFailure` hook `~/.local/bin/claude-switch hook` | `pyw.exe -3 -I %USERPROFILE%\.local\share\claude-switch\hook.py hook`, a program and its arguments | What Claude Code runs when a turn ends on a limit |
+| The `SessionStart` and `Stop` hooks `~/.local/share/claude-switch/wake.sh` | `pyw.exe -3 -I %USERPROFILE%\.local\share\claude-switch\wake.py` | The waiter of each session, which claude-switch hands `/after-switch` |
+| The FIFO `.wake/<pid>-<start>.fifo` of a waiter | The pipe `\\.\pipe\claude-switch-wake-<pid>-<start>` | claude-switch to the waiter |
 | `NativeMessagingHosts/` of each Chrome | `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.lucasvecchete.claude_switch` | Where Chrome and Chrome Beta find the host |
 | `~/.config/Claude` | `%LOCALAPPDATA%\Claude-Data\claude_<package id>`, else `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude`, else `%APPDATA%\Claude` | The data of Claude Desktop. A folder Desktop moved out of keeps only a `.user-data-left.*` file and is skipped |
 | The bash completion | A line in each PowerShell profile | Tab completion |
@@ -206,13 +209,22 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - `keybindings.json` is read and written as UTF-8 with LF line ends. Windows can't replace a file marked
   read-only, so one marked that way stays as it is, `/remote-control` is typed at an empty prompt, and
   `/after-switch` goes nowhere.
-- `/after-switch` goes a few seconds after Remote Control is back and the model followed, or right after the switch
-  where neither was due: Ctrl+X Ctrl+R in the console of the session, text typed or not. `auto on` or the first
-  `remote save` writes the skill in `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` when it isn't there, as UTF-8
-  with LF line ends, and binds its key beside the other one. Whether it took, or the session was used meanwhile, shows
-  in `status` and `statusUpdatedAt` of the record of the session. A session of Desktop never gets it.
-- `share/wake.sh`, the waiter that hands a session `/after-switch` from inside, has no counterpart yet: only its key
-  does it.
+- `/after-switch` goes a few seconds after Remote Control is back and the model followed, or right after the
+  switch where neither was due: to the waiter of the session where one waits, else Ctrl+X Ctrl+R in its
+  console, text typed or not. `auto on` or the first `remote save` writes the skill in
+  `%USERPROFILE%\.claude\skills\after-switch\SKILL.md` when it isn't there, as UTF-8 with LF line ends, and
+  binds its key beside the other one. Whether it took, or the session was used meanwhile, shows in `status`
+  and `statusUpdatedAt` of the record of the session. A session of Desktop never gets it.
+- The waiter, `wake.py`, is the one of `share/wake.sh`: Claude Code runs it in the background at the start of each
+  session and at the end of each turn, and its exit 2 wakes the session with the words it was handed. On Windows it
+  waits on a named pipe, `claude-switch-wake-<pid>-<start>`, where Linux has a FIFO. One process alone can make a pipe
+  under its name, so a second waiter of the same session finds the first there and ends. It also waits on the handle
+  of its Claude Code, so it ends with it and looks at nothing meanwhile, where Linux looks every minute. That is a
+  `pythonw.exe` of about 20 MB for each open session, which takes no CPU while it waits. claude-switch counts the
+  words as handed over once the waiter answered. The pipe has the default security of a named pipe, so only you, the
+  administrators and the system write there, and nothing but `tell` and the words after it wakes the session. In a
+  session of Claude Desktop it ends at once, told by `CLAUDE_CODE_ENTRYPOINT` or by the folder of its Claude Code:
+  that session goes on with the login of Desktop, so waking it would only meet the limit again.
 - A session of Claude Desktop has no console to press a key in. When it loses Remote Control, the
   notification names it, as Linux names a session outside tmux it can't reach. So while such a session has
   Remote Control on, automatic switching doesn't go to a better claude.ai account as long as the account in
@@ -346,12 +358,13 @@ several suites at once:
 | `windows/tests/test-switch.py` | `claude-switch.py` | 69 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 287 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 279 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 283 passed |
+| `windows/tests/test-wake.py` | `wake.py`, `claude-switch.py` and `usage.py` | 33 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` and `signin.py` | 106 passed |
 | `windows/tests/test-prompt.py` | `claude-switch.py` | 47 passed |
 | `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 97 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
-| `windows/tests/test-install.ps1` | `install.ps1` | 40 passed |
+| `windows/tests/test-install.ps1` | `install.ps1` | 41 passed |
 | `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 79 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 
@@ -366,6 +379,7 @@ does:
 | `tests/test-keys.sh` | `claude-switch.py` | 270 passed |
 | `tests/test-usage.py` | `usage.py` | 385 passed |
 | `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 256 passed |
+| `tests/test-wake.sh` | `wake.py` and `usage.py` | 36 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` and `usage.py` | 89 passed, 2 failed |
 | `tests/test-switch-desktop.sh` | `claude-switch.py` | 20 passed |
@@ -375,7 +389,7 @@ does:
 | `tests/test-protocol.py` | `claude-switch.py` and `usage.py` | 289 passed, 1 failed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 64 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 286 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 206 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 209 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` | 105 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
 
@@ -390,9 +404,9 @@ What fails there is what the port does another way:
   on in the group another run put the machine in, passes.
 
 `windows/tests/mutants.py` breaks the guards of the port one at a time, in a copy: those only Windows needs, those of
-the gateway keys, of the models of an account, of automatic switching with its hook, of Remote Control
+the gateway keys, of the models of an account, of automatic switching with its hook and its waiter, of Remote Control
 after a switch, of the list, of the Tab completion and of `install.ps1`. Each suite first runs with nothing broken, laid
-out the same way: one that can't run there would take every guard for caught. On 2026-12-29 all 400 were caught, 287 on
+out the same way: one that can't run there would take every guard for caught. On 2026-12-29 all 416 were caught, 303 on
 the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04. On a loaded machine the
 one that sends Esc too often can pass.
 
@@ -404,7 +418,7 @@ ran on a copy of real Desktop data, from one account to the other and back: only
 and no setting was lost.
 
 The suites of `tests/` drive bash, symbolic links and `/proc`, so they stay on Linux, but for `test-model-sets.py`,
-which runs on both. On Windows, `test-switch.py`, `test-keys.py`, `test-models.py`, `test-auto.py`,
+which runs on both. On Windows, `test-switch.py`, `test-keys.py`, `test-models.py`, `test-auto.py`, `test-wake.py`,
 `test-protocol.py`, `test-prompt.py`, `test-desktop.py` and `test-chrome.py` take their place, with a scratch profile, a
 stand-in usage endpoint, gateway and Anthropic API, which answers a long-lived token with the headers of its limits, on
 the machine itself, a stand-in claude, stand-in processes that hold files the way Desktop does, and a pipe named after a

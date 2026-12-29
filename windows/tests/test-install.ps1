@@ -200,7 +200,7 @@ try {
     if ((Read-RealTasks) -ne $realTasks) {
         throw 'The install reached the scheduled tasks of this user: run windows\install.ps1 to put them back'
     }
-    foreach ($file in 'claude-switch.py', 'usage.py', 'hook.py', 'signin.py', 'desktop.py',
+    foreach ($file in 'claude-switch.py', 'usage.py', 'wake.py', 'hook.py', 'signin.py', 'desktop.py',
         'localstorage.py', 'chrome-host.py', 'chrome-host.cmd', 'notify.ps1', 'completion.ps1') {
         Check "install: $file, as in the checkout" {
             (Get-FileHash -LiteralPath (Join-Path $Share $file)).Hash -eq
@@ -239,7 +239,8 @@ try {
     Check 'auto on: the hooks run what was installed, the keys and the skill are there' {
         $hooks = (Read-Text "$Claude\settings.json" | ConvertFrom-Json).hooks
         $hooks.StopFailure[-1].hooks[0].args -contains "$Share\hook.py" -and
-        $hooks.Stop[0].hooks[0].command -eq 'mine' -and
+        $hooks.SessionStart[-1].hooks[0].args -contains "$Share\wake.py" -and
+        $hooks.Stop[-1].hooks[0].args -contains "$Share\wake.py" -and $hooks.Stop[0].hooks[0].command -eq 'mine' -and
         (Read-Text "$Claude\keybindings.json").Contains('after-switch') -and
         (Test-Path -LiteralPath "$Claude\skills\after-switch\SKILL.md") }
     Install

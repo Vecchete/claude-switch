@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Breaks one guard of the Windows port at a time, in a copy, and runs the Windows suite that must catch it. A mutant
-that stays green is a guard no test holds. Each suite first runs on its program as it is, laid out as a mutant is: where
-that fails, its mutants prove nothing. Each one undoes something only Windows does, seen on the PC on 09/11/2026, or a
-guard of the gateway keys, of automatic switching, of the list claude-switch opens and of their Tab completion, which
-tests/test-keys.sh, tests/test-auto.sh and tests/test-prompt.sh can't check on Windows, of the hook Claude Code runs, of
-the models of an account, and of install.ps1 with its -Remove. A suite stops at its first check that fails here
-(CLAUDE_SWITCH_FAIL_FAST). tests/mutants.py does the same for the Linux version. The suites end a stand-in Desktop only,
-never the real one: every run that could reach taskkill gets a fake one. desktop.py and localstorage.py are copied
-together, as desktop.py loads localstorage.py from its own folder. A mutant of completion.ps1 or of install.ps1 runs in
-a copy of the files its suite reads. Windows only.
+that stays green is a guard no test holds. Each suite first runs on its program as it is, laid out as a mutant is:
+where that fails, its mutants prove nothing. Each one undoes something only Windows does, seen on the PC on 09/11/2026,
+or a guard of the gateway keys, of automatic switching, of the list claude-switch opens and of their Tab completion,
+which tests/test-keys.sh, tests/test-auto.sh and tests/test-prompt.sh can't check on Windows, of the hook and the waiter
+Claude Code runs, of the models of an account, and of install.ps1 with its -Remove. A suite stops at its first check
+that fails here (CLAUDE_SWITCH_FAIL_FAST). tests/mutants.py does the same for the Linux version. The suites end a
+stand-in Desktop only, never the real one: every run that could reach taskkill gets a fake one. desktop.py and
+localstorage.py are copied together, as desktop.py loads localstorage.py from its own folder, and so are wake.py and
+usage.py. A mutant of completion.ps1 or of install.ps1 runs in a copy of the files its suite reads. Windows only.
 
 Usage: py -3 -I windows\\tests\\mutants.py [-j JOBS] [NAME...]
 """
@@ -30,9 +30,9 @@ WINDOWS = HERE.parent
 TARGETS = {"switch": WINDOWS / "claude-switch.py", "desktop": WINDOWS / "desktop.py",
            "localstorage": WINDOWS / "localstorage.py", "host": WINDOWS / "chrome-host.py",
            "completion": WINDOWS / "completion.ps1", "usage": WINDOWS / "usage.py", "hook": WINDOWS / "hook.py",
-           "install": WINDOWS / "install.ps1"}
+           "wake": WINDOWS / "wake.py", "install": WINDOWS / "install.ps1"}
 # The files a mutant of the first needs beside it.
-TOGETHER = {"desktop": ("localstorage",), "localstorage": ("desktop",)}
+TOGETHER = {"desktop": ("localstorage",), "localstorage": ("desktop",), "wake": ("usage",)}
 
 # (name, target, suite, text of the target, what replaces it)
 MUTANTS = [
@@ -1115,8 +1115,8 @@ MUTANTS = [
      "    while True:\n        try:\n            client = server.accept()\n"),
     ("second-host-gives-up", "host", "chrome",
      "        except PermissionError:\n            time.sleep(5)\n", "        except PermissionError:\n            raise\n"),
-    # What came to the Linux version since: a switch by hand turns automatic switching off, the hook as this version
-    # writes it, a request under way at the switch, and a sign-in that ended.
+    # What came to the Linux version since: a switch by hand turns automatic switching off, the hook and the waiter as
+    # this version writes them, a request under way at the switch, and a sign-in that ended.
     ("by-hand-keeps-switching", "switch", "auto",
      "    AUTO_FLAG.unlink(missing_ok=True)\n"
      "    HOLD.unlink(missing_ok=True)\n"
@@ -1137,6 +1137,12 @@ MUTANTS = [
     ("hook-errors-missed", "switch", "auto",
      '"rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown"',
      '"rate_limit|billing_error|authentication_failed|unknown"'),
+    ("waiter-not-written", "switch", "auto",
+     "    waiter = waiter_entry() if on else None\n",
+     "    waiter = None\n"),
+    ("waiter-left-by-auto-off", "switch", "auto",
+     "*((event, own_wake, waiter) for event in WAKE_EVENTS)):\n",
+     "*((event, own_wake, waiter) for event in (WAKE_EVENTS if on else ()))):\n"),
     ("limit-wait-not-written", "switch", "auto",
      "        env[LIMIT_WAIT] = LIMIT_WAIT_MS\n",
      "        pass\n"),
@@ -1178,6 +1184,53 @@ MUTANTS = [
      '        claude_reads.write(words + b"\\n")\n'
      "    return 2\n",
      "    return 0\n"),
+    # wake.py, the waiter of a session.
+    ("wake-any-word-wakes", "wake", "wake",
+     '    return words if head == "tell" and newline and words else None\n',
+     "    return words or head\n"),
+    ("wake-taken-unsaid", "wake", "wake",
+     '                    pipe.send_bytes(b"taken")\n',
+     ""),
+    ("wake-ends-at-the-first-word", "wake", "wake",
+     "        except (OSError, EOFError):\n",
+     "        except ZeroDivisionError:\n"),
+    ("wake-outlives-its-claude", "wake", "wake",
+     "    threading.Thread(target=end_with, args=(claude, start, base), daemon=True).start()\n",
+     ""),
+    ("wake-keeps-old-records", "wake", "wake",
+     "    except OSError:\n"
+     "        return None\n"
+     "    tidy()\n",
+     "    except OSError:\n"
+     "        return None\n"),
+    ("wake-tidies-the-living", "wake", "wake",
+     "        if pid.isdigit() and USAGE.started_at(int(pid)) != start:\n",
+     "        if pid.isdigit():\n"),
+    ("wake-record-left", "wake", "wake",
+     "    leave(base)\n"
+     "    with open(2,",
+     "    with open(2,"),
+    ("wake-session-of-before-kept", "wake", "wake",
+     '"sessionId": hook.get("session_id")',
+     '"sessionId": hook.get("session_id") if not base.with_name(f"{base.name}.json").exists() else "s1"'),
+    ("wake-in-a-print-run", "wake", "wake",
+     '    if attended == "1":\n',
+     "    if attended:\n"),
+    ("wake-not-in-a-streamed-session", "wake", "wake",
+     "    if streamed and partial:\n"
+     "        return True\n",
+     ""),
+    ("wake-in-desktop-by-its-word", "wake", "wake",
+     '    if WINDOWS and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "claude-desktop":\n'
+     "        return None\n",
+     ""),
+    ("wake-in-desktop-by-its-program", "wake", "wake",
+     "        if DESKTOP_PROGRAM.search(program) if WINDOWS \\\n",
+     "        if False if WINDOWS \\\n"),
+    ("wake-without-a-store", "wake", "wake",
+     "    if not USAGE.STORE.is_dir():\n"
+     "        return 0\n",
+     ""),
     # The menu of a usage limit, in a console of Windows.
     ("menu-left-on-any-row", "usage", "auto",
      '    return len(chosen) == 1 and re.fullmatch(rf"(?:\\d+\\. )?{re.escape(MENU_STOP)}", chosen[0]) is not None\n',
@@ -1218,6 +1271,9 @@ MUTANTS = [
      "            if ($LASTEXITCODE -eq 0 -and -not $below) {\n", "            if ($LASTEXITCODE -eq 0) {\n"),
     ("version-changes-unsaid", "install", "powershell", '                        return "$commit-dirty"\n',
      "                        return [string]$commit\n"),
+    ("install-without-the-waiter", "install", "install",
+     "'hook.py', 'wake.py', 'usage.py',",
+     "'hook.py', 'usage.py',"),
     ("remove-with-its-hooks-left", "install", "install",
      "        if (Test-HooksLeft) {\n"
      "            Write-Refusal (",
@@ -1258,6 +1314,8 @@ def command(suite, files):
                 str(files["hook"])]
     if suite in ("protocol", "models"):
         return [sys.executable, "-I", str(HERE / f"test-{suite}.py"), str(files["switch"])]
+    if suite == "wake":
+        return [sys.executable, "-I", str(HERE / "test-wake.py"), str(files["wake"]), str(files["usage"])]
     if suite == "prompt":
         return [sys.executable, "-I", str(HERE / "test-prompt.py"), str(files["switch"])]
     if suite == "desktop":

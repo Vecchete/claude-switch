@@ -282,8 +282,9 @@ if (($env:Path -split ';') -notcontains $Bin) {
 }
 
 Install-File (Join-Path $Windows 'claude-switch.cmd') (Join-Path $Bin 'claude-switch.cmd')
-# hook.py is the hook claude-switch auto on writes in ~\.claude\settings.json: there before the program that writes it.
-foreach ($file in 'hook.py', 'usage.py', 'claude-switch.py', 'chrome-host.py', 'chrome-host.cmd',
+# hook.py and wake.py are the hooks claude-switch auto on writes in ~\.claude\settings.json: there before the program
+# that writes them.
+foreach ($file in 'hook.py', 'wake.py', 'usage.py', 'claude-switch.py', 'chrome-host.py', 'chrome-host.cmd',
     'desktop.py', 'localstorage.py', 'signin.py', 'notify.ps1', 'completion.ps1') {
     Install-File (Join-Path $Windows $file) (Join-Path $Share $file)
 }

@@ -1,5 +1,5 @@
 # Runs the Windows suites of the port on the PC, several at the same time: the smoke tests, the gateway keys, the models
-# of each account, automatic switching, the protocol with --json and its sign-in on a pseudo
+# of each account, automatic switching, the waiter of a session, the protocol with --json and its sign-in on a pseudo
 # console, the list in a console, the Desktop and Chrome branches, the install, the PowerShell checks, in Windows
 # PowerShell and in PowerShell 7 when it is installed, and the cases of model sets of tests\. They use scratch profiles,
 # stand-in processes, consoles with no window and a pipe of their own, and never touch the real accounts, the scheduled
@@ -22,7 +22,7 @@ function Add-Suite([string]$Name, [string]$Program, [string]$Arguments) {
 Add-Suite 'auto' 'py.exe' "-3 -I `"$PSScriptRoot\test-auto.py`""
 Add-Suite 'model-sets' 'py.exe' ("-3 -I `"$Repo\tests\test-model-sets.py`" `"$Repo\windows\claude-switch.py`" " +
     "`"$Repo\windows\usage.py`"")
-foreach ($name in 'keys', 'prompt', 'protocol', 'models', 'switch', 'desktop', 'chrome') {
+foreach ($name in 'keys', 'prompt', 'protocol', 'models', 'wake', 'switch', 'desktop', 'chrome') {
     Add-Suite $name 'py.exe' "-3 -I `"$PSScriptRoot\test-$name.py`""
 }
 foreach ($name in 'install', 'powershell') {

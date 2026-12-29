@@ -240,7 +240,9 @@ try:
                "sys.exit(int(os.environ.get('FAKE_DESKTOP_QUIT', '0')) if sys.argv[1] == 'quit' else 0)\n")
     shutil.copy2(USAGE_PY, share / "usage.py")
     (share / "usage.py").chmod(0o755)
-    # The program of the hook, as install.ps1 puts it there.
+    # The programs of the hooks, as install.ps1 and install.sh put them there.
+    waiter_file = share / ("wake.py" if WINDOWS else "wake.sh")
+    shutil.copy2(HERE.parent / "wake.py" if WINDOWS else HERE.parent.parent / "share" / "wake.sh", waiter_file)
     if WINDOWS:
         shutil.copy2(HOOK_PY, share / "hook.py")
         shutil.copy2(SCRIPT, share / "claude-switch.py")
@@ -319,6 +321,12 @@ try:
     def limit_wait():
         """How long a request may wait for the reset of a limit, in a program that has Claude Code wait one out."""
         return read(settings).get("env", {}).get("CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS")
+
+    def waiters(event):
+        """The entries of claude-switch's waiter for EVENT in settings.json."""
+        return [entry for entry in read(settings).get("hooks", {}).get(event, [])
+                if any(waiter_file.name in part for hook in entry["hooks"]
+                       for part in (hook["command"], *hook.get("args", [])))]
 
     def refused(stem):
         return usage_file(stem, refused=True).exists()
@@ -461,6 +469,17 @@ try:
           and handler.get("timeout") == 120)
     check("auto on: on the errors a switch can help", read(settings)["hooks"]["StopFailure"][-1]["matcher"]
           == "rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown")
+    # The waiter of each session: started with it and at the end of each of its turns, for a week.
+    started = waiters("SessionStart")
+    check("auto on: the waiter at the start of each session, in the background, for a week, waking it",
+          len(started) == 1 and "matcher" not in started[0] and len(started[0]["hooks"]) == 1
+          and started[0]["hooks"][0]["asyncRewake"] is True and started[0]["hooks"][0]["timeout"] == 604800)
+    if WINDOWS:
+        check("auto on: the waiter runs Python, with no shell between and no console window",
+              started[0]["hooks"][0]["command"] == handler["command"]
+              and started[0]["hooks"][0]["args"][-2:] == ["-I", str(share / "wake.py")])
+    check("auto on: and at the end of each turn, after the other hooks", waiters("Stop") == started
+          and read(settings)["hooks"]["Stop"][-1] == started[0])
     check("auto on: no request waits out a limit, in a program that has Claude Code do so", limit_wait() == "60000")
     keys = read(claude_dir / "keybindings.json")["bindings"][0]["bindings"]
     check("auto on: the keys and /after-switch are there before a session needs them",
@@ -496,8 +515,8 @@ try:
     result = run("watch")
     check("watch, no session: nothing read", result.returncode == 0 and len(Server.requests) == count
           and live_access() == "U-token")
-    # The hook of an older claude-switch, brought up to date by the watch, with no session open: the errors it runs on,
-    # and the wait at a limit, which stays where the user set another one.
+    # The hooks of an older claude-switch, brought up to date by the watch, with no session open: its waiter's, taken
+    # out here, the errors its hook runs on, and the wait at a limit, which stays where the user set another one.
     before = settings.read_bytes()
     # auto off takes the wait at a limit out with its hooks, but not one of the user's. In a copy of the profile.
     aside = root / "off-home"
@@ -510,6 +529,8 @@ try:
     check("auto off: a wait of the user's stays", len(data["hooks"]["StopFailure"]) == 1
           and data["env"].get("CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS") == "21600000")
     data = read(settings)
+    data["hooks"].pop("SessionStart")
+    data["hooks"]["Stop"] = [entry for entry in data["hooks"]["Stop"] if entry not in waiters("Stop")]
     data["hooks"]["StopFailure"][-1]["matcher"] = "rate_limit"
     if WINDOWS:
         data["hooks"]["StopFailure"][-1]["hooks"][0]["args"][-2] = str(share / "claude-switch.py")
@@ -576,7 +597,7 @@ try:
           and not (store / ".hold").exists() and off.format("a@example.com") in result.stdout.splitlines())
     check("by hand: the time of the switch, for the hook",
           int((store / ".switched").read_text(encoding="utf-8")) > now() - 30000)
-    check("by hand: the hooks and the watch go", not own_hooks()
+    check("by hand: the hooks and the watch go", not own_hooks() and not waiters("SessionStart") and not waiters("Stop")
           and limit_wait() is None and log("watch").splitlines()[-1].rstrip().endswith(
               "/DISABLE" if WINDOWS else "--user disable --now claude-switch-watch.timer"))
     Server.answers[("/api/oauth/usage", "A-token")] = (200, week(100, now() + 3 * DAY, 10))
@@ -2007,6 +2028,8 @@ try:
     check("auto off: only the hook of claude-switch goes",
           [entry["hooks"][0]["command"] for entry in read(settings)["hooks"]["StopFailure"]] == ["other-failure"]
           and read(settings)["hooks"]["Stop"][0]["hooks"][0]["command"] == "other-stop")
+    check("auto off: the waiter's hooks go too, and nothing empty is left of them",
+          len(read(settings)["hooks"]["Stop"]) == 1 and "SessionStart" not in read(settings)["hooks"])
     check("auto off: the wait at a limit goes with the hooks, the rest of env stays",
           limit_wait() is None and read(settings)["env"]["ENABLE_TOOL_SEARCH"] == "true")
     if WINDOWS:
