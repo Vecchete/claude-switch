@@ -453,7 +453,7 @@ report a problem.
 | jq | 1.6 and 1.7 |
 | Chrome | Chrome Beta 155 |
 | Claude Desktop | 4.4212.0, the Linux beta from Anthropic's apt repository |
-| Windows port | Windows 11 with Claude Code 2.1.302, Chrome 156 and Claude Desktop 4.23118.0 |
+| Windows port | Windows 11 with Claude Code 2.1.302, 2.1.332 and 2.1.358, Chrome 156 and Claude Desktop 4.23118.0 |
 
 A newer version may work as well. When it doesn't, please open an issue with the versions you run.
 

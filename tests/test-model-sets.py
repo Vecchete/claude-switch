@@ -15,7 +15,8 @@ is a claude.ai account or a long-lived token whose week is used up, a gateway ke
 Anthropic API key a session found out of credit; a signed-out one is a claude.ai account whose sign-in ended or a
 token the API refused, a refused one an account a session met a limit on. The events: check is the timer's watch,
 refused the hook Claude Code runs on a limit, use a switch by hand, rotation auto on --now or auto off, order an order
-of your own, default set ID --field default_model=..., enter group use of the group from the other one."""
+of your own, default set ID --field default_model=..., enter group use of the group from the other one. It runs on
+Windows too, where SCRIPT and USAGE are the ones of windows/."""
 import concurrent.futures
 import json
 import os
@@ -26,7 +27,11 @@ import sys
 import tempfile
 import time
 
+WINDOWS = os.name == "nt"
 SCRIPT, USAGE = (pathlib.Path(argument).resolve() for argument in sys.argv[1:3])
+# A program of Python needs it named on Windows, and would open a console of its own.
+RUN = [sys.executable, "-I", str(SCRIPT)] if WINDOWS else [str(SCRIPT)]
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
 TESTS = pathlib.Path(__file__).resolve().parent
 CASES = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else TESTS / "fixtures" / "model_sets" / "cases.json"
 FAR = 4102444800000
@@ -38,15 +43,20 @@ T = pathlib.Path(tempfile.mkdtemp(prefix="claude-switch-model-sets."))
 BIN = T / "bin"
 BIN.mkdir()
 # claude answers what a switch may ask it; the timer and the desktop are stand-ins, the notices a log in the HOME.
-(BIN / "claude").write_text('#!/bin/sh\n[ "$1 $2" != "auth status" ] || echo \'{"loggedIn": true}\'\nexit 0\n')
-(BIN / "systemctl").write_text("#!/bin/sh\nexit 0\n")
-(BIN / "notify-send").write_text('#!/bin/sh\nprintf "%s\\t" "$@" >> "$HOME/notices"\nprintf "\\n" >> "$HOME/notices"\n')
+if WINDOWS:
+    (BIN / "claude.cmd").write_text('@if "%1 %2"=="auth status" echo {"loggedIn": true}\n@exit /b 0\n')
+    (BIN / "schtasks.cmd").write_text("@exit /b 0\n")
+else:
+    (BIN / "claude").write_text('#!/bin/sh\n[ "$1 $2" != "auth status" ] || echo \'{"loggedIn": true}\'\nexit 0\n')
+    (BIN / "systemctl").write_text("#!/bin/sh\nexit 0\n")
+    (BIN / "notify-send").write_text('#!/bin/sh\nprintf "%s\\t" "$@" >> "$HOME/notices"\n'
+                                     'printf "\\n" >> "$HOME/notices"\n')
 for tool in BIN.iterdir():
     tool.chmod(0o755)
 BASE_ENV = {name: value for name, value in os.environ.items()
             if not name.startswith(("CLAUDE", "ANTHROPIC", "TMUX")) and name not in ("HOME", "PATH")}
 # Nothing reaches the Anthropic API or a gateway: every reading is fresh, and a request fails at once.
-BASE_ENV.update(PATH=f"{BIN}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1",
+BASE_ENV.update(PATH=f"{BIN}{os.pathsep}{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1",
                 CLAUDE_SWITCH_ANTHROPIC_URL="http://127.0.0.1:9")
 SECRETS = set()
 OUTPUTS = []
@@ -54,8 +64,10 @@ OUTPUTS = []
 
 def claude_switch(home, *arguments, stdin=""):
     """claude-switch ARGUMENTS in HOME: its exit status and what it printed, with its answer when --json is among them."""
-    result = subprocess.run([str(SCRIPT), *arguments], input=stdin, capture_output=True, text=True, timeout=120,
-                            cwd="/", env={**BASE_ENV, "HOME": str(home)})
+    folders = {"USERPROFILE": str(home), "APPDATA": str(home / "roaming"), "LOCALAPPDATA": str(home / "local")}
+    result = subprocess.run([*RUN, *arguments], input=stdin, capture_output=True, encoding="utf-8", timeout=120,
+                            cwd="/", env={**BASE_ENV, "HOME": str(home), **(folders if WINDOWS else {})},
+                            creationflags=NO_WINDOW)
     OUTPUTS.append(result.stdout + result.stderr)
     answer = None
     if "--json" in arguments:
@@ -222,7 +234,7 @@ def build(case, group, templates):
         names["Elsewhere"] = source.name
     folder = store if group == "own" else store / ".groups" / group
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    (folder / ".order").write_text("".join(f"{names[entry['id']]}\n" for entry in listed["entries"]))
+    (folder / ".order").write_bytes("".join(f"{names[entry['id']]}\n" for entry in listed["entries"]).encode())
     if listed.get("learned"):
         private(store / ".anthropic.json", dict(listed["learned"]))
     status, said, _ = claude_switch(home, "use", listed["in_use"])

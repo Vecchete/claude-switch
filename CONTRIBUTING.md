@@ -83,9 +83,9 @@ The body says why, when the subject doesn't.
 
 ## The Windows port
 
-`windows/` follows `bin/claude-switch`, `share/chrome-host.py` and `share/desktop.py`. A change to one of
-those should reach the port too, or the pull request should say that it doesn't. `windows/tests/run.sh`
-runs the Linux suites against the port, on Linux.
+`windows/` follows `bin/claude-switch`, `install.sh` and the programs of `share/`. A change to one of those should
+reach the port too, or the pull request should say that it doesn't. `windows/tests/run.sh` runs the Linux suites
+against the port, on Linux, and `windows\tests\run.ps1` its own on Windows.
 
 ## Pull requests
 

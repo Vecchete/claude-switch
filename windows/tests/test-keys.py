@@ -7,6 +7,7 @@ hold, and names that differ only by case. They run on Windows, where tests/test-
 Usage: test-keys.py [SCRIPT], windows/claude-switch.py by default."""
 import contextlib
 import csv
+import datetime
 import hashlib
 import json
 import os
@@ -35,6 +36,8 @@ def check(name, condition):
     else:
         failures.append(name)
         print("FAIL", name)
+        if os.environ.get("CLAUDE_SWITCH_FAIL_FAST"):
+            sys.exit(1)
 
 
 def write(path, data):
@@ -469,9 +472,9 @@ try:
     run("key", "remove", "gw1")
     check("the key in use removed: the login's opus", model_of() == "opus")
 
-    # Running sessions follow too, at their prompt: each switch that leaves a key for a login, or moves between logins,
-    # has the usage helper remember them with the model settings.json had before, for claude-switch remote to move each
-    # one off the gateway's model. A switch to a key leaves them alone. A stand-in of the helper logs what it's asked.
+    # Running sessions follow too, at their prompt: each switch, to a login, a long-lived token or a key, has the usage
+    # helper remember them with the model settings.json had before, and the key it went to, for claude-switch remote to
+    # keep each one's model under that account's name. A stand-in of the helper logs what it's asked.
     fresh("model-follow")
     asked = P.home / "helper.log"
     (P.home / ".local" / "share" / "claude-switch").mkdir(parents=True, exist_ok=True)
@@ -482,20 +485,47 @@ try:
     def asks(line):
         return asked.read_text().splitlines().count(line) if asked.exists() else 0
 
+    def remote_asks():
+        """What the helper was asked about the sessions, but the look at Claude Desktop only Windows takes."""
+        return [line for line in asked.read_text().splitlines()
+                if line.startswith("remote ") and line != "remote desktop"] if asked.exists() else []
+
+    file_a, file_b = P.store / "a@example.com_org-of-a.json", P.store / "b@example.com_org-of-b.json"
     set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5[1m]"))
     run("a@example.com")
     check("a key left for the login: the sessions remembered to follow, with the model before",
-          asks("remote save --model=vertex_ai/claude-opus-5-5[1m]") == 1)
+          asks(f"remote save --model=vertex_ai/claude-opus-5-5[1m] --moved --left={key('gw1')}") == 1
+          and "--by-hand" not in asked.read_text())
     asked.unlink(missing_ok=True)
     run("b@example.com")
     check("between two logins: remembered too, here with the model of a login",
-          asks("remote save --model=opus[1m]") == 1 and asks("remote save") == 1)
+          asks(f"remote save --model=opus[1m] --moved --left={file_a}") == 1 and asks("remote save") == 1)
     asked.unlink(missing_ok=True)
     run("gw1")
-    check("to a key: nothing to follow", "--model" not in (asked.read_text() if asked.exists() else ""))
+    check("to a key that keeps the model: remembered to follow too, with the key",
+          asks(f"remote save --model=opus[1m] --account={key('gw1')} --moved --left={file_b}") == 1)
+    run("set", "gw2", "--field", "default_model=openai/gpt-6.2-sol")
+    asked.unlink(missing_ok=True)
+    run("use", "gw2")
+    check("from a key to a key of another model: remembered once, with the model before and the key",
+          asks(f"remote save --model=opus[1m] --account={key('gw2')} --moved --left={key('gw1')}") == 1
+          and asked.read_text().count("--model") == 1)
+    # A long-lived token too, but for Remote Control, which can't run on one: the sessions that have it are set aside
+    # before the switch, and those with work to carry on remembered after it.
+    run("key", "add", "ftok", token="sk-ant-oat01-F-secret\n")
+    run("b@example.com")
+    asked.unlink(missing_ok=True)
+    run("ftok")
+    check("to a long-lived token: Remote Control set aside, then the sessions remembered to follow and carry on",
+          [line for line in remote_asks() if line.split()[1] in ("aside", "save")]
+          == ["remote aside", f"remote save --model=opus[1m] --moved --left={file_b}"])
+    asked.unlink(missing_ok=True)
+    run("ftok")
+    check("the same token again: nothing remembered", not remote_asks())
+    run("gw1")
     set_env(lambda data: data.pop("model", None))
     run("key", "remove", "gw1")
-    check("the key in use removed: remembered, with no model before", asks("remote save --model=") == 1)
+    check("the key in use removed: remembered, with no model before", asks("remote save --model= --moved") == 1)
     (P.home / ".local" / "share" / "claude-switch" / "usage.py").unlink()
 
     # A gateway key has no sign-in.
@@ -898,9 +928,9 @@ try:
           in text)
     check("a, t: kept as a long-lived token, whatever it starts with", "RUN key add tk1 --token\n" in text
           and kept == {"CLAUDE_CODE_OAUTH_TOKEN": "tk1-secret"} and "Kept the long-lived token tk1" in text)
-    check("a, t: its row says token, and no sign-in end",
-          any(re.search(r"\) tk1 +long-lived token +token ", line) for line in text.splitlines())
-          and not any(re.search(r"\) tk1 .*until", line) for line in text.splitlines()))
+    until = datetime.datetime.fromtimestamp(read(key("tk1"))["valid_until"] / 1000).strftime("%d/%m/%Y")
+    check("a, t: its row says token, and until when it works, a year from now",
+          any(re.search(rf"\) tk1 +long-lived token +token .*until {until}", line) for line in text.splitlines()))
     check("a, t: prints no token", no_secret(text))
     text = answered(["a"], "T", "gw1")
     check("a, t, a name already used: refused at once", "Another account is already called gw1." in text
@@ -1175,9 +1205,10 @@ try:
           in result.stdout.splitlines())
     before = key("maxtok").read_bytes()
     result = run("backup", "maxtok", "--of", "a@example.com")
-    check("backup --of the account it backs up already: nothing changed, and said", result.returncode == 0
+    check("backup --of the account it backs up already: nothing changed", result.returncode == 0
           and key("maxtok").read_bytes() == before
-          and "maxtok backs up a@example.com already, nothing changed." in result.stdout.splitlines())
+          and "maxtok backs up a@example.com now: it comes right after it, and takes its place when its sign-in ends."
+          in result.stdout.splitlines())
     run("rename", "a@example.com", "max")
     check("ids: a rename keeps the id, so the backup still names its account",
           read(a_file).get("id") == id_a and read(key("maxtok")).get("backup_of") == id_a)
@@ -1185,14 +1216,20 @@ try:
     check("backup --of another account: backs up that one now", read(key("maxtok")).get("backup_of") == id_b
           and "maxtok backs up b@example.com now: it comes right after it, and takes its place when its sign-in ends."
           in result.stdout.splitlines())
+    run("maxtok")
+    kept = read(P.credentials)["claudeAiOauth"]
+    check("token kept as a backup: its login names the plan of that account, which claude takes its default model from",
+          [kept.get("accessToken"), kept.get("refreshToken"), kept.get("subscriptionType"), "rateLimitTier" in kept]
+          == ["sk-ant-oat01-B1-secret", None, "pro", False] and marked("maxtok"))
+    run("gw1")
     result = run("backup", "maxtok", "--none")
     check("backup --none: backs up no account", "backup_of" not in read(key("maxtok"))
           and "maxtok backs up no account now." in result.stdout.splitlines())
     before = key("maxtok").read_bytes()
     result = run("backup", "maxtok", "--none")
-    check("backup --none of a token that backs up none: nothing changed, and said", result.returncode == 0
+    check("backup --none of a token that backs up none: nothing changed", result.returncode == 0
           and key("maxtok").read_bytes() == before
-          and "maxtok backs up no account already, nothing changed." in result.stdout.splitlines())
+          and "maxtok backs up no account now." in result.stdout.splitlines())
     result = run("backup", "b@example.com", "--of", "max")
     check("backup with a claude.ai account: refused, only a long-lived token backs up", result.returncode == 1
           and "b@example.com is no long-lived token: only one backs up a claude.ai account, nothing changed." in result.stderr)

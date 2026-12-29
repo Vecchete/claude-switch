@@ -8,12 +8,17 @@ Run it again after any change in the checkout: it copies what differs and leaves
     powershell -ExecutionPolicy Bypass -File windows\install.ps1           install
     powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Check    say what differs from this checkout,
                                                                             change nothing, fail when something does
+    powershell -ExecutionPolicy Bypass -File windows\install.ps1 -Remove   take claude-switch out again: what the
+                                                                            install put in place, and the hooks, the
+                                                                            keys and the skill it wrote in ~\.claude.
+                                                                            Claude Code stays on the account it's on
 
 The places are the ones of the Linux version, under the user profile: ~\.local\bin\claude-switch.cmd next to
 claude.exe, and ~\.local\share\claude-switch for the rest. It also registers the Chrome host for this user, the
 claude-switch-refresh task, the claude-switch-watch task of automatic switching and the Tab completion in the
 PowerShell profiles. The accounts, the saved sessions and every login stay in ~\.claude-accounts, never in this
-checkout.
+checkout. The commit it installs from goes in ~\.local\share\claude-switch\version, with -dirty when the checkout has
+changes, which claude-switch protocol --json gives as its version.
 
 It needs Python 3 with its py launcher (winget install Python.Python.3.12) and Claude Code. It works in Windows
 PowerShell 5.1 and in PowerShell 7, and needs no administrator.
@@ -22,10 +27,19 @@ Ran on the PC on 09/11/2026 from a terminal outside Claude Desktop: the second r
 nothing that differs. From a Claude Desktop session the registry key would land in the app's container, out of Chrome's
 reach.
 #>
-param([switch]$Check)
+param([switch]$Check, [switch]$Remove)
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+
+function Write-Refusal([string]$What) {
+    [Console]::Error.WriteLine($What)
+}
+
+if ($Check -and $Remove) {
+    Write-Refusal 'Usage: install.ps1 [-Check | -Remove]'
+    exit 2
+}
 
 $Windows = $PSScriptRoot
 $Root = Split-Path -Parent $Windows
@@ -34,10 +48,14 @@ $Share = Join-Path $HOME '.local\share\claude-switch'
 $Store = Join-Path $HOME '.claude-accounts'
 $HostName = 'com.lucasvecchete.claude_switch'
 $HostManifestPath = Join-Path $Share "$HostName.json"
+$HostKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
 $TaskName = 'claude-switch-refresh'
 $WatchName = 'claude-switch-watch'
-$Documents = [Environment]::GetFolderPath('MyDocuments')
-# Windows PowerShell 5.1 and PowerShell 7 each read a profile of their own.
+# Windows PowerShell 5.1 and PowerShell 7 each read a profile of their own there. CLAUDE_SWITCH_DOCUMENTS puts them under
+# a scratch folder, for the tests.
+$Documents = if ($env:CLAUDE_SWITCH_DOCUMENTS) { $env:CLAUDE_SWITCH_DOCUMENTS } else {
+    [Environment]::GetFolderPath('MyDocuments')
+}
 $Profiles = @((Join-Path $Documents 'WindowsPowerShell\profile.ps1'), (Join-Path $Documents 'PowerShell\profile.ps1'))
 $ProfileLine = ". `"$Share\completion.ps1`""
 
@@ -76,6 +94,39 @@ function Install-Text([string]$Text, [string]$Target) {
     }
 }
 
+# The commit this checkout is at, -dirty when it has changes, which claude-switch protocol gives as its version, as
+# install.sh writes it. An archive git made of a commit, which has no .git, holds its commit in share\version, which git
+# archive writes there. unknown when neither says. Git's words go nowhere: a checkout without git says the same.
+function Get-Version {
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+            # Empty at the top of a checkout, else the folder below it. The path of the top wouldn't do: the git of
+            # MobaXterm or Cygwin, which their shells have first in the PATH, says /drives/c or /cygdrive/c.
+            $below = & git -C $Root rev-parse --show-prefix 2>$null
+            if ($LASTEXITCODE -eq 0 -and -not $below) {
+                $commit = & git -C $Root rev-parse --verify --quiet HEAD 2>$null
+                if ($LASTEXITCODE -eq 0 -and $commit -match '^[0-9a-f]+$') {
+                    $changes = & git -C $Root status --porcelain 2>$null
+                    if ($changes) {
+                        return "$commit-dirty"
+                    }
+                    return [string]$commit
+                }
+            }
+        }
+    } catch {
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    $line = Get-Content -LiteralPath (Join-Path $Root 'share\version') -TotalCount 1 -ErrorAction SilentlyContinue
+    if ($line -match '^[0-9a-f]+$') {
+        return [string]$line
+    }
+    'unknown'
+}
+
 # The id Chrome gives the extension, from the key in its manifest.
 function Get-ExtensionId {
     $manifest = Get-Content -LiteralPath (Join-Path $Root 'share\chrome-extension\manifest.json') -Raw -Encoding UTF8 |
@@ -85,7 +136,141 @@ function Get-ExtensionId {
     -join ($hex.ToCharArray() | ForEach-Object { [char](97 + [Convert]::ToInt32([string]$_, 16)) })
 }
 
+# Whether Claude Code's settings.json still runs claude-switch. One that isn't JSON counts by its text.
+function Test-HooksLeft {
+    $settings = Join-Path $HOME '.claude\settings.json'
+    if (-not (Test-Path -LiteralPath $settings)) {
+        return $false
+    }
+    $text = [System.IO.File]::ReadAllText($settings)
+    try {
+        $data = $text | ConvertFrom-Json
+    } catch {
+        return $text.Contains('claude-switch')
+    }
+    $hooks = if ($data) { $data.PSObject.Properties['hooks'] } else { $null }
+    [bool]($hooks -and "$(ConvertTo-Json $hooks.Value -Depth 20 -Compress)".Contains('claude-switch'))
+}
+
+# Takes the line this adds out of the PowerShell profile at PATH, whatever its encoding, and the file, with a folder it
+# leaves empty, once nothing else is in it. Latin-1 holds each byte as it is.
+function Remove-ProfileLine([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return
+    }
+    $latin = [System.Text.Encoding]::GetEncoding(28591)
+    $text = $latin.GetString([System.IO.File]::ReadAllBytes($Path))
+    $line = [regex]::Escape($latin.GetString([System.Text.Encoding]::UTF8.GetBytes($ProfileLine)))
+    $rest = [regex]::Replace($text, "(?m)^(\xEF\xBB\xBF)?$line(\r?\n|\r?\z)", '$1')
+    if ($rest -eq $text) {
+        return
+    }
+    if ($rest -match '\A(\xEF\xBB\xBF)?\s*\z') {
+        Remove-Item -LiteralPath $Path -Force
+        $folder = Split-Path -Parent $Path
+        if (-not (Get-ChildItem -LiteralPath $folder -Force)) {
+            Remove-Item -LiteralPath $folder -Force
+        }
+    } else {
+        [System.IO.File]::WriteAllBytes($Path, $latin.GetBytes($rest))
+    }
+    Write-Output "removed the Tab completion of claude-switch from $Path"
+}
+
+# Stops the Chrome hosts that run, under the store lock, so no switch is cut in the middle. OTHERWISE says what it means
+# when the accounts stay locked. True when one ran.
+function Stop-ChromeHost([string]$Otherwise) {
+    $hostScript = (Join-Path $Share 'chrome-host.py').ToLowerInvariant()
+    $running = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
+        Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($hostScript) })
+    if ($running.Count -eq 0) {
+        return $false
+    }
+    New-Item -ItemType Directory -Force -Path $Store | Out-Null
+    # The byte range lock claude-switch takes with msvcrt.locking.
+    $lock = [System.IO.File]::Open((Join-Path $Store '.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+    try {
+        $deadline = (Get-Date).AddMinutes(5)
+        while ($true) {
+            try {
+                $lock.Lock(0, 1)
+                break
+            } catch [System.IO.IOException] {
+                if ((Get-Date) -gt $deadline) {
+                    throw "The accounts stayed locked for 5 minutes, $Otherwise."
+                }
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    } finally {
+        $lock.Close()
+    }
+    $true
+}
+
 $Python = Get-Command 'py.exe' -ErrorAction SilentlyContinue
+
+if ($Remove) {
+    $Command = Join-Path $Bin 'claude-switch.cmd'
+    $tasks = @(Get-ScheduledTask -TaskName $TaskName, $WatchName -ErrorAction SilentlyContinue)
+    $found = (Test-Path -LiteralPath $Command) -or (Test-Path -LiteralPath $Share) -or $tasks.Count -gt 0
+    if (-not $Python -and $found) {
+        Write-Refusal ('claude-switch needs Python 3 and its py launcher to take its hooks out of ' +
+            '~\.claude\settings.json: nothing removed.')
+        exit 1
+    }
+    if ($Python) {
+        # Automatic switching off in each group takes the hooks out of settings.json, once the running switch is done.
+        # A hook that stayed would miss its program at each turn of Claude Code, so then nothing else goes. What a
+        # program says on its standard error is no error of this script, as 'Stop' has it in Windows PowerShell.
+        $ErrorActionPreference = 'Continue'
+        if ((Test-Path -LiteralPath $Store) -or (Test-HooksLeft)) {
+            foreach ($group in 'own', 'proxy') {
+                & $Python.Source -3 -I (Join-Path $Windows 'claude-switch.py') auto --group $group off *> $null
+            }
+        }
+        if (Test-HooksLeft) {
+            Write-Refusal ('The hooks of claude-switch could not be taken out of ~\.claude\settings.json: ' +
+                'nothing removed.')
+            exit 1
+        }
+        & $Python.Source -3 -I (Join-Path $Windows 'usage.py') remote unbind 2>$null |
+            ForEach-Object { "removed from $_" }
+        $ErrorActionPreference = 'Stop'
+    }
+    foreach ($task in $tasks) {
+        Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false
+        Write-Output "removed the scheduled task $($task.TaskName)"
+    }
+    # Chrome keeps the host it started: it goes now, and the extension finds none to start.
+    $extension = Test-Path -LiteralPath $HostKey
+    if ($extension) {
+        Remove-Item -LiteralPath $HostKey -Recurse -Force
+    }
+    Stop-ChromeHost 'the Chrome host still runs and nothing else is removed' | Out-Null
+    foreach ($profilePath in $Profiles) {
+        Remove-ProfileLine $profilePath
+    }
+    foreach ($path in $Command, $Share) {
+        if (Test-Path -LiteralPath $path) {
+            Remove-Item -LiteralPath $path -Recurse -Force
+        }
+    }
+    if (-not $found) {
+        Write-Output 'claude-switch is not installed.'
+    } else {
+        Write-Output 'claude-switch is removed. Claude Code stays on the account it is on.'
+        if (Test-Path -LiteralPath $Store) {
+            Write-Output "The accounts stay in ${Store}: delete that folder to forget them."
+        }
+        if ($extension) {
+            Write-Output 'In Chrome, remove Claude account switch in chrome://extensions, when you added it.'
+        }
+    }
+    exit 0
+}
+
 if (-not $Python) {
     throw 'claude-switch needs Python 3 and its py launcher: winget install Python.Python.3.12'
 }
@@ -97,13 +282,16 @@ if (($env:Path -split ';') -notcontains $Bin) {
 }
 
 Install-File (Join-Path $Windows 'claude-switch.cmd') (Join-Path $Bin 'claude-switch.cmd')
-foreach ($file in 'claude-switch.py', 'chrome-host.py', 'chrome-host.cmd', 'desktop.py', 'localstorage.py', 'usage.py',
-    'signin.py', 'notify.ps1', 'completion.ps1') {
+# hook.py is the hook claude-switch auto on writes in ~\.claude\settings.json: there before the program that writes it.
+foreach ($file in 'hook.py', 'usage.py', 'claude-switch.py', 'chrome-host.py', 'chrome-host.cmd',
+    'desktop.py', 'localstorage.py', 'signin.py', 'notify.ps1', 'completion.ps1') {
     Install-File (Join-Path $Windows $file) (Join-Path $Share $file)
 }
 foreach ($file in 'manifest.json', 'worker.js') {
     Install-File (Join-Path $Root "share\chrome-extension\$file") (Join-Path $Share "chrome-extension\$file")
 }
+# The commit it installs from, which claude-switch protocol --json gives another program as tool.version.
+Install-Text "$(Get-Version)`n" (Join-Path $Share 'version')
 
 # The native messaging host of the extension. Chrome and Chrome Beta look for it under the same key on Windows.
 # Edge looks under HKCU\Software\Microsoft\Edge\NativeMessagingHosts. The PC uses Chrome for claude.ai, so it is not set.
@@ -120,7 +308,6 @@ $HostManifest = @"
 
 "@
 Install-Text $HostManifest $HostManifestPath
-$HostKey = "HKCU:\Software\Google\Chrome\NativeMessagingHosts\$HostName"
 $registered = $null
 if (Test-Path -LiteralPath $HostKey) {
     $registered = (Get-Item -LiteralPath $HostKey).GetValue('')
@@ -259,34 +446,10 @@ if ($Check) {
 }
 
 # Chrome keeps running the host it started. A host stopped between two switches is started again by the extension
-# within 10 seconds, with the new code. It stops under the store lock, so no switch is cut in the middle.
-if ($script:Changed.Contains((Join-Path $Share 'chrome-host.py'))) {
-    $hostScript = (Join-Path $Share 'chrome-host.py').ToLowerInvariant()
-    $running = @(Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" |
-        Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($hostScript) })
-    if ($running.Count -gt 0) {
-        New-Item -ItemType Directory -Force -Path $Store | Out-Null
-        # The byte range lock claude-switch takes with msvcrt.locking.
-        $lock = [System.IO.File]::Open((Join-Path $Store '.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
-        try {
-            $deadline = (Get-Date).AddMinutes(5)
-            while ($true) {
-                try {
-                    $lock.Lock(0, 1)
-                    break
-                } catch [System.IO.IOException] {
-                    if ((Get-Date) -gt $deadline) {
-                        throw 'The accounts stayed locked for 5 minutes, the Chrome host keeps its old code.'
-                    }
-                    Start-Sleep -Milliseconds 200
-                }
-            }
-            $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-        } finally {
-            $lock.Close()
-        }
-        Write-Output 'restarted the Chrome host, the extension starts the new one'
-    }
+# within 10 seconds, with the new code.
+if ($script:Changed.Contains((Join-Path $Share 'chrome-host.py')) -and
+    (Stop-ChromeHost 'the Chrome host keeps its old code')) {
+    Write-Output 'restarted the Chrome host, the extension starts the new one'
 }
 if (@($script:Changed | Where-Object { $_ -like "$Share\chrome-extension\*" }).Count -gt 0) {
     Write-Output ('Chrome loads the new extension when it starts again. To load it now: chrome://extensions, ' +

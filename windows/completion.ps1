@@ -60,20 +60,24 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
         if ($typed.StartsWith('-')) {
             $candidates = '-h', '--help'
         } else {
-            $candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'backup', 'refresh', 'auto', 'help') +
-                @(& $accounts)
+            $candidates = @('list', 'login', 'key', 'set', 'rename', 'delete', 'order', 'backup', 'refresh', 'auto',
+                'use', 'group', 'help') + @(& $accounts)
         }
     } elseif ($before.Count -eq 2) {
         $command = $before[1].Extent.Text
         if ($command -eq 'login') {
             $candidates = @(& $accounts 'logins')
-        } elseif ($command -eq 'rename' -or $command -eq 'delete' -or $command -eq 'order') {
+        } elseif ($command -eq 'rename' -or $command -eq 'delete' -or $command -eq 'order' -or $command -eq 'use') {
             $candidates = @(& $accounts)
+        } elseif ($command -eq 'group') {
+            $candidates = 'use', 'move'
         } elseif ($command -eq 'backup') {
             # The long-lived token that backs up a claude.ai account.
             $candidates = @(& $accounts 'tokens')
         } elseif ($command -eq 'key') {
             $candidates = 'import', 'add', 'renew', 'remove'
+        } elseif ($command -eq 'set') {
+            $candidates = @(& $accounts 'keys')
         } elseif ($command -eq 'refresh') {
             $candidates = '--force'
         } elseif ($command -eq 'auto') {
@@ -82,6 +86,15 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
     } elseif ($before[1].Extent.Text -eq 'order') {
         # order takes accounts, as many as it is given.
         $candidates = @(& $accounts)
+    } elseif ($before[1].Extent.Text -eq 'group') {
+        # The group to use, or the account to move then the group it goes to.
+        if ($before.Count -eq 3 -and $before[2].Extent.Text -eq 'use') {
+            $candidates = 'own', 'proxy'
+        } elseif ($before.Count -eq 3 -and $before[2].Extent.Text -eq 'move') {
+            $candidates = @(& $accounts)
+        } elseif ($before.Count -eq 4 -and $before[2].Extent.Text -eq 'move') {
+            $candidates = 'own', 'proxy'
+        }
     } elseif ($before[1].Extent.Text -eq 'backup') {
         # After the token, --of and the claude.ai account it backs up, or --none and nothing more.
         if ($before.Count -eq 3) {
@@ -90,20 +103,30 @@ Register-ArgumentCompleter -Native -CommandName 'claude-switch', 'claude-switch.
             $candidates = @(& $accounts 'logins')
         }
     } elseif ($before[1].Extent.Text -eq 'auto') {
-        # The kinds of account after auto order, on or off after auto 5-hour.
+        # The kinds of account after auto order, on or off after auto 5-hour, --now after auto on.
         if ($before[2].Extent.Text -eq 'order') {
             $candidates = 'ultra', 'max', 'key'
         } elseif ($before.Count -eq 3 -and $before[2].Extent.Text -eq '5-hour') {
             $candidates = 'on', 'off'
+        } elseif ($before.Count -eq 3 -and $before[2].Extent.Text -eq 'on') {
+            $candidates = '--now'
+        }
+    } elseif ($before[1].Extent.Text -eq 'set') {
+        # set takes --field ID=VALUE, as many as it is given: the values are free text.
+        if ($before[-1].Extent.Text -ne '--field') {
+            $candidates = '--field'
         }
     } elseif ($before[1].Extent.Text -eq 'key') {
-        # The key or long-lived token to renew or remove, and the gateway key a new one is like: --like takes no token.
+        # The key or long-lived token to renew or remove, the gateway key a new one is like, --like takes no token, and
+        # the claude.ai account a new token backs up.
         if ($before.Count -eq 3) {
             if ($before[2].Extent.Text -eq 'renew' -or $before[2].Extent.Text -eq 'remove') {
                 $candidates = @(& $accounts 'keys')
             }
         } elseif ($before[-1].Extent.Text -eq '--like') {
             $candidates = @(& $accounts 'gateways')
+        } elseif ($before[-1].Extent.Text -eq '--backup-of') {
+            $candidates = @(& $accounts 'logins')
         }
     }
 

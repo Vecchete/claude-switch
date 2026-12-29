@@ -14,10 +14,13 @@ function Check([string]$Name, [bool]$Condition) {
     } else {
         $script:failures += $Name
         Write-Output "FAIL $Name"
+        if ($env:CLAUDE_SWITCH_FAIL_FAST) {
+            exit 1
+        }
     }
 }
 
-foreach ($file in 'install.ps1', 'completion.ps1', 'notify.ps1', 'tests/run.ps1') {
+foreach ($file in 'install.ps1', 'completion.ps1', 'notify.ps1', 'tests/run.ps1', 'tests/test-install.ps1') {
     $tokens = $null
     $parseErrors = $null
     [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Repo "windows/$file"), [ref]$tokens,
@@ -30,7 +33,8 @@ foreach ($file in 'install.ps1', 'completion.ps1', 'notify.ps1', 'tests/run.ps1'
 
 # Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page, and cmd.exe reads a batch file in the
 # OEM one: only ASCII reads the same in all of them.
-foreach ($file in 'install.ps1', 'completion.ps1', 'notify.ps1', 'tests/run.ps1', 'claude-switch.cmd', 'chrome-host.cmd') {
+foreach ($file in 'install.ps1', 'completion.ps1', 'notify.ps1', 'tests/run.ps1', 'tests/test-install.ps1',
+    'claude-switch.cmd', 'chrome-host.cmd') {
     $bytes = [System.IO.File]::ReadAllBytes((Join-Path $Repo "windows/$file"))
     Check "$file is ASCII" (-not ($bytes | Where-Object { $_ -gt 127 }))
 }
@@ -45,6 +49,68 @@ $function = $ast.Find({
 $Root = $Repo
 . ([scriptblock]::Create($function.Extent.Text))
 Check 'extension id: the one Chrome gives the extension' ((Get-ExtensionId) -eq 'klclebpiaondgkoelekdoimhcboaenal')
+
+# The version install.ps1 records, from its own function: the commit of this checkout, -dirty when it has changes, as
+# git says it, else what share\version of an archive holds, else unknown.
+$function = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-Version'
+    }, $true)
+. ([scriptblock]::Create($function.Extent.Text))
+$expected = $null
+if (Get-Command 'git' -ErrorAction SilentlyContinue) {
+    $expected = (& git -C $Repo rev-parse HEAD)
+    if (& git -C $Repo status --porcelain) {
+        $expected = "$expected-dirty"
+    }
+}
+Check 'version: the commit of the checkout, as git says it' ((-not $expected) -or ((Get-Version) -eq $expected))
+$archive = Join-Path ([System.IO.Path]::GetTempPath()) ("claude-switch-archive." + [System.IO.Path]::GetRandomFileName())
+New-Item -ItemType Directory -Force -Path (Join-Path $archive 'share') | Out-Null
+try {
+    $Root = $archive
+    [System.IO.File]::WriteAllText((Join-Path $archive 'share\version'), "0123456789abcdef0123456789abcdef01234567`n")
+    Check 'version: an archive without .git, its share\version' ((Get-Version) -eq '0123456789abcdef0123456789abcdef01234567')
+    [System.IO.File]::WriteAllText((Join-Path $archive 'share\version'), "`$Format:%H`$`n")
+    Check 'version: a share\version git never filled, unknown' ((Get-Version) -eq 'unknown')
+} finally {
+    $Root = $Repo
+    Remove-Item -LiteralPath $archive -Recurse -Force
+}
+# A scratch checkout, with a git that names its top as the one of MobaXterm does.
+$realGit = Get-Command 'git' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($realGit) {
+    function git {
+        if ($args -contains '--show-toplevel') {
+            $global:LASTEXITCODE = 0
+            return '/drives/c/somewhere'
+        }
+        & $realGit.Source @args
+    }
+    $checkout = Join-Path ([System.IO.Path]::GetTempPath()) (
+        "claude-switch-checkout." + [System.IO.Path]::GetRandomFileName())
+    New-Item -ItemType Directory -Force -Path (Join-Path $checkout 'below\share') | Out-Null
+    $archived = '0123456789abcdef0123456789abcdef01234567'
+    try {
+        & git -C $checkout -c init.defaultBranch=main init --quiet
+        [System.IO.File]::WriteAllText((Join-Path $checkout 'file'), "one`n")
+        [System.IO.File]::WriteAllText((Join-Path $checkout 'below\share\version'), "$archived`n")
+        & git -C $checkout -c core.autocrlf=false add --all
+        & git -C $checkout -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false `
+            commit --quiet -m one
+        $commit = & git -C $checkout rev-parse HEAD
+        $Root = $checkout
+        Check 'version: a checkout whose git writes the paths of Cygwin' ($commit -and (Get-Version) -eq $commit)
+        [System.IO.File]::WriteAllText((Join-Path $checkout 'another'), "two`n")
+        Check 'version: -dirty when the checkout has changes' ((Get-Version) -eq "$commit-dirty")
+        $Root = Join-Path $checkout 'below'
+        Check 'version: an archive unpacked in another checkout, its own' ((Get-Version) -eq $archived)
+    } finally {
+        $Root = $Repo
+        Remove-Item -LiteralPath 'Function:\git'
+        Remove-Item -LiteralPath $checkout -Recurse -Force
+    }
+}
 
 # The completion, on the accounts of a scratch profile.
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("claude-switch-completion." + [System.IO.Path]::GetRandomFileName())
@@ -80,7 +146,8 @@ try {
 
     $first = Complete 'claude-switch '
     Check 'first word: the commands' (($first -contains 'list') -and ($first -contains 'login') -and
-        ($first -contains 'rename') -and ($first -contains 'refresh') -and ($first -contains 'help'))
+        ($first -contains 'set') -and ($first -contains 'rename') -and ($first -contains 'refresh') -and
+        ($first -contains 'help'))
     Check 'first word: the accounts by email' ($first -contains 'lucas@example.com')
     Check 'first word: the accounts by name' ($first -contains 'work')
     Check 'first word: no empty name' (-not ($first -contains "''"))
@@ -113,10 +180,15 @@ try {
     Check 'key add --like: the gateway keys only' (((Complete 'claude-switch key add new --like ') -join ',') -eq 'gw')
     Check 'key add, another option: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch key add new --base-url ')))
     Check 'key import: nothing of ours for the new name' (-not (Offers-Ours (Complete 'claude-switch key import ')))
+    Check 'set: the gateway keys' (((Complete 'claude-switch set ') -join ',') -eq 'gw')
+    Check 'set NAME: --field' (((Complete 'claude-switch set gw ') -join ',') -eq '--field')
+    Check 'set --field: nothing of ours, its value is free text' (
+        -not (Offers-Ours (Complete 'claude-switch set gw --field ')))
     # Automatic switching.
     Check 'first word: auto' ($first -contains 'auto')
     Check 'auto: on, off, order and 5-hour' (((Complete 'claude-switch auto ') -join ',') -eq 'on,off,order,5-hour')
-    Check 'auto on: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch auto on ')))
+    Check 'auto on: --now, which it takes' (((Complete 'claude-switch auto on ') -join ',') -eq '--now')
+    Check 'auto on --now: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch auto on --now ')))
     Check 'auto order: the kinds of account' (((Complete 'claude-switch auto order ') -join ',') -eq 'ultra,max,key')
     Check 'auto order: the next kind' (((Complete 'claude-switch auto order max u') -join ',') -eq 'ultra')
     Check 'auto 5-hour: on and off' (((Complete 'claude-switch auto 5-hour ') -join ',') -eq 'on,off')
@@ -140,7 +212,20 @@ try {
     Check 'backup NAME --none: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch backup tk --none ')))
     Check 'key renew: a long-lived token too' (((Complete 'claude-switch key renew ') -join ',') -eq 'gw,tk')
     Check 'key add --like: no long-lived token' (((Complete 'claude-switch key add new --like ') -join ',') -eq 'gw')
+    $of = Complete 'claude-switch key add new --token --backup-of '
+    Check 'key add --backup-of: the claude.ai accounts only' (($of -contains 'work') -and
+        ($of -contains 'lucas@example.com') -and -not ($of -contains 'gw') -and -not ($of -contains 'tk'))
     Remove-Item -LiteralPath (Join-Path $store 'key_tk.json')
+    # use and group, the commands of the protocol a person types too.
+    Check 'first word: use and group' (((Complete 'claude-switch ') -contains 'use') -and
+        ((Complete 'claude-switch ') -contains 'group'))
+    Check 'use: every account' (((Complete 'claude-switch use ') -contains 'work') -and
+        ((Complete 'claude-switch use ') -contains 'gw'))
+    Check 'group: use and move' (((Complete 'claude-switch group ') -join ',') -eq 'use,move')
+    Check 'group use: the groups' (((Complete 'claude-switch group use ') -join ',') -eq 'own,proxy')
+    Check 'group move: the accounts, then the groups' (((Complete 'claude-switch group move ') -contains 'gw') -and
+        (((Complete 'claude-switch group move gw ') -join ',') -eq 'own,proxy'))
+    Check 'group use own: nothing of ours' (-not (Offers-Ours (Complete 'claude-switch group use own ')))
     # A profile may turn on Set-StrictMode, where reading a property an object lacks throws.
     Set-StrictMode -Version Latest
     try {

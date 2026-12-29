@@ -6,7 +6,9 @@ the watch and the hook Claude Code runs, and Remote Control brought back after a
 Then what only Windows does: the hook runs Python with no shell between, the watch is a scheduled task, a session is
 told by the creation time of its process, what a helper says in a hook stays out of what Claude reads, and a profile
 whose path isn't ASCII works the same. They run on Windows, where tests/test-auto.sh can't, and on Linux.
-Usage: test-auto.py [SCRIPT [USAGE_PY]], windows/claude-switch.py and windows/usage.py by default."""
+Usage: test-auto.py [SCRIPT [USAGE_PY [HOOK_PY]]], windows/claude-switch.py, windows/usage.py and windows/hook.py by
+default."""
+import contextlib
 import csv
 import datetime
 import http.server
@@ -15,6 +17,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -28,6 +31,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent / "claude-switch.py").resolve()
 USAGE_PY = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else HERE.parent / "usage.py").resolve()
+HOOK_PY = pathlib.Path(sys.argv[3] if len(sys.argv) > 3 else HERE.parent / "hook.py").resolve()
 # The scratch profile's path isn't ASCII: what this says of it goes out in UTF-8, not in the code page of Windows.
 for stream in (sys.stdout, sys.stderr):
     stream.reconfigure(encoding="utf-8", errors="replace")
@@ -44,6 +48,8 @@ def check(name, condition):
     else:
         failures.append(name)
         print("FAIL", name)
+        if os.environ.get("CLAUDE_SWITCH_FAIL_FAST"):
+            sys.exit(1)
 
 
 def write(path, data):
@@ -82,6 +88,24 @@ def started_at_here():
     times = [wintypes.FILETIME() for _ in range(4)]
     kernel.GetProcessTimes(kernel.GetCurrentProcess(), *(ctypes.byref(entry) for entry in times))
     return str(times[0].dwHighDateTime << 32 | times[0].dwLowDateTime)
+
+
+def lock_of(path):
+    """The lock of the store PATH, taken as claude-switch takes it: the open file, which frees it once closed. None while
+    a run holds it."""
+    handle = open(path, "a+b")
+    try:
+        if WINDOWS:
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def user_sid():
@@ -216,6 +240,10 @@ try:
                "sys.exit(int(os.environ.get('FAKE_DESKTOP_QUIT', '0')) if sys.argv[1] == 'quit' else 0)\n")
     shutil.copy2(USAGE_PY, share / "usage.py")
     (share / "usage.py").chmod(0o755)
+    # The program of the hook, as install.ps1 puts it there.
+    if WINDOWS:
+        shutil.copy2(HOOK_PY, share / "hook.py")
+        shutil.copy2(SCRIPT, share / "claude-switch.py")
 
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith(("CLAUDE", "ANTHROPIC"))}
     for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
@@ -275,6 +303,22 @@ try:
     def old_switch():
         """The last switch, a minute ago: a hook's session failed after it."""
         write(store / ".switched", f"{now() - 60000}\n")
+
+    def by_hand(name):
+        """Puts the machine on the account NAME by hand, then turns automatic switching on again without moving the
+        machine, as the checks after it need: a switch by hand turns it off, and auto on would go to the best
+        account."""
+        run(name)
+        (store / ".auto").touch()
+
+    def held_before(name, file):
+        """The same, and the account FILE held by hand, as an earlier claude-switch held a switch by hand."""
+        by_hand(name)
+        write(store / ".hold", f"{file}\n")
+
+    def limit_wait():
+        """How long a request may wait for the reset of a limit, in a program that has Claude Code wait one out."""
+        return read(settings).get("env", {}).get("CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS")
 
     def refused(stem):
         return usage_file(stem, refused=True).exists()
@@ -406,7 +450,8 @@ try:
         runner = pathlib.Path(handler.get("command", "")).name.lower()
         check("auto on: the hook runs Python, with no shell between", runner in ("pyw.exe", "pythonw.exe", "python.exe")
               and "shell" not in handler and pathlib.Path(handler["command"]).is_file())
-        check("auto on: the hook runs this claude-switch", handler.get("args", [])[-3:] == ["-I", str(SCRIPT), "hook"])
+        check("auto on: the hook runs hook.py, which runs claude-switch",
+              handler.get("args", [])[-3:] == ["-I", str(share / "hook.py"), "hook"])
         check("auto on: no console window, through pyw.exe when it's there",
               runner == "pyw.exe" or not shutil.which("pyw.exe", path=env["PATH"]))
     else:
@@ -414,8 +459,13 @@ try:
               and "args" not in handler)
     check("auto on: in the background, waking the session", handler.get("asyncRewake") is True
           and handler.get("timeout") == 120)
-    check("auto on: on the errors a switch can help",
-          read(settings)["hooks"]["StopFailure"][-1]["matcher"] == "rate_limit|billing_error|authentication_failed|unknown")
+    check("auto on: on the errors a switch can help", read(settings)["hooks"]["StopFailure"][-1]["matcher"]
+          == "rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown")
+    check("auto on: no request waits out a limit, in a program that has Claude Code do so", limit_wait() == "60000")
+    keys = read(claude_dir / "keybindings.json")["bindings"][0]["bindings"]
+    check("auto on: the keys and /after-switch are there before a session needs them",
+          keys == {"ctrl+x ctrl+q": "command:remote-control", "ctrl+x ctrl+r": "command:after-switch"}
+          and (claude_dir / "skills" / "after-switch" / "SKILL.md").is_file())
     check("auto on: the other hooks stay", read(settings)["hooks"]["Stop"][0]["hooks"][0]["command"] == "other-stop"
           and read(settings)["hooks"]["StopFailure"][0]["hooks"][0]["command"] == "other-failure")
     check("auto on: the rest of settings stays", read(settings)["env"]["ENABLE_TOOL_SEARCH"] == "true"
@@ -426,8 +476,10 @@ try:
         check("auto on: the watch timer", "--user enable --now claude-switch-watch.timer" in log("watch").splitlines())
     check("auto on: to Ultra, the best", live_access() == "U-token"
           and "Switched to ultra: ultra is the best account with room." in out(result))
+    # On Windows, desktop.py says first whether its sign-in would take: a restart that signs it out helps nobody.
+    ready = "ready {}|" if WINDOWS else ""
     check("auto on: Desktop restarted without a question, once its sign-in would take",
-          calls() == "switch acct-u|ready acct-u|quit|switch acct-u|start|")
+          calls() == f"switch acct-u|{ready.format('acct-u')}quit|switch acct-u|start|")
     check("auto on: a notification", "Switched to ultra" in log("notify"))
     before = settings.read_bytes()
     result = run("auto", "on")
@@ -444,6 +496,39 @@ try:
     result = run("watch")
     check("watch, no session: nothing read", result.returncode == 0 and len(Server.requests) == count
           and live_access() == "U-token")
+    # The hook of an older claude-switch, brought up to date by the watch, with no session open: the errors it runs on,
+    # and the wait at a limit, which stays where the user set another one.
+    before = settings.read_bytes()
+    # auto off takes the wait at a limit out with its hooks, but not one of the user's. In a copy of the profile.
+    aside = root / "off-home"
+    shutil.copytree(home, aside)
+    data = read(settings)
+    data["env"]["CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS"] = "21600000"
+    write(aside / ".claude" / "settings.json", data)
+    run("auto", "off", HOME=str(aside), USERPROFILE=str(aside))
+    data = read(aside / ".claude" / "settings.json")
+    check("auto off: a wait of the user's stays", len(data["hooks"]["StopFailure"]) == 1
+          and data["env"].get("CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS") == "21600000")
+    data = read(settings)
+    data["hooks"]["StopFailure"][-1]["matcher"] = "rate_limit"
+    if WINDOWS:
+        data["hooks"]["StopFailure"][-1]["hooks"][0]["args"][-2] = str(share / "claude-switch.py")
+    data["env"].pop("CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS")
+    write(settings, data)
+    run("watch")
+    check("watch, no session: the hooks of an older claude-switch, as this one writes them",
+          read(settings)["hooks"] == json.loads(before)["hooks"] and limit_wait() == "60000")
+    settings.write_bytes(before)
+    run("watch")
+    check("watch, no session: settings.json left alone once they're there", settings.read_bytes() == before)
+    data = read(settings)
+    data["env"]["CLAUDE_CODE_RETRY_WATCHDOG_MAX_USAGE_LIMIT_WAIT_MS"] = "21600000"
+    data["hooks"]["StopFailure"][-1]["matcher"] = "rate_limit"
+    write(settings, data)
+    run("watch")
+    check("watch: a wait of the user's stays where the hooks are written again", limit_wait() == "21600000"
+          and read(settings)["hooks"]["StopFailure"][-1]["matcher"] != "rate_limit")
+    settings.write_bytes(before)
     # A session file whose process is another one now, and one whose process ended.
     open_session(started="1")
     ended = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -481,30 +566,50 @@ try:
     run("watch")
     check("watch: back to Ultra once its week reset", live_access() == "U-token" and env_token() == "" and marked("ultra"))
 
-    # A switch typed by hand holds while its account has room.
+    # A switch typed by hand turns automatic switching off, and says so. auto on goes back to the first account with
+    # room at once.
     old_switch()
-    run("a@example.com")
+    result = run("a@example.com")
     check("by hand: switched", marked("a@example.com"))
-    check("by hand: held", (store / ".hold").read_text(encoding="utf-8").strip() == f"{A}.json")
+    off = "Automatic switching is off now, since you chose {} yourself: claude-switch auto on turns it on again."
+    check("by hand: automatic switching off, and said, nothing held", not (store / ".auto").exists()
+          and not (store / ".hold").exists() and off.format("a@example.com") in result.stdout.splitlines())
     check("by hand: the time of the switch, for the hook",
           int((store / ".switched").read_text(encoding="utf-8")) > now() - 30000)
+    check("by hand: the hooks and the watch go", not own_hooks()
+          and limit_wait() is None and log("watch").splitlines()[-1].rstrip().endswith(
+              "/DISABLE" if WINDOWS else "--user disable --now claude-switch-watch.timer"))
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(100, now() + 3 * DAY, 10))
+    stale(A)
     result = run("watch")
-    check("by hand: the watch keeps it", marked("a@example.com") and out(result) == "")
+    check("by hand: the machine stays, also once that account runs out", marked("a@example.com") and out(result) == "")
+    result = run("auto", "on")
+    check("by hand: auto on goes to the first account with room at once", marked("ultra")
+          and re.search(r"^Switched to ultra: ", result.stdout, re.MULTILINE) is not None)
+    # A hold an earlier claude-switch made with automatic switching on keeps its account while that has room, and goes
+    # once it runs out.
+    Server.answers[("/api/oauth/usage", "A-token")] = (200, week(60, now() + 3 * DAY, 10))
+    stale(A)
+    held_before("a@example.com", f"{A}.json")
+    result = run("watch")
+    check("held before: the watch keeps it",
+          marked("a@example.com") and out(result) == "" and (store / ".hold").exists())
     Server.answers[("/api/oauth/usage", "A-token")] = (200, week(100, now() + 3 * DAY, 10))
     stale(A)
     run("watch")
-    check("by hand: let go once it runs out", marked("ultra") and not (store / ".hold").exists())
-    # The Reset of claude.ai gives the week back before its time: chosen by hand again, the account its last reading
-    # says is full is read again, and the watch keeps it.
+    check("held before: let go once it runs out", marked("ultra") and not (store / ".hold").exists())
+    # The Reset of claude.ai gives the week back before its time: held again, the account its last reading says is full
+    # is read again, and the watch keeps it.
     Server.answers[("/api/oauth/usage", "A-token")] = (200, week(0, now() + 7 * DAY, 0))
-    run("a@example.com")
+    held_before("a@example.com", f"{A}.json")
     change_reading(A, at=now() - 250000)
     run("watch")
-    check("by hand after a Reset: read again and kept", marked("a@example.com"))
+    check("held after a Reset: read again and kept", marked("a@example.com"))
     Server.answers[("/api/oauth/usage", "A-token")] = (200, week(100, now() + 3 * DAY, 10))
     stale(A)
     run("watch")
-    check("by hand after a Reset: let go once it runs out again", marked("ultra"))
+    check("held after a Reset: let go once it runs out again", marked("ultra"))
+    run("auto", "on")
 
     # Nothing has room: the machine stays, one notification a day.
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(100, now() + 2 * DAY))
@@ -551,8 +656,83 @@ try:
     check("hook: a log past 1 MB keeps its last lines", sum(
         line.startswith("0") for line in (store / ".auto.log").read_text(encoding="utf-8").splitlines()) == 2000)
     check("hook: a wake counted", len((store / ".woken" / "s1").read_text(encoding="utf-8").split()) == 1)
-    # The Reset of claude.ai gives the week back before its time: a reading taken after the refusal that shows the limits
-    # that stopped the account with room again ends it, and only the refusal of limits a reading showed. Its file stays.
+    # Nothing to say to a session no switch helps: what claude-switch says of it is for its log.
+    ended_run = {"CLAUDE_CODE_SESSION_ATTENDED": "0", "CLAUDE_SWITCH_ALONE": "yes"}
+    result = hook({"session_id": "p2", "error": "overloaded", "last_assistant_message": "x"}, **ended_run)
+    check("hook: no word for a session nothing moved for",
+          result.returncode == 0 and out(result) == "" and marked("gw"))
+
+    # A run of claude -p, or one a program gives a single prompt, ends on the error of its turn, and Claude Code ends
+    # the hook it has just started with every process below it: the machine moves on for the next run all the same.
+    # HANDLER is that hook as auto on wrote it, before the switches by hand below take it out.
+    handler = own_hooks()[0]["hooks"][0]
+    command = [handler["command"], *handler["args"]] if WINDOWS else handler["command"]
+
+    def one_prompt(payload, alive_for):
+        """The hook as Claude Code runs it for claude -p, ended ALIVE_FOR seconds later with every process below it,
+        told by their parents."""
+        session = dict(env, CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_SESSION_ATTENDED="0",
+                       CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+        words = subprocess.Popen(command, shell=not WINDOWS, env=session, cwd=home, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=NO_WINDOW)
+        words.stdin.write(json.dumps(payload).encode())
+        words.stdin.close()
+        time.sleep(alive_for)
+        if words.poll() is not None:
+            return False
+        if WINDOWS:
+            subprocess.run([shutil.which("taskkill"), "/T", "/F", "/PID", str(words.pid)], capture_output=True)
+        else:
+            listed = subprocess.run(["ps", "-e", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+            parents = [tuple(map(int, line.split())) for line in listed.splitlines()]
+            below = [words.pid]
+            for pid in below:
+                below += [child for child, parent in parents if parent == pid]
+            for pid in reversed(below):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+        words.wait()
+        return True
+
+    for turn in range(3):
+        by_hand("ultra")
+        old_switch()
+        for path in (store / ".usage").glob("*.refused.json"):
+            path.unlink()
+        cut = one_prompt({"session_id": f"p{turn}", "hook_event_name": "StopFailure", "error": "rate_limit",
+                          "last_assistant_message": "You've hit your weekly limit"}, 0.5)
+        check(f"hook: claude -p ended before its hook was done, run {turn + 1}", cut and live_access() == "U-token")
+        for _ in range(150):
+            if env_token() == "G-secret":
+                break
+            time.sleep(0.1)
+        check(f"hook: claude -p ended with its hook, and the machine moved on all the same, run {turn + 1}",
+              env_token() == "G-secret" and refused(U))
+        # The run that works may still say what it did.
+        for _ in range(100):
+            free = lock_of(store / ".lock")
+            if free is not None:
+                free.close()
+                break
+            time.sleep(0.1)
+    # The same hook in a session that goes on, whose input a program streams in, wakes it with its one sentence.
+    by_hand("ultra")
+    old_switch()
+    for path in (store / ".usage").glob("*.refused.json"):
+        path.unlink()
+    result = subprocess.run(command, shell=not WINDOWS,
+                            env=dict(env, CLAUDE_PID=str(os.getpid()), CLAUDE_CODE_SESSION_ATTENDED="0",
+                                     CLAUDE_CODE_ENTRYPOINT="sdk-ts"), cwd=home, input=json.dumps(
+                                         {"session_id": "p9", "error": "rate_limit",
+                                          "last_assistant_message": "You've hit your weekly limit"}).encode(),
+                            capture_output=True, timeout=120, creationflags=NO_WINDOW)
+    said = result.stderr.decode("utf-8", "replace").splitlines()
+    check("hook: run as settings.json says, it wakes a session that goes on all the same", result.returncode == 2
+          and len(said) == 1 and said[0].startswith("claude-switch moved this machine to gw: ")
+          and result.stdout == b"")
+    # The Reset of claude.ai gives the week back before its time: a reading taken after the refusal that shows the
+    # limits that stopped the account with room again ends it, and only the refusal of limits a reading showed. Its file
+    # stays.
     hooked = usage_file(U, refused=True).read_bytes()
     change_reading(U, at=now() - 400000)
     run("list")
@@ -580,9 +760,30 @@ try:
         failed / 1000 - 5, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}) + "\n", encoding="utf-8")
     result = hook({"session_id": "s2", "error": "rate_limit", "last_assistant_message": "x",
                    "transcript_path": str(transcript)})
-    check("a second session: woken", result.returncode == 2
-          and "has moved this machine to gw since the request failed" in result.stderr)
+    since = "has moved this machine to gw since the request went out"
+    check("a second session: woken", result.returncode == 2 and since in result.stderr)
     check("a second session: the new account isn't refused for it", not refused("key_gw") and env_token() == "G-secret")
+
+    # A request under way at the switch, which failed after it: its limit is the one of the account it went out on.
+    # Claude Code is writing the last line of the transcript.
+    def stamp(at):
+        moment = datetime.datetime.fromtimestamp(at / 1000, datetime.timezone.utc)
+        return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+    switched = int((store / ".switched").read_text(encoding="utf-8"))
+    transcript.write_text("".join(json.dumps(line) + "\n" for line in (
+        {"type": "api-request", "timestamp": stamp(switched - 400)},
+        {"type": "assistant", "isApiErrorMessage": True, "timestamp": stamp(switched + 600)},
+        {"type": "system", "timestamp": stamp(switched + 600)})) + '{"type":"assistant","isApiErr', encoding="utf-8")
+    under_way = {"session_id": "s2b", "error": "rate_limit", "last_assistant_message": "x",
+                 "transcript_path": str(transcript)}
+    result = hook(under_way)
+    check("a request under way at the switch: woken, the new account not refused for it", result.returncode == 2
+          and not refused("key_gw") and since in result.stderr)
+    # Its subagents' requests failed with it, and each runs the hook too: one wake for them all.
+    result = hook(under_way)
+    check("a request of the same session that went out before it was woken: not woken again", result.returncode == 0
+          and result.stderr == "" and len((store / ".woken" / "s2b").read_text(encoding="utf-8").split()) == 1)
     # A transcript whose last API error is an hour old doesn't say when this one failed.
     transcript.write_text(json.dumps({"type": "assistant", "isApiErrorMessage": True, "timestamp": datetime.datetime.fromtimestamp(
         time.time() - 3600, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")}) + "\n" + json.dumps({"type": "user"})
@@ -594,8 +795,7 @@ try:
     check("an old error in the transcript: this failure still refuses", result.returncode == 2 and refused("key_gw"))
     usage_file("key_gw", refused=True).unlink()
     Server.answers[("/key/info", "G-secret")] = (200, budget(3.2, now() + 10 * DAY))
-    run("gw")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("gw")
 
     # A gateway's budget comes back as an unknown error.
     result = hook({"session_id": "s3", "error": "unknown", "last_assistant_message": "API Error: 500 something else"})
@@ -614,7 +814,7 @@ try:
     check("no credit: refused", result.returncode == 2 and refused("key_api") and "api ran out of credit" in result.stderr)
     check("no credit: on to the plan with a window", live_access() == "A-token" and env_token() == "")
     check("no credit: Desktop follows without a question",
-          calls() == "switch acct-a|ready acct-a|quit|switch acct-a|start|inside|")
+          calls() == f"switch acct-a|{ready.format('acct-a')}quit|switch acct-a|start|inside|")
     # Windows hands a program its standard handles, not the files Python writes to: what the helper said must be in the
     # log, not in what Claude reads.
     check("no credit: what the Desktop helper said is in the log only", result.stdout == ""
@@ -641,8 +841,7 @@ try:
 
     # Not logged in: the session found no credential, so the API key never went out, as with a key Claude Code hasn't
     # approved or whose approval a session wrote over. It is approved again and the session woken, never refused.
-    run("api")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("api")
     data = read(config)
     data["customApiKeyResponses"] = {"approved": [], "rejected": ["K-secret"]}
     write(config, data)
@@ -668,22 +867,19 @@ try:
     check("a budget another key spent: the active key isn't refused", not refused("key_api") and env_token() == "K-secret")
     check("a budget another key spent: that key is refused", refused("key_spent"))
     usage_file("key_spent", refused=True).unlink()
-    run("spent")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("spent")
     old_switch()
     result = hook(dict(spent, session_id="s12"))
     check("a budget the active key spent: refused, the machine moves on",
           result.returncode == 2 and refused("key_spent") and env_token() != "S-secret-m2Kp")
     # On a claude.ai account, Not logged in is about its sign-in: refused as before.
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     old_switch()
     hook({"session_id": "s13", "error": "authentication_failed", "last_assistant_message": "Not logged in · Please run /login"})
     check("not logged in on a claude.ai account: refused", refused(A))
     for path in [store / "key_spent.json", usage_file("key_spent"), *(store / ".usage").glob("*.refused.json")]:
         path.unlink(missing_ok=True)
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     # A proxy key another tool wrote in settings.json, kept by no account, spent: kept first, then refused like any key,
     # so it doesn't hold the machine.
     data = read(settings)
@@ -700,8 +896,69 @@ try:
           result.returncode == 2 and refused("key_127.0.0.1") and env_token() != "P-secret-wxyz")
     for path in [kept, usage_file("key_127.0.0.1"), *(store / ".usage").glob("*.refused.json")]:
         path.unlink(missing_ok=True)
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
+
+    # An account Anthropic put on hold, or whose organization turned Claude Code off for subscriptions, takes no
+    # request: the machine moves on, and comes back a day later at the earliest.
+    for error in ("account_on_hold", "oauth_org_not_allowed"):
+        old_switch()
+        result = hook({"session_id": f"s15-{error}", "error": error, "last_assistant_message": "x"})
+        check(f"hook, {error}: the account refused for a day, the machine moves on, the session woken",
+              result.returncode == 2 and not marked("a@example.com") and refused(A)
+              and read(usage_file(A, refused=True))["reason"] == error
+              and read(usage_file(A, refused=True))["until"] > now() + DAY - 60000)
+        for path in (store / ".usage").glob("*.refused.json"):
+            path.unlink()
+        by_hand("a@example.com")
+
+    # The sign-in ended while the machine was on it. Claude Code empties both tokens as Anthropic refuses to renew them,
+    # before it runs the hook, and ~/.claude.json goes on naming the account.
+    def sign_in_ends():
+        data = read(credentials)
+        data["claudeAiOauth"].update(accessToken="", refreshToken="", expiresAt=0)
+        write(credentials, data)
+
+    signed_in = (store / f"{A}.json").read_bytes()
+    sign_in_ends()
+    old_switch()
+    (state / "notify").unlink(missing_ok=True)
+    result = hook({"session_id": "s16", "error": "authentication_failed",
+                   "last_assistant_message": "Login expired · Please run /login"})
+    check("an ended sign-in: the machine moves on, the session woken", result.returncode == 2
+          and (live_access() or env_token()) and not marked("a@example.com") and re.match(
+              r"claude-switch moved this machine to .*: a@example\.com is signed out\. The request that failed",
+              result.stderr) is not None)
+    check("an ended sign-in: the account is signed out, with no wait of an hour",
+          "dead" in read(store / f"{A}.json") and not refused(A))
+    check("an ended sign-in: said on the desktop, once",
+          log("notify").count("Claude account a@example.com is signed out") == 1)
+    result = run("a@example.com")
+    check("an ended sign-in: no switch goes back to it", result.returncode != 0
+          and "claude-switch: a@example.com was signed out, nothing changed" in result.stderr)
+    (store / f"{A}.json").write_bytes(signed_in)
+    by_hand("a@example.com")
+    sign_in_ends()
+    (store / ".auto").unlink()
+    listed = run("list")
+    check("an ended sign-in: the list marks it, signed out, and says how to sign in again",
+          any(re.match(r"\* a@example\.com .* signed out +signed out$", line) for line in rows(listed))
+          and "a@example.com is signed out. Sign in again: claude-switch login a@example.com" in out(listed))
+    result = run("login", "a@example.com", FAKE_EMAIL="a@example.com", FAKE_TOKEN="A2", FAKE_ACCOUNT="acct-a",
+                 FAKE_ORG="org-a-0000")
+    check("an ended sign-in: a new one of the account in use is the login at once", result.returncode == 0
+          and live_access() == "A2-access" and marked("a@example.com") and "dead" not in read(store / f"{A}.json"))
+    # Signed out with /logout, which takes the login out whole: nobody is signed in, and no account's sign-in ended.
+    kept_login = credentials.read_bytes()
+    credentials.write_text("{}\n", encoding="utf-8")
+    listed = run("list")
+    check("after /logout: no account in use, none signed out", not any(line.startswith("*") for line in rows(listed))
+          and "dead" not in read(store / f"{A}.json"))
+    credentials.write_bytes(kept_login)
+    for path in (store / ".usage").glob("*.refused.json"):
+        path.unlink()
+    by_hand("ultra")
+    (store / f"{A}.json").write_bytes(signed_in)
+    by_hand("a@example.com")
 
     # The order the kinds of account rank in.
     check("auto order: Ultra, then keys, then the other plans at first",
@@ -748,10 +1005,14 @@ try:
           and marked("api") and "Switched to api: a@example.com reached its 5-hour limit, until " in result.stdout)
     check("list: a 5-hour limit used up, and until when", any(
         line.startswith("  a@example.com ") and " 5-hour limit until " in line for line in rows(run("list"))))
-    # With the 5-hour limit counted, a switch typed by hand holds nothing: automatic switching goes by the 5-hour windows,
-    # and back to the first in your order once its 5 hours are back. A hold from before the limit counted goes too.
-    run("ultra")
-    check("5-hour limit on: a switch typed by hand holds nothing", marked("ultra") and not (store / ".hold").exists())
+    # With the 5-hour limit counted too, a switch typed by hand turns automatic switching off. On again, it goes by the
+    # 5-hour windows, and back to the first in your order once its 5 hours are back. A hold from before the limit
+    # counted goes too.
+    result = run("ultra")
+    check("5-hour limit on: a switch by hand turns automatic switching off, and says so", marked("ultra")
+          and not (store / ".auto").exists() and not (store / ".hold").exists()
+          and off.format("ultra") in result.stdout.splitlines())
+    (store / ".auto").touch()
     Server.answers[("/api/oauth/usage", "A-token")] = (200, week(60, now() + 3 * DAY, 10))
     stale(A)
     write(store / ".hold", f"{U}.json\n")
@@ -792,8 +1053,8 @@ try:
     cafe.unlink()
     (store / ".order").unlink()
 
-    # A session of Claude Desktop meets the limit: the machine moves on, Desktop keeps its account, and the session isn't
-    # woken, since only a restart of Desktop, which would end it, gives it another login.
+    # A session of Claude Desktop meets the limit: the machine moves on, Desktop keeps its account, and the session
+    # isn't woken, since only a restart of Desktop, which would end it, gives it another login.
     subprocess.run([sys.executable, "-I", str(share / "usage.py"), "refuse", str(store / "key_api.json"), "billing_error"],
                    env=env, capture_output=True, timeout=120)
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(100, now() + 2 * DAY))
@@ -836,7 +1097,7 @@ try:
 
     # An account added with --switch is used at once, and nothing holds it there, not even the account a switch by hand
     # held before: the next check moves the machine on when another account comes first.
-    run("a@example.com")
+    held_before("a@example.com", f"{A}.json")
     check("adding with --switch: a hold before", (store / ".hold").exists())
     Server.answers[("/key/info", "G3-secret")] = (200, budget(1.0, now() + 10 * DAY))
     result = run("key", "add", "gw3", "--base-url", f"http://127.0.0.1:{PORT}/gw3", "--switch", stdin="G3-secret\n")
@@ -849,8 +1110,8 @@ try:
     result = run("watch")
     check("adding with --switch: the next check moves on to the best", marked("ultra") and env_token() == ""
           and "Switched to ultra: " in result.stdout)
-    # Added without a switch while an account is held: it stays held.
-    run("a@example.com")
+    # Added without a switch while an account is held, as an earlier claude-switch held it: it stays held.
+    held_before("a@example.com", f"{A}.json")
     result = run("key", "add", "gw4", "--base-url", f"http://127.0.0.1:{PORT}/gw4", stdin="G4-secret\n")
     check("adding while an account is held: it stays", marked("a@example.com")
           and "It stays on a@example.com, chosen by hand, until it runs out." in result.stdout)
@@ -873,14 +1134,14 @@ try:
         put(path, dict(read(path), **fields))
 
     def start_session(name, status="idle", typed="", entrypoint="cli", bridge=True, stuck=False, deaf=False,
-                      console=True, asks="", stubborn=False, quoting=False, back_as=None):
+                      console=True, asks="", stubborn=False, quoting=False, back_as=None, menu=0):
         """A stand-in session of a terminal in a console of its own with no window, or with no console at all, and the
         path of its record. BACK_AS is the bridgeSessionId it records once Remote Control is back."""
         options = ["--status", status, "--entrypoint", entrypoint, *(["--typed", typed] if typed else []),
                    *([] if bridge else ["--no-bridge"]), *(["--stuck"] if stuck else []), *(["--deaf"] if deaf else []),
                    *([] if console else ["--no-console"]), *(["--asks", asks] if asks else []),
                    *(["--stubborn"] if stubborn else []), *(["--quoting"] if quoting else []),
-                   *(["--bridge", back_as] if back_as else [])]
+                   *(["--bridge", back_as] if back_as else []), *(["--menu", str(menu)] if menu else [])]
         process = subprocess.Popen([sys.executable, "-I", str(HERE / "fake-session.py"), str(sessions), name,
                                     str(state / f"keys-{name}"), *options], env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -991,9 +1252,9 @@ try:
                                    encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         time.sleep(2.5)
         check("remote restore: one at a time", remote("restore", **timing).returncode == 1)
-        # The permission prompt waits until the restore pressed the key in the others and went past it once more, which it
-        # does in a step of its own, saved at its end, however slow the machine is. Then it's answered, and the session
-        # goes on with its turn.
+        # The permission prompt waits until the restore pressed the key in the others and went past it once more, which
+        # it does in a step of its own, saved at its end, however slow the machine is. Then it's answered, and the
+        # session goes on with its turn.
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not all(
                 any(entry["key"] == "\x11" for entry in keys_of(name)) for name in ("idle", "typing")):
@@ -1100,7 +1361,8 @@ try:
             for path in records.values():
                 update(path, bridgeSessionId=None)
             before = {kind: len(keys_of(kind)) for kind in records}
-            said = remote("restore", **{**timing, "CLAUDE_SWITCH_REMOTE_WAIT": "6", **changes}).stdout
+            # Twice the 6 seconds that were too few once, with nine of these suites at the same time.
+            said = remote("restore", **{**timing, "CLAUDE_SWITCH_REMOTE_WAIT": "12", **changes}).stdout
             outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
             return result.returncode, saved, beside, outcomes, {kind: keys_of(kind)[before[kind]:] for kind in records}
 
@@ -1201,13 +1463,43 @@ try:
         for path in records.values():
             path.unlink(missing_ok=True)
 
+        # The menu Claude Code opens in a terminal at a limit that resets more than 24 hours later: what wakes the
+        # session waits behind it. Enter goes on its Stop and wait, then /after-switch, and no key on another row: the
+        # user is there.
+        users = keybindings.read_bytes()
+        keybindings.write_text(json.dumps({"bindings": [{"context": "Chat", "bindings": bound}]}), encoding="utf-8")
+        write(message, "---\ndescription: test\n---\n\nCarry on.\n")
+        records = {name: start_session(name, status="waiting", bridge=False, menu=row)
+                   for name, row in (("at-the-menu", 1), ("on-another-row", 3))}
+        transcripts = []
+        for number, record in enumerate(records.values()):
+            ident = f"cccccccc-0000-4000-8000-00000000000{number}"
+            update(record, sessionId=ident, waitingFor="dialog open")
+            transcripts.append(claude_dir / "projects" / "-work" / f"{ident}.jsonl")
+            write(transcripts[-1], json.dumps({
+                "type": "assistant", "timestamp": "2026-12-12T00:00:01Z", "isApiErrorMessage": True,
+                "error": "rate_limit", "message": {"content": [{"type": "text", "text": "You have hit your limit"}]}})
+                + "\n")
+            remote("woken", f"--session={ident}")
+        remote("restore", **dict(timing, CLAUDE_SWITCH_REMOTE_BACK="2", CLAUDE_SWITCH_REMOTE_WAIT="10"))
+        typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
+        check("remote restore: the menu of a limit left with Enter on Stop and wait, then /after-switch",
+              typed["at-the-menu"] == "\r\x18\x12")
+        check("remote restore: the menu on another row stays, no key goes there", typed["on-another-row"] == "")
+        for process in fixtures:
+            process.kill()
+            process.wait()
+        fixtures.clear()
+        for path in (*records.values(), *transcripts, message):
+            path.unlink(missing_ok=True)
+        keybindings.write_bytes(users)
+
         # A session given a name, with --name or /rename: after a switch Claude Code takes its conversation for one of
-        # another sign-in and names Remote Control itself, unless /remote-control runs with the name. At an empty prompt
-        # the name is typed in the console of the session. In a busy session, over text at the prompt, or for a name
-        # that can't be typed, the session of Remote Control is renamed once it's back instead, through the endpoint
-        # Claude Code renames a session with, with the login of the account the machine is on. Claude Code keeps no
-        # organization in that login on Windows: the one of the account in ~/.claude.json goes. Ctrl+X Ctrl+R is still
-        # the user's here.
+        # another sign-in and names Remote Control itself, so the session of Remote Control is renamed once it's back,
+        # through the endpoint Claude Code renames a session with, with the login of the account the machine is on. The
+        # name never goes after /remote-control: since Claude Code 2.1.347 what follows it is sent to Claude as a
+        # message, which starts a turn. Claude Code keeps no organization in that login on Windows: the one of the
+        # account in ~/.claude.json goes. Ctrl+X Ctrl+R is still the user's here.
         kept = {path: path.read_bytes() for path in (credentials, config)}
         write(credentials, {"claudeAiOauth": {"accessToken": "R-token", "refreshToken": "R-refresh",
                                               "expiresAt": now() + 3600000}})
@@ -1221,9 +1513,7 @@ try:
             ("garbled @home", {}),
             # The id of the session of Remote Control goes in the path of the rename.
             ("crooked", {"status": "busy", "back_as": "session_new/../../v1/x"}),
-            ("unnamed", {"status": "busy"}), ("roaming", {"status": "busy"}),
-            # A key in a console carries one UTF-16 unit, so a letter past U+FFFF can't be typed there.
-            ("\U0001d400stral", {}))}
+            ("unnamed", {"status": "busy"}), ("roaming", {"status": "busy"}), ("\U0001d400stral", {}))}
         for name, path in records.items():
             if name != "unnamed":
                 update(path, nameSource="user")
@@ -1234,19 +1524,19 @@ try:
         outcomes = dict(reversed(entry.split("\t")) for entry in said.splitlines())
         typed = {name: "".join(entry["key"] for entry in keys_of(name)) for name in records}
         renamed = [(entry["method"], entry["path"], entry["title"]) for entry in Server.writes]
-        check("remote restore: /remote-control and the name of the session typed at an empty prompt, no rename",
-              outcomes.get("titled") == "back" and typed["titled"] == "/remote-control titled\r"
-              and all(title != "titled" for _, _, title in renamed))
+        check("remote restore: the key, then a rename once back, at an empty prompt",
+              outcomes.get("titled") == "back" and typed["titled"] == "\x18\x11"
+              and ("PATCH", "/v1/sessions/session_new", "titled") in renamed)
         check("remote restore: the key, then a rename once back, where text is typed at the prompt",
               outcomes.get("drafting") == "back" and typed["drafting"] == "\x18\x11"
               and ("PATCH", "/v1/sessions/session_new", "drafting") in renamed)
         check("remote restore: the key, then a rename once back, in a busy session",
               outcomes.get("hurrying") == "back" and typed["hurrying"] == "\x18\x11"
               and ("PATCH", "/v1/sessions/session_new", "hurrying") in renamed)
-        check("remote restore: the key, then a rename, where the name holds a character typing could trip on",
+        check("remote restore: the key, then a rename, whatever the name holds",
               outcomes.get("garbled @home") == "back" and typed["garbled @home"] == "\x18\x11"
               and ("PATCH", "/v1/sessions/session_new", "garbled @home") in renamed)
-        check("remote restore, Windows: the key, then a rename, where the name holds a letter past U+FFFF",
+        check("remote restore: the key, then a rename, where the name holds a letter past U+FFFF",
               outcomes.get("\U0001d400stral") == "back" and typed["\U0001d400stral"] == "\x18\x11"
               and ("PATCH", "/v1/sessions/session_new", "\U0001d400stral") in renamed)
         check("remote restore: renamed on /v1/code/sessions where /v1/sessions is retired",
@@ -1256,7 +1546,7 @@ try:
         check("remote restore: no rename of a session not given a name, nor where the id isn't one of a session",
               outcomes.get("unnamed") == "back" and outcomes.get("crooked") == "back"
               and sorted(title for _, _, title in renamed)
-              == sorted(["drafting", "garbled @home", "hurrying", "roaming", "roaming", "\U0001d400stral"]))
+              == sorted(["drafting", "garbled @home", "hurrying", "roaming", "roaming", "titled", "\U0001d400stral"]))
         check("remote restore: renamed with the login of the account the machine is on, in the organization of its "
               "account", renamed != [] and all(entry["headers"].get("authorization") == "Bearer R-token"
                                                 and entry["headers"].get("anthropic-version") == "2023-06-01"
@@ -1467,8 +1757,7 @@ try:
     check("out of reach, the 5-hour limit counted: the better account goes all the same",
           not marked("a@example.com") and re.search(r"^Switched to ", result.stdout, re.MULTILINE) is not None)
     (store / ".auto-5-hour").unlink()
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     end_plain_session(plain)
     result = run("watch")
     check("out of reach:once the session ends, the better account", not marked("a@example.com")
@@ -1476,15 +1765,14 @@ try:
     plain = plain_session("plain-terminal-2")
     run("a@example.com")
     check("out of reach:a switch typed by hand goes", marked("a@example.com"))
-    (store / ".hold").unlink(missing_ok=True)
+    (store / ".auto").touch()
     old_switch()
     result = hook({"session_id": "s9", "error": "rate_limit", "last_assistant_message": "You have hit your limit"})
     check("out of reach:a switch the limit forces goes", result.returncode == 2 and not marked("a@example.com"))
     # A key leaves the login, and Remote Control with it, as they are: going to one doesn't wait.
     for path in (store / ".usage").glob("*.refused.json"):
         path.unlink()
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     Server.answers.update({("/api/oauth/usage", "U-token"): (200, week(100, now() + 2 * DAY)),
                            ("/api/oauth/usage", "U2-access"): (200, week(100, now() + DAY)),
                            ("/key/info", "G-secret"): (200, budget(3.2, now() + 10 * DAY))})
@@ -1517,8 +1805,7 @@ try:
     saved = snapshot()
     # An account signed in again comes back among those automatic switching takes at once, as one added does: here an
     # Ultra was signed out while the machine stayed on the Max.
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     data = read(store / f"{U}.json")
     data["dead"] = "07/12/2026"
     write(store / f"{U}.json", data)
@@ -1533,12 +1820,11 @@ try:
 
     # The login the machine is on renews itself in the sessions that run on it, and the refresh leaves it to them. Where
     # none runs on it, as where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out,
-    # and what its account has left can't be read anymore: on 2026-12-07 automatic switching kept a machine on an account
-    # at its limit that way, with a reading 12 days old. So automatic switching renews it before it reads, with claude
-    # auth status on the live login itself, as a session that starts does.
+    # and what its account has left can't be read anymore: on 2026-12-07 automatic switching kept a machine on an
+    # account at its limit that way, with a reading 12 days old. So automatic switching renews it before it reads, with
+    # claude auth status on the live login itself, as a session that starts does.
     run("auto", "order", "max")
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
 
     def live_expiry(expires):
         """The access token of the live login good until EXPIRES, or with no end said when None."""
@@ -1569,8 +1855,7 @@ try:
     # With room again: the machine stays on it while its login has time left.
     Server.answers[("/api/oauth/usage", renewed)] = (200, week(60, now() + 3 * DAY, 10))
     stale(A)
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     open_session()
     live_expiry(now() + 10 * 60000)
     before = len(claude_runs())
@@ -1583,14 +1868,12 @@ try:
           [entry["args"] for entry in claude_runs()[before:]] == [["auth", "status"]]
           and "refreshed" not in out(result) and marked("a@example.com"))
     # A gateway key in use leaves the login beside it as it is.
-    run("gw")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("gw")
     live_expiry(now() - 60000)
     before = len(claude_runs())
     run("auto")
     check("a gateway key in use: the login beside it isn't renewed", len(claude_runs()) == before)
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     live_expiry(None)
     before = len(claude_runs())
     run("auto")
@@ -1604,7 +1887,9 @@ try:
     # Refused: claude empties the tokens. The account is marked signed out, said with the command that signs it in
     # again, and automatic switching goes on to another account.
     live_expiry(now() - 60000)
-    (state / "notify").unlink(missing_ok=True)
+    # What the checks of an ended sign-in above had it say today already.
+    for said in (state / "notify", store / ".notified"):
+        said.unlink(missing_ok=True)
     result = run("watch", FAKE_MODE="dead")
     check("the login in use refused: its account marked signed out, said with the command",
           "dead" in read(store / f"{A}.json")
@@ -1616,17 +1901,16 @@ try:
     data = read(store / f"{A}.json")
     data.pop("dead", None)
     write(store / f"{A}.json", data)
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
     live_expiry(now() - 60000)
     result = run("watch", FAKE_MODE="moved")
     check("the login in use gone from the file: not marked signed out",
           "dead" not in read(store / f"{A}.json") and "refused" not in out(result))
     put_back(saved)
 
-    # A long-lived token: what it has left comes from the headers the Anthropic API answers a request for no output with,
-    # a switch to it makes it the login, and going to a better one waits while any session has Remote Control on, which
-    # can't run on it, a session claude-switch could bring Remote Control back in after a switch between claude.ai
+    # A long-lived token: what it has left comes from the headers the Anthropic API answers a request for no output
+    # with, a switch to it makes it the login, and going to a better one waits while any session has Remote Control on,
+    # which can't run on it, a session claude-switch could bring Remote Control back in after a switch between claude.ai
     # accounts too.
     saved = snapshot()
     for path in (store / ".usage").glob("*.refused.json"):
@@ -1634,8 +1918,7 @@ try:
     for name in (".hold", ".auto-5-hour", ".auto-order", ".remote.json"):
         (store / name).unlink(missing_ok=True)
     write(store / ".auto", "")
-    run("a@example.com")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("a@example.com")
 
     def roomy(stem, percent):
         """The claude.ai account STEM has used PERCENT of its week, whatever token its login holds now."""
@@ -1655,7 +1938,7 @@ try:
     write(store / ".order", f"key_tok.json\n{A}.json\n{U}.json\n")
     result = run("list")
     check("token: listed with what its subscription has left, read from the headers of the Anthropic API",
-          any(re.match(r"^  tok +long-lived token +token +- +80% until ", line) for line in rows(result)))
+          any(re.match(r"^  tok +long-lived token +token +[0-9/]{10} +80% until ", line) for line in rows(result)))
     reachable = start_session("reachable") if WINDOWS else plain_session("reachable")
     open_session()
     result = run("auto")
@@ -1696,8 +1979,7 @@ try:
     check("backup: listed right after the account it backs up",
           "tok" in names and "a@example.com" in names and names.index("tok") == names.index("a@example.com") + 1)
     # The account signed out is not the one in use: every run saves that one's login again.
-    run("ultra")
-    (store / ".hold").unlink(missing_ok=True)
+    by_hand("ultra")
     write(store / ".order", f"{A}.json\n{U}.json\n")
     data = read(store / f"{A}.json")
     data["dead"] = "10/12/2026"
@@ -1725,6 +2007,8 @@ try:
     check("auto off: only the hook of claude-switch goes",
           [entry["hooks"][0]["command"] for entry in read(settings)["hooks"]["StopFailure"]] == ["other-failure"]
           and read(settings)["hooks"]["Stop"][0]["hooks"][0]["command"] == "other-stop")
+    check("auto off: the wait at a limit goes with the hooks, the rest of env stays",
+          limit_wait() is None and read(settings)["env"]["ENABLE_TOOL_SEARCH"] == "true")
     if WINDOWS:
         check("auto off: the watch task stops", "/Change /TN claude-switch-watch /DISABLE" in log("watch"))
     else:
@@ -1738,6 +2022,17 @@ try:
     stale(U)
     result = run("watch")
     check("auto off: the watch does nothing", out(result) == "" and live_access() == before)
+    # Not even wait for the store, which a switch can hold for a minute.
+    held = lock_of(store / ".lock")
+    idle = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "watch"], env=env, cwd=home, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    try:
+        said = idle.communicate(timeout=15)[0]
+    except subprocess.TimeoutExpired:
+        said = b"it waits"
+    check("auto off: the watch doesn't wait for the store another run holds", held is not None and said == b"")
+    held.close()
+    idle.wait(60)
     run("auto", "off")
     check("auto off twice: settings left alone", len(read(settings)["hooks"]["StopFailure"]) == 1)
 

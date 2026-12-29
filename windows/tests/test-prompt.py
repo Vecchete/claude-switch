@@ -32,6 +32,8 @@ def check(name, condition):
     else:
         failures.append(name)
         print("FAIL", name)
+        if os.environ.get("CLAUDE_SWITCH_FAIL_FAST"):
+            sys.exit(1)
 
 
 def write(path, data):
@@ -232,29 +234,30 @@ try:
     session.press("escape")
     check("Esc ends it", session.status() == 0 and session.cursor_shows())
 
-    # While an account chosen by hand holds, with automatic switching on and the 5-hour limit not counted, a row below the
-    # checkboxes releases it: Enter there, not Space, and the first account with room takes over. While the 5-hour limit
-    # counts nothing holds, so there is no such row.
+    # While an account held by hand holds, as an earlier claude-switch held a switch by hand with automatic switching on
+    # and the 5-hour limit not counted, a row below the checkboxes lets go of it: Enter there, not Space, and the first
+    # account with room takes over. While the 5-hour limit counts nothing holds, so there is no such row.
     env = fresh("release")
     store = pathlib.Path(env["HOME"]) / ".claude-accounts"
     write(store / ".auto", "")
     write(store / ".hold", f"{A}\n")
     session = Console(env)
     lines = session.wait_for(KEYS)
-    check("a hold: the account marked chosen by hand, and a row that releases it",
+    check("a hold: the account marked chosen by hand, and a row that lets go of it",
           lines[row_of(lines, ">", "a@example.com")].endswith(" active, chosen by hand")
-          and "           Release the hold on a@example.com, chosen by hand" in lines)
+          and "       Let go of a@example.com, chosen by hand" in lines)
     session.press("end")
-    lines = session.wait_for("     >     Release the hold on a@example.com, chosen by hand")
-    check("End: the row that releases the hold, with its keys",
-          "   Enter: release it, and switch to the first account with room    Up/Down: choose" in lines)
+    lines = session.wait_for("     > Let go of a@example.com, chosen by hand")
+    check("End: the row that lets go, with its keys",
+          "     > Let go of a@example.com, chosen by hand" in lines
+          and any("Enter: switch automatically again" in line for line in lines))
     session.press("space")
-    check("Space on it releases nothing", session.status(seconds=2) is None and (store / ".hold").exists())
+    check("Space on it lets go of nothing", session.status(seconds=2) is None and (store / ".hold").exists())
     session.press("enter")
-    session.wait_for("Released the hold on a@example.com.")
+    session.wait_for("a@example.com no longer holds the machine")
     lines = last_block(session.wait_for(KEYS, count=2))
-    check("Enter on it: released, the row gone, the account no longer marked chosen by hand",
-          not (store / ".hold").exists() and bool(lines) and not any("Release the hold" in line for line in lines)
+    check("Enter on it: let go, the row gone, the account no longer marked chosen by hand",
+          not (store / ".hold").exists() and bool(lines) and not any("Let go of" in line for line in lines)
           and any(") a@example.com " in line and line.endswith(" active") for line in lines))
     session.press("q")
     session.status()
@@ -262,8 +265,8 @@ try:
     write(store / ".auto-5-hour", "")
     session = Console(env)
     lines = session.wait_for(KEYS)
-    check("the 5-hour limit counted: nothing holds, and no row to release it",
-          not any("Release the hold" in line for line in lines)
+    check("the 5-hour limit counted: nothing holds, and no row to let go of it",
+          not any("Let go of" in line for line in lines)
           and lines[row_of(lines, ">", "a@example.com")].endswith(" active"))
     session.press("q")
     session.status()
@@ -306,7 +309,7 @@ try:
     write(store / B, over)
     share = pathlib.Path(env["HOME"]) / ".local" / "share" / "claude-switch"
     share.mkdir(parents=True)
-    shutil.copy(SCRIPT.with_name("signin.py"), share / "signin.py")
+    shutil.copy(HERE.parent / "signin.py", share / "signin.py")
     env.update(FAKE_MODE="code", FAKE_CODE="pasted-code-123", FAKE_TOKEN="B2", FAKE_EMAIL="b@example.com",
                FAKE_ACCOUNT="acct-b@example.com", FAKE_ORG="org-of-b-0000")
     session = Console(env)

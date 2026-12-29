@@ -191,6 +191,8 @@ def check(name, condition):
     else:
         failures.append(name)
         print("FAIL", name)
+        if os.environ.get("CLAUDE_SWITCH_FAIL_FAST"):
+            sys.exit(1)
 
 
 def dig(value, *path):

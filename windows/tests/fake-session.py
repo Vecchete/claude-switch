@@ -12,10 +12,12 @@ waits, a session of a terminal whose console nothing can read. Windows only.
 Before the time LOG.off holds, in seconds since 1970, those keys open the dialog of Remote Control instead, as
 /remote-control does until Claude Code turned Remote Control off, and with --asks they open the dialog TEXT: the
 session waits on it, its record says so, and the console shows it alone. Escape, or Enter on its Continue, closes it
-and shows the prompt again, unless --stubborn. With --quoting the words of that dialog show above the prompt.
+and shows the prompt again, unless --stubborn. With --quoting the words of that dialog show above the prompt. With
+--menu it starts on the menu Claude Code opens at a usage limit that resets more than 24 hours later, its row ROW
+chosen, which Enter closes.
 
 Usage: fake-session.py SESSIONS NAME LOG [--status STATUS] [--typed TEXT] [--entrypoint NAME] [--no-bridge] [--stuck]
-                       [--deaf] [--no-console] [--asks TEXT] [--stubborn] [--quoting] [--bridge BRIDGE]
+                       [--deaf] [--no-console] [--asks TEXT] [--stubborn] [--quoting] [--bridge BRIDGE] [--menu ROW]
 """
 import argparse
 import ctypes
@@ -50,6 +52,16 @@ DIALOG = "\r\n".join([
     "",
     "  ↑/↓ to navigate · Enter to select · Esc to close",
 ])
+
+
+def limit_menu(chosen):
+    """The menu Claude Code opens at a usage limit that resets more than 24 hours later, its row CHOSEN marked as a
+    console of Windows that isn't Windows Terminal shows the mark."""
+    rows = ("Stop and wait for limit to reset", "Wait here, then continue automatically at Dec 31, 11:50pm",
+            "Upgrade your plan")
+    return "\r\n".join(["> /rate-limit-options", chr(0x2500) * 60, "", "  What do you want to do?", "",
+                        *(f"  {'>' if number == chosen else ' '} {number}. {row}" for number, row in enumerate(rows, 1)),
+                        "", "  enter to confirm · esc to cancel"])
 
 
 class Coord(ctypes.Structure):
@@ -134,11 +146,13 @@ def main():
     parser.add_argument("--stubborn", action="store_true")
     parser.add_argument("--quoting", action="store_true")
     parser.add_argument("--bridge", default="session_new")
+    parser.add_argument("--menu", type=int, default=0)
     arguments = parser.parse_args()
     record = pathlib.Path(arguments.sessions) / f"{os.getpid()}.json"
     prompt = chr(0x276F) + chr(0xA0) + arguments.typed
     if not arguments.no_console:
-        show(("  × Remote Control isn't connected.\r\n\r\n" if arguments.quoting else "") + prompt)
+        show(limit_menu(arguments.menu) if arguments.menu else
+             ("  × Remote Control isn't connected.\r\n\r\n" if arguments.quoting else "") + prompt)
     data = {"pid": os.getpid(), "procStart": creation_time(), "kind": "interactive", "status": arguments.status,
             "name": arguments.name, "entrypoint": arguments.entrypoint}
     if not arguments.no_bridge:
@@ -158,14 +172,14 @@ def main():
             put(record, dict(read(record), bridgeSessionId=arguments.bridge))
         return False
 
-    typed, chord, dialog = "", None, False
+    typed, chord, dialog = "", None, arguments.menu > 0
     with open(arguments.log, "a", encoding="utf-8") as log:
         while True:
             key = msvcrt.getwch()
             log.write(json.dumps({"key": key, "status": read(record).get("status"), "at": time.time()}) + "\n")
             log.flush()
             if dialog:
-                # The dialog takes the keys: Escape, or Enter on its Continue, closes it.
+                # The dialog takes the keys: Escape, or Enter on the row chosen, closes it.
                 if key in ("\x1b", "\r") and not arguments.stubborn:
                     dialog = False
                     show(prompt, clear=True)

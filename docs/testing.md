@@ -105,16 +105,14 @@ A new guard comes with its mutant, and with the test that kills it.
 
 ## Windows
 
-`windows/tests/run.sh` runs the suites above against the Windows port, on Linux, `test-prompt.sh` included. On
-Windows, `windows\tests\run.ps1` runs the suites of what only Windows does: Desktop's folders and processes, the
-settings that go over to the next account, Desktop's Local Storage read and written as LevelDB does, the
-named pipe of the Chrome host, the list `claude-switch` opens driven by its keys in a console with no window
-(`windows/tests/test-prompt.py`), and the PowerShell files. It also runs `windows/tests/test-keys.py` and
-`windows/tests/test-auto.py`, the checks of `test-keys.sh` and `test-auto.sh` with a stand-in claude and a
-stand-in usage endpoint, since those suites can't run on Windows, and what only Windows does to a gateway
-key and to automatic switching. They use a scratch profile, stand-in processes, consoles with no window and
-a pipe of their own, and never touch the real Desktop. `windows\tests\mutants.py` breaks the Windows guards
-and those of the gateway keys, of automatic switching and of the list one at a time.
+`windows/tests/run.sh` runs the suites above against the Windows port, on Linux. On Windows, `windows\tests\run.ps1`
+runs those of `windows/tests`, several at once: what only Windows does, as Desktop's folders and processes, its
+Local Storage read and written as LevelDB does, the named pipe of the Chrome host, the list `claude-switch` opens
+driven by its keys in a console with no window, `install.ps1` and its `-Remove`, and the checks of the bash suites,
+which can't run there, with a stand-in claude and a stand-in usage endpoint. `test-model-sets.py` runs there as it
+is. They use scratch profiles, stand-in processes, consoles with no window and a pipe of their own, and never touch
+the real Desktop or the real scheduled tasks.
+`windows\tests\mutants.py` breaks the guards of the port one at a time.
 [windows/README.md](../windows/README.md#tests) has the details.
 
 ```powershell

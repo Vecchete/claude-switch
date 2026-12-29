@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Breaks one guard of the Windows port at a time, in a copy, and runs the Windows suite that must catch it. A mutant
-that stays green is a guard no test holds. Each one undoes something only Windows does, seen on the PC on 09/11/2026,
-or a guard of the gateway keys, of automatic switching, of the list claude-switch opens and of their Tab completion,
-which tests/test-keys.sh, tests/test-auto.sh and tests/test-prompt.sh can't check on Windows.
-tests/mutants.py does the same for the Linux version. The suites end a stand-in Desktop only, never the real one: every
-run that could reach taskkill gets a fake one. desktop.py and localstorage.py are copied together, as desktop.py loads
-localstorage.py from its own folder, and a mutant of completion.ps1 runs in a copy of the PowerShell files and of the
-extension's manifest, which test-powershell.ps1 reads too. Windows only.
+that stays green is a guard no test holds. Each suite first runs on its program as it is, laid out as a mutant is: where
+that fails, its mutants prove nothing. Each one undoes something only Windows does, seen on the PC on 09/11/2026, or a
+guard of the gateway keys, of automatic switching, of the list claude-switch opens and of their Tab completion, which
+tests/test-keys.sh, tests/test-auto.sh and tests/test-prompt.sh can't check on Windows, of the hook Claude Code runs, of
+the models of an account, and of install.ps1 with its -Remove. A suite stops at its first check that fails here
+(CLAUDE_SWITCH_FAIL_FAST). tests/mutants.py does the same for the Linux version. The suites end a stand-in Desktop only,
+never the real one: every run that could reach taskkill gets a fake one. desktop.py and localstorage.py are copied
+together, as desktop.py loads localstorage.py from its own folder. A mutant of completion.ps1 or of install.ps1 runs in
+a copy of the files its suite reads. Windows only.
 
 Usage: py -3 -I windows\\tests\\mutants.py [-j JOBS] [NAME...]
 """
@@ -27,8 +29,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 WINDOWS = HERE.parent
 TARGETS = {"switch": WINDOWS / "claude-switch.py", "desktop": WINDOWS / "desktop.py",
            "localstorage": WINDOWS / "localstorage.py", "host": WINDOWS / "chrome-host.py",
-           "completion": WINDOWS / "completion.ps1", "usage": WINDOWS / "usage.py"}
-TOGETHER = ("desktop", "localstorage")
+           "completion": WINDOWS / "completion.ps1", "usage": WINDOWS / "usage.py", "hook": WINDOWS / "hook.py",
+           "install": WINDOWS / "install.ps1"}
+# The files a mutant of the first needs beside it.
+TOGETHER = {"desktop": ("localstorage",), "localstorage": ("desktop",)}
 
 # (name, target, suite, text of the target, what replaces it)
 MUTANTS = [
@@ -54,7 +58,9 @@ MUTANTS = [
     ("inside-never-said", "desktop", "desktop",
      "            return 0 if inside_desktop() else 1\n", "            return 1\n"),
     ("forced-at-once", "desktop", "desktop",
-     "    if end_process(pid, force=False):\n        gone_within(min(seconds, 5))\n", ""),
+     "    if not close_gracefully(pid, max(seconds, GRACEFUL_SECONDS)) and end_process(pid, force=False):\n"
+     "        gone_within(min(seconds, 5))\n",
+     ""),
     ("tray-not-forced", "desktop", "desktop",
      "    if lock_held():\n        end_process(pid, force=True)\n", "    if False:\n        end_process(pid, force=True)\n"),
     ("helper-left", "desktop", "desktop",
@@ -222,49 +228,80 @@ MUTANTS = [
     ("key-unkept-not-kept", "switch", "keys", '    if arguments[:2] != ["key", "import"]:\n        keep_unkept_key()\n', ""),
     ("key-unkept-named-by-import", "switch", "keys",
      '    if arguments[:2] != ["key", "import"]:\n        keep_unkept_key()\n', "    keep_unkept_key()\n"),
-    ("key-unkept-not-before-switch", "switch", "keys", "    keep_unkept_key()\n    if live_key()[0] == 2:\n",
+    ("key-unkept-not-before-switch", "switch", "keys",
+     "    keep_unkept_key()\n"
+     "    keep_live_token()\n"
+     "    if live_key()[0] == 2:\n",
+     "    keep_live_token()\n"
      "    if live_key()[0] == 2:\n"),
     ("key-prompt-forgets-to-keep", "switch", "keys",
-     "    save_live_key()\n    keep_unkept_key()\n    unlock_store()\n    menu.live = active_file()\n",
-     "    save_live_key()\n    unlock_store()\n    menu.live = active_file()\n"),
+     "    save_live_key()\n"
+     "    keep_unkept_key()\n"
+     "    keep_live_token()\n"
+     "    unlock_store()\n",
+     "    save_live_key()\n"
+     "    keep_live_token()\n"
+     "    unlock_store()\n"),
     ("key-unkept-kept-twice", "switch", "keys",
-     '    if any(is_key(file) and key_credential(key_set(dig(load_or_none(file), "env"))) == credential for file in '
-     'accounts()):\n        return\n', ""),
+     "    if any(is_key(file) and group_of(file) == group\n"
+     '           and key_credential(key_set(dig(load_or_none(file), "env"))) == credential for file in accounts()):\n'
+     "        return\n",
+     ""),
     ("key-unkept-file-taken", "switch", "keys", "    while name_problem(name) is not None or key_file(name).exists():\n",
      "    while name_problem(name) is not None:\n"),
     ("key-unkept-name-taken", "switch", "keys", "    while name_problem(name) is not None or key_file(name).exists():\n",
      "    while key_file(name).exists():\n"),
-    ("key-unkept-whole-env", "switch", "keys", '    save(key_file(name), {"kind": "key", "name": name, "env": live})\n',
-     '    save(key_file(name), {"kind": "key", "name": name, "env": settings_env()})\n'),
+    ("key-unkept-whole-env", "switch", "keys",
+     '"env": owned_set(settings_env(), owned_env(group))}))\n',
+     '"env": settings_env()}))\n'),
     ("key-unkept-scheme-kept", "switch", "keys",
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n',
-     '    for pattern in (r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'),
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")',
+     '    for pattern in (r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")'),
     ("key-unkept-path-kept", "switch", "keys",
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n',
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"^.*@", r":[0-9]*$"):\n'),
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")',
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")'),
     ("key-unkept-user-kept", "switch", "keys",
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n',
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r":[0-9]*$"):\n'),
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")',
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")'),
     ("key-unkept-port-kept", "switch", "keys",
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n',
-     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@"):\n'),
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@", r":[0-9]*$"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")',
+     '    for pattern in (r"^[A-Za-z][A-Za-z0-9+.-]*://", r"[/?#].*$", r"^.*@"):\n'
+     '        host = re.sub(pattern, "", host)\n'
+     '    if host.startswith("-")'),
     ("key-unkept-dash-host", "switch", "keys", '    if host.startswith("-") or not all(', "    if not all("),
     ("key-unkept-control-host", "switch", "keys",
      '    if host.startswith("-") or not all(ord(char) > 32 and not 127 <= ord(char) <= 159 for char in host):\n',
      '    if host.startswith("-"):\n'),
     ("key-unkept-kind-swapped", "switch", "keys",
-     '    base = host or ("gateway key" if filled(live.get("ANTHROPIC_AUTH_TOKEN")) else "API key")\n',
+     '    base = host or ("gateway key" if filled(live.get("ANTHROPIC_AUTH_TOKEN"))\n'
+     '                    else "API key" if filled(live.get("ANTHROPIC_API_KEY")) else "long-lived token")\n',
      '    base = host or "API key"\n'),
     ("key-other-env-dropped", "switch", "keys",
-     '    env = {key: "" if key in KEY_ENV else value for key, value in current.items()}\n',
-     '    env = {key: "" for key in current if key in KEY_ENV}\n'),
+     '    env = {key: "" if key in emptied else value for key, value in current.items()}\n',
+     '    env = {key: "" for key in current if key in emptied}\n'),
     ("key-entries-taken-out", "switch", "keys",
-     '    env = {key: "" if key in KEY_ENV else value for key, value in current.items()}\n',
-     "    env = {key: value for key, value in current.items() if key not in KEY_ENV}\n"),
+     '    env = {key: "" if key in emptied else value for key, value in current.items()}\n',
+     "    env = {key: value for key, value in current.items() if key not in emptied}\n"),
     ("key-empty-is-a-value", "switch", "keys",
      '    return {key: value for key, value in env.items() if key in KEY_ENV and value != ""}\n',
      "    return {key: value for key, value in env.items() if key in KEY_ENV}\n"),
-    ("key-link-replaced", "switch", "keys", "    return pathlib.Path(os.path.realpath(SETTINGS))\n", "    return SETTINGS\n"),
+    ("key-link-replaced", "switch", "keys",
+     "    return pathlib.Path(os.path.realpath(path))\n",
+     "    return path\n"),
     ("key-no-settings-not-created", "switch", "keys",
      "    if not target.exists() or kept_owner(target, aside):\n        replace(aside, target)\n",
      "    if not target.exists():\n        aside.unlink()\n    elif kept_owner(target, aside):\n        replace(aside, target)\n"),
@@ -272,13 +309,27 @@ MUTANTS = [
      "    if not isinstance(current, dict):\n        die(\"~/.claude/settings.json can't be read as JSON, nothing changed.\")\n",
      "    if not isinstance(current, dict):\n        settings, current = {}, {}\n"),
     ("key-left-on-login", "switch", "keys",
-     "        if key is not None:\n            set_key_env()\n            note_switch()\n",
-     "        if key is not None:\n            note_switch()\n"),
+     "        if key is not None:\n"
+     "            set_key_env(models_file=file)\n"
+     "            CHANGED = True\n",
+     "        if key is not None:\n"
+     "            CHANGED = True\n"),
     ("key-left-on-other-login", "switch", "keys",
-     "    if key is not None:\n        set_key_env()\n    note_switch()\n", "    note_switch()\n"),
+     "        follow_model(before)\n"
+     "    else:\n"
+     "        set_key_env(models_file=file)\n",
+     "        follow_model(before)\n"),
     # Lucas (2026-12-11): the model new sessions start on follows the switch from a gateway's to the login's.
-    ("model-of-the-gateway-kept-on-the-login", "switch", "keys", "    if file is None:\n        follow_model()\n", ""),
-    ("model-of-the-gateway-kept-between-logins", "switch", "keys", "    if key is None:\n        follow_model()\n", ""),
+    ("model-of-the-gateway-kept-on-the-login", "switch", "keys",
+     "        apply_models(models_file or live_file() or live_token())\n"
+     "        follow_model(before)\n",
+     "        apply_models(models_file or live_file() or live_token())\n"),
+    ("model-of-the-gateway-kept-between-logins", "switch", "keys",
+     "        apply_models(file)\n"
+     "        follow_model(before)\n"
+     "    else:\n",
+     "        apply_models(file)\n"
+     "    else:\n"),
     ("model-family-order", "switch", "keys", 'for family in ("opus", "fable", "sonnet", "haiku")',
      'for family in ("sonnet", "opus", "fable", "haiku")'),
     ("model-longer-context-dropped", "switch", "keys", 'return f"{family}[1m]" if family in', 'return f"{family}" if family in'),
@@ -286,26 +337,43 @@ MUTANTS = [
      '    if name in ("default", "best", "opusplan", "opus", "fable", "sonnet", "haiku") or name.startswith("claude-"):\n',
      '    if name in ("default", "best", "opusplan"):\n'),
     # A running session follows too, at its prompt, by claude-switch remote (usage.py, shared with the shell script).
-    ("model-sessions-left-behind", "switch", "keys", "    model_follow(model)\n", ""),
-    ("model-followed-without-before", "switch", "keys", 'usage_helper("remote", "save", f"--model={before}")',
-     'usage_helper("remote", "save", "--model=")'),
+    ("model-sessions-left-behind", "switch", "keys",
+     "    model_follow(model if before is None else before, moved=True)\n",
+     ""),
+    ("model-followed-without-before", "switch", "keys",
+     '    options = [f"--model={before}"]\n',
+     '    options = ["--model="]\n'),
     ("key-half-switch-on-read-only", "switch", "keys", "    if key is not None:\n        require_writable_settings()\n", ""),
     ("key-unkept-overwritten-by-key", "switch", "keys",
-     "def switch_to_key(file, account):\n    require_kept_key()\n", "def switch_to_key(file, account):\n"),
+     "def switch_to_key(file, account, previous=None):\n"
+     "    global CHANGED\n"
+     "    require_kept_key()\n",
+     "def switch_to_key(file, account, previous=None):\n"
+     "    global CHANGED\n"),
     ("key-refreshed", "switch", "keys",
      "        # A gateway key has no login to refresh.\n        if is_key(file):\n            continue\n", ""),
     ("key-known-by-token", "switch", "keys",
      '        score = 3 if key == live else 2 if key.get("ANTHROPIC_BASE_URL") == live.get("ANTHROPIC_BASE_URL") else 1\n',
      "        score = 1\n"),
     ("key-headers-block", "switch", "keys", "    return (2, None) if key_in_settings() else (1, None)\n", "    return 2, None\n"),
-    ("key-edits-lost", "switch", "keys", "    save_live()\n    save_live_key()\n    # key import keeps",
-     "    save_live()\n    # key import keeps"),
+    ("key-edits-lost", "switch", "keys",
+     "    note_ended()\n"
+     "    save_live_key()\n"
+     "    save_live_model()\n",
+     "    note_ended()\n"
+     "    save_live_model()\n"),
     ("key-twin-kept", "switch", "keys", "    twin = key_twin(data, file)\n    if twin is not None:\n",
      "    twin = key_twin(data, file)\n    if False:\n"),
     ("key-file-overwritten", "switch", "keys",
-     '    file = key_file(name)\n    if file.exists():\n        die(f"Another account is kept as {file.name}, choose another name.")\n',
-     "    file = key_file(name)\n"),
-    ("key-login-signs-in", "switch", "keys", "        if is_key(wanted):\n", "        if False:\n"),
+     "    if file.exists():\n"
+     '        fail("exists", f"Another account is kept as {file.name}, choose another name.")\n'
+     "    switch = False\n",
+     "    switch = False\n"),
+    ("key-login-signs-in", "switch", "keys",
+     "        if is_key(wanted):\n"
+     '            die(f"{arguments[0]} is a {key_noun(wanted)}',
+     "        if False:\n"
+     '            die(f"{arguments[0]} is a {key_noun(wanted)}'),
     ("key-like-bearer", "switch", "keys", '(like_env.get("ANTHROPIC_API_KEY") is not None\n', "(False\n"),
     ("key-add-holds-lock", "switch", "keys", '    unlock_store()\n    token = ""\n', '    token = ""\n'),
     ("key-renew-not-live", "switch", "keys", "    if active:\n        set_key_env(file)\n", "    if active:\n"),
@@ -329,23 +397,33 @@ MUTANTS = [
     ("key-shell-ranks-ignored", "switch", "keys",
      '        if isinstance(account, dict) and filled(alt(account.get(var), "")):\n            break\n', ""),
     ("key-shell-settings-ignored", "switch", "keys", "        if var in settings:\n            continue\n", ""),
-    ("key-switch-no-env-warning", "switch", "keys", "    set_key_env(file)\n    note_switch()\n    warn_environment(file)\n",
-     "    set_key_env(file)\n    note_switch()\n"),
+    ("key-switch-no-env-warning", "switch", "keys",
+     "    warn_environment(file)\n"
+     "    remind_overrides(file)\n"
+     '    print(f"Switched to {account.label}, a gateway key.',
+     "    remind_overrides(file)\n"
+     '    print(f"Switched to {account.label}, a gateway key.'),
     ("key-overrides-unsaid", "switch", "keys",
      "    if live is not None:\n        remind_overrides(live)\n    remind_signins()\n", "    remind_signins()\n"),
     ("key-overrides-unranked", "switch", "keys",
-     '        rank = 2 if key_token(key_set(dig(account.data, "env"))) != "" else 7\n', "        rank = 7\n"),
+     "            rank = 2\n",
+     "            rank = 7\n"),
     ("key-prompt-forgets-unkept", "switch", "keys", "    remind_unkept_key()\n    if menu.live is not None:\n",
      "    if menu.live is not None:\n"),
     ("key-prompt-marks-login", "switch", "keys", "    menu.live = active_file()\n    read_left()\n",
      "    menu.live = live_file()\n    read_left()\n"),
-    ("key-unkept-marks-login", "switch", "keys", "    return live_file() if status == 1 else None\n",
-     "    return live_file()\n"),
+    ("key-unkept-marks-login", "switch", "keys",
+     "    return (live_file() or live_token() or ended_file()) if status == 1 else None\n",
+     "    return live_file() or live_token() or ended_file()\n"),
     # What a in the prompt asks first.
     ("key-prompt-add-no-key", "switch", "keys", '        elif kind in ("k", "K"):\n', "        elif False:\n"),
     ("key-prompt-add-no-subscription", "switch", "keys", '        if kind in ("s", "S"):\n', "        if False:\n"),
     ("key-prompt-add-name-unchecked", "switch", "keys",
-     "            if problem is not None:\n                print(problem)\n                return\n", ""),
+     "            if problem is not None:\n"
+     "                print(problem)\n"
+     "                return\n"
+     "            url = input(",
+     "            url = input("),
     ("key-prompt-add-url-unchecked", "switch", "keys",
      '            if url and not re.match(r"https?://", url, re.IGNORECASE):\n', "            if False:\n"),
     ("key-prompt-add-bearer-for-anthropic", "switch", "keys", 'if url else ["--api-key"])', "if url else [])"),
@@ -359,13 +437,19 @@ MUTANTS = [
      "    if True:\n        print(done)\n"),
     ("login-switch-passed-on", "switch", "switch",
      '    arguments = [argument for argument in arguments if argument != "--switch"]\n', ""),
-    ("login-chrome-left-on-the-new-account", "switch", "switch", "    elif not known and not switch:\n        web_restore()\n",
-     ""),
+    ("login-chrome-left-on-the-new-account", "switch", "switch",
+     "    elif not known and not switch:\n"
+     "        web_restore()\n"
+     "    if known:\n"
+     "        if file ==",
+     "    if known:\n"
+     "        if file =="),
     ("chrome-back-signs-out", "host", "chrome", '        if argv[1] == "--back" and load(account) is None:\n',
      "        if False:\n"),
     # The key shows as it's pasted, an account can be deleted, and an API key's credit is not readable.
-    ("key-pasted-unseen", "switch", "keys", '            token = input(f"Gateway key for {label}: ")\n',
-     '            token = __import__("getpass").getpass(f"Gateway key for {label}: ")\n'),
+    ("key-pasted-unseen", "switch", "keys",
+     '            token = input(f"{what} for {label}: ")\n',
+     '            token = __import__("getpass").getpass(f"{what} for {label}: ")\n'),
     ("delete-not-in-the-prompt", "switch", "keys", '        elif key in ("d", "D"):\n', "        elif False:\n"),
     ("delete-nothing-unsaid", "switch", "keys", '                print("There is no account to delete.")\n',
      "                pass\n"),
@@ -374,23 +458,30 @@ MUTANTS = [
      "        delete_account(file)\n",
      "    try:\n        lock_store()\n        delete_account(file)\n"),
     ("delete-the-live-login", "switch", "switch",
-     "        if file == live_file():\n            die(f\"{account.label} is the account Claude Code is on:",
-     "        if False:\n            die(f\"{account.label} is the account Claude Code is on:"),
+     "        if file == live_file():\n"
+     '            fail("active", in_use)\n',
+     "        if False:\n"
+     '            fail("active", in_use)\n'),
     ("delete-keeps-saved-sessions", "switch", "switch",
      "            for path in (WEB_SAVED / f\"{uuid}.json\", DESKTOP_SAVED / f\"{uuid}.json\"):\n"
      "                path.unlink(missing_ok=True)\n", ""),
     ("delete-keeps-window-storage", "switch", "switch", '            for suffix in (".web", ".web.tmp", ".web.old"):\n',
      "            for suffix in ():\n"),
     ("delete-takes-a-shared-login", "switch", "switch",
-     "                and not any(not isinstance(data, dict) or dig(data, \"oauthAccount\", \"accountUuid\") == uuid for data in kept):\n",
+     '                and not any(not isinstance(data, dict) or dig(data, "oauthAccount", "accountUuid") == uuid\n'
+     "                            for data in kept):\n",
      ":\n"),
-    ("delete-past-a-broken-account", "switch", "switch", "not isinstance(data, dict) or dig(data,", "dig(data,"),
+    ("delete-past-a-broken-account", "switch", "switch",
+     'not isinstance(data, dict) or dig(data, "oauthAccount", "accountUuid") == uuid',
+     'dig(data, "oauthAccount", "accountUuid") == uuid'),
     ("delete-a-path-for-any-uuid", "switch", "switch", "        if isinstance(uuid, str) and UUID.fullmatch(uuid) \\\n",
      "        if isinstance(uuid, str) \\\n"),
     ("delete-keeps-readings", "switch", "switch",
      '    for suffix in (".json", ".refused.json"):\n        (STORE / ".usage" / f"{file.stem}{suffix}").unlink(missing_ok=True)\n',
      ""),
-    ("delete-keeps-the-hold", "switch", "switch", "    if held:\n        HOLD.unlink(missing_ok=True)\n", ""),
+    ("delete-keeps-the-hold", "switch", "switch",
+     '    for marker in (".hold", LAST):\n',
+     "    for marker in (LAST,):\n"),
     ("delete-active-key-unsaid", "switch", "keys", "        emptied = forget_key(file)\n",
      "        forget_key(file)\n        emptied = False\n"),
     ("api-key-left-unsaid", "usage", "auto", '"not readable" if anthropic_api_key(account) else "-"', '"-"'),
@@ -398,15 +489,20 @@ MUTANTS = [
     ("temp-files-of-others-removed", "switch", "keys", "    for path in WRITING:\n",
      '    for path in (f"{CREDENTIALS}.switch", f"{CONFIG}.switch", f"{settings_target()}.switch"):\n'),
     ("temp-files-left", "switch", "keys",
-     '    for path in (f"{CREDENTIALS}.switch", f"{CONFIG}.switch", f"{settings_target()}.switch"):\n'
-     "        with contextlib.suppress(OSError):\n            os.remove(path)\n    recover_refreshes()\n",
+     '    for path in {f"{file}.switch" for path in (CREDENTIALS, CONFIG, SETTINGS) for file in (path, '
+     "real_path(path))}:\n"
+     "        with contextlib.suppress(OSError):\n"
+     "            os.remove(path)\n"
+     "    recover_refreshes()\n",
      "    recover_refreshes()\n"),
     # What only Windows does to the gateway keys.
     ("key-read-only-attribute-ignored", "switch", "keys",
      "    if WINDOWS and target.is_file() and not os.access(target, os.W_OK):\n", "    if False:\n"),
     ("key-folder-acl-ignored", "switch", "keys", "    if not WINDOWS:\n        return os.access(folder, os.W_OK)\n",
      "    if True:\n        return os.access(folder, os.W_OK)\n"),
-    ("key-token-bom-kept", "switch", "keys", '.decode("utf-8-sig", errors="replace")', '.decode("utf-8", errors="replace")'),
+    ("key-token-bom-kept", "switch", "keys",
+     '            token = sys.stdin.buffer.readline().decode("utf-8-sig", errors="replace")\n',
+     '            token = sys.stdin.buffer.readline().decode("utf-8", errors="replace")\n'),
     ("settings-bom-unread", "switch", "keys",
      '    return json.loads(pathlib.Path(path).read_text(encoding="utf-8-sig"))\n',
      '    return json.loads(pathlib.Path(path).read_text(encoding="utf-8"))\n'),
@@ -417,30 +513,52 @@ MUTANTS = [
      "    hold = None\n    if FIVE_HOUR_FLAG.exists():\n"),
     # An account added, and two of the same kind.
     ("auto-added-not-ranked", "switch", "auto",
-     '        print(f"{done} Automatic switching ranks it with the others:")\n        lock_store()\n        route_and_say()\n',
+     '        print(f"{done} Automatic switching ranks it with the others:")\n'
+     "        lock_store()\n"
+     "        route_and_say(apply=True)\n",
      '        print(f"{done} Automatic switching ranks it with the others:")\n'),
     ("auto-added-switch-held", "switch", "auto",
-     "            HOLD.unlink(missing_ok=True)\n            print(\"Automatic switching is on: at its next check",
-     "            print(\"Automatic switching is on: at its next check"),
+     "        switch_to(file)\n"
+     "        if auto_on():\n"
+     "            HOLD.unlink(missing_ok=True)\n",
+     "        switch_to(file)\n"
+     "        if auto_on():\n"),
     ("auto-tie-active-unsent", "switch", "auto", "    best = best_of(files, hold, active)\n",
      "    best = best_of(files, hold)\n"),
     ("usage-tie-to-what-expires-first", "usage", "auto", "0 if active is not None and file == active else 1", "1"),
     ("auto-hold-outlives-its-room", "switch", "auto",
-     "    if hold is not None and best != hold:\n        HOLD.unlink(missing_ok=True)\n", ""),
+     '            write_text(HOLD, f"{best.name}\\n")\n'
+     "        else:\n"
+     "            HOLD.unlink(missing_ok=True)\n",
+     '            write_text(HOLD, f"{best.name}\\n")\n'),
     # With the 5-hour limit counted nothing holds: automatic switching goes back to an account once its 5 hours are back.
     # On 2026-12-07 a hold on an Ultra, which has no 5-hour window, kept a machine off the Max after its 5 hours were
     # back.
-    ("auto-hold-with-five-hour", "switch", "auto",
-     "    if auto_on() and not FIVE_HOUR_FLAG.exists():\n        write_text(HOLD,", "    if auto_on():\n        write_text(HOLD,"),
-    ("auto-held-with-five-hour", "switch", "auto", "    if FIVE_HOUR_FLAG.exists():\n        return None\n    try:\n", "    try:\n"),
+    ("auto-held-with-five-hour", "switch", "auto",
+     "    if not auto_on() or FIVE_HOUR_FLAG.exists():\n"
+     "        return None\n"
+     "    try:\n",
+     "    if not auto_on():\n"
+     "        return None\n"
+     "    try:\n"),
     ("auto-hold-from-before-kept", "switch", "auto",
      "        # A hold from before the 5-hour limit counted goes, so it doesn't come back if the limit stops counting.\n"
      "        HOLD.unlink(missing_ok=True)\n", "        pass\n"),
-    ("auto-watch-without-session", "switch", "auto", '        if not auto_on() or usage_helper("sessions")[0] != 0:\n',
-     "        if not auto_on():\n"),
-    ("auto-watch-when-off", "switch", "auto", '        if not auto_on() or usage_helper("sessions")[0] != 0:\n',
-     '        if usage_helper("sessions")[0] != 0:\n'),
-    ("auto-watch-reads-too-seldom", "switch", "auto", '"--max-age", "240"', '"--max-age", "300"'),
+    ("auto-watch-without-session", "switch", "auto",
+     '        if arguments[1:] != ["--open"] and usage_helper("sessions")[0] != 0:\n',
+     "        if False:\n"),
+    ("auto-watch-when-off", "switch", "auto",
+     "        if not auto_on() or helper_command(USAGE_HELPER) is None:\n"
+     "            return 0\n"
+     '        if arguments[1:] != ["--open"]',
+     "        if helper_command(USAGE_HELPER) is None:\n"
+     "            return 0\n"
+     '        if arguments[1:] != ["--open"]'),
+    ("auto-watch-reads-too-seldom", "switch", "auto",
+     "so each run reads.\n"
+     '    usage_helper("read", "--max-age", "240"',
+     "so each run reads.\n"
+     '    usage_helper("read", "--max-age", "300"'),
     ("auto-watch-task-untouched", "switch", "auto", "        if not watch_enable(True):\n", "        if False:\n"),
     ("auto-hook-when-off", "switch", "auto",
      '    raw = sys.stdin.buffer.read(1048576) if sys.stdin is not None else b""\n    if not auto_on():\n        return 0\n',
@@ -462,11 +580,12 @@ MUTANTS = [
     # the machine on it, spent (01/12/2026).
     ("auto-unkept-proxy-not-kept", "switch", "auto",
      '    if arguments[:2] != ["key", "import"]:\n        keep_unkept_key()\n', ""),
-    ("auto-hook-refuses-the-next-account", "switch", "auto", "    if switched > failed_at(transcript):\n",
-     "    if switched > failed_at(transcript) + 10 ** 15:\n"),
+    ("auto-hook-refuses-the-next-account", "switch", "auto",
+     "    if switched_at() > (STARTED - 1500 if asked is None else asked):\n",
+     "    if False:\n"),
     ("auto-hook-trusts-an-old-error", "switch", "auto",
-     "    return moment if moment is not None and moment > STARTED - 60000 else STARTED - 1500\n",
-     "    return moment if moment is not None else STARTED - 1500\n"),
+     "    if when is None or when <= STARTED - 60000:\n",
+     "    if when is None:\n"),
     ("auto-hook-says-everything", "switch", "auto", "    sys.stdout = sys.stderr = LOGGING\n", ""),
     ("auto-hook-helpers-speak-to-claude", "switch", "auto",
      "            return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=LOGGING, stderr=subprocess.STDOUT,\n",
@@ -474,23 +593,49 @@ MUTANTS = [
     ("auto-hook-old-entry-kept", "switch", "auto", "        if not hook_current():\n            set_auto_hook(True)\n",
      "        if not hook_in_settings():\n            set_auto_hook(True)\n"),
     ("auto-on-takes-every-failure-hook", "switch", "auto",
-     "    kept = [entry for entry in stop_failures(settings) if not own_hook(entry)]\n", "    kept = []\n"),
+     "        entries = [kept for kept in hooks.get(event, []) if not own(kept)] + ([] if entry is None else "
+     "[entry])\n",
+     "        entries = [] if entry is None else [entry]\n"),
     ("auto-exec-hook-unknown", "switch", "auto",
      '        if isinstance(arguments, list) and arguments[-1:] == ["hook"] \\\n', "        if False \\\n"),
     ("auto-hook-through-a-shell", "switch", "auto",
-     '    return {"type": "command", "command": command, "args": arguments, "asyncRewake": True, "timeout": 120}\n',
-     '    return {"type": "command", "command": " ".join([command, *arguments]), "asyncRewake": True, "timeout": 120}\n'),
+     '    return {"type": "command", **windowless(script, "hook"), "asyncRewake": True, "timeout": 120}\n',
+     '    run = windowless(script, "hook")\n'
+     '    return {"type": "command", "command": " ".join([run["command"], *run["args"]]), "asyncRewake": True, '
+     '"timeout": 120}\n'),
     ("auto-hook-console-window", "switch", "auto", '    launcher = shutil.which("pyw.exe")\n', "    launcher = None\n"),
-    ("auto-switch-time-of-a-login-unnoted", "switch", "auto", "        set_key_env()\n    note_switch()\n",
-     "        set_key_env()\n"),
-    ("auto-switch-time-of-a-key-unnoted", "switch", "auto", "    set_key_env(file)\n    note_switch()\n",
-     "    set_key_env(file)\n"),
+    ("auto-switch-time-of-a-login-unnoted", "switch", "auto",
+     "    note_switch()\n"
+     "    dialog_off()\n"
+     "    warn_environment(file)\n"
+     "    remind_overrides(file)\n"
+     "    check_login_keys()\n",
+     "    dialog_off()\n"
+     "    warn_environment(file)\n"
+     "    remind_overrides(file)\n"
+     "    check_login_keys()\n"),
+    ("auto-switch-time-of-a-key-unnoted", "switch", "auto",
+     "    note_switch()\n"
+     "    dialog_off()\n"
+     "    warn_environment(file)\n"
+     "    remind_overrides(file)\n"
+     '    print(f"Switched to {account.label}, a gateway key.',
+     "    dialog_off()\n"
+     "    warn_environment(file)\n"
+     "    remind_overrides(file)\n"
+     '    print(f"Switched to {account.label}, a gateway key.'),
     ("auto-order-ignored", "switch", "auto",
      '        order = ORDER_FILE.read_text(encoding="utf-8").splitlines()[0].split()\n', "        order = []\n"),
     ("auto-order-twice", "switch", "auto", '        if kind in order:\n            die(f"{kind} is twice in the order.")\n', ""),
-    ("auto-order-not-routed", "switch", "auto", "        if auto_on() and not route():\n", "        if False:\n"),
-    ("auto-renewed-key-still-refused", "switch", "auto", "    store_key(file, data)\n    forget_refusal(file)\n",
-     "    store_key(file, data)\n"),
+    ("auto-order-not-routed", "switch", "auto",
+     "        ACCOUNT_ORDER.unlink(missing_ok=True)\n"
+     "        if auto_on() and not route(apply=True):\n",
+     "        ACCOUNT_ORDER.unlink(missing_ok=True)\n"
+     "        if False:\n"),
+    ("auto-renewed-key-still-refused", "switch", "auto",
+     "    store_key(file, token_dated(data))\n"
+     "    forget_refusal(file)\n",
+     "    store_key(file, token_dated(data))\n"),
     ("auto-list-without-left", "switch", "auto", "    live = active_file()\n    read_left()\n", "    live = active_file()\n"),
     # An order of your own, and the 5-hour limit when it counts.
     ("order-not-used-by-the-watch", "switch", "auto",
@@ -498,16 +643,28 @@ MUTANTS = [
      '",".join(auto_order()), *window_flag(), *files)'),
     ("five-hour-flag-ignored", "switch", "auto", '    return ["--five-hour"] if FIVE_HOUR_FLAG.exists() else []\n',
      "    return []\n"),
-    ("five-hour-not-routed", "switch", "auto", "    elif not route():\n", "    elif False:\n"),
+    ("five-hour-not-routed", "switch", "auto",
+     "    elif GROUP == ACTIVE_GROUP and not route():\n",
+     "    elif False:\n"),
     ("order-not-routed", "switch", "auto",
-     'in your order now: {order_names(new)}.")\n    if auto_on() and not route():\n',
-     'in your order now: {order_names(new)}.")\n    if False:\n'),
+     "    if CHANGED and GROUP == ACTIVE_GROUP and auto_on() and not route(apply=True):\n",
+     "    if False:\n"),
     ("auto-order-keeps-your-order", "switch", "auto",
      "        # The kinds take the place of an order of your own.\n        ACCOUNT_ORDER.unlink(missing_ok=True)\n", ""),
-    ("delete-keeps-its-place", "switch", "auto", "    unorder(file.name)\n", ""),
-    ("order-twice-allowed", "switch", "auto", '        if file in new:\n            die(f"{name} is twice in the order.")\n',
+    ("delete-keeps-its-place", "switch", "auto",
+     "    kept = [line for line in lines if line != name]\n"
+     "    if kept:\n"
+     "        write_text(order,",
+     "    kept = lines\n"
+     "    if kept:\n"
+     "        write_text(order,"),
+    ("order-twice-allowed", "switch", "auto",
+     "                if file in new:\n"
+     '                    fail("invalid", f"{name} is twice in the order.")\n',
      ""),
-    ("order-not-reserved", "switch", "auto", '"delete", "order", "refresh"', '"delete", "refresh"'),
+    ("order-not-reserved", "switch", "auto",
+     '"rename", "delete", "order", "backup",',
+     '"rename", "delete", "backup",'),
     ("list-in-the-order-of-files", "switch", "auto", "    for file in ordered_accounts():\n",
      "    for file in accounts():\n"),
     ("order-without-usage-ignored", "switch", "prompt", "    for name in saved_names():\n", "    for name in []:\n"),
@@ -529,8 +686,8 @@ MUTANTS = [
     ("usage-why-window-named-week", "usage", "auto",
      '    limit = "weekly" if spent(reading.get("weekly"), now) else "5-hour"\n', '    limit = "weekly"\n'),
     ("usage-best-window-ignored", "usage", "auto",
-     "              if accounts[file] and usable(file, accounts[file], now, window)]",
-     "              if accounts[file] and usable(file, accounts[file], now)]"),
+     "usable(file, accounts[file], now, window, shared.get(file, ()))]",
+     "usable(file, accounts[file], now, False, shared.get(file, ()))]"),
     # The list claude-switch opens in a terminal, driven by its keys in a console of its own.
     ("prompt-move-not-kept", "switch", "prompt", "        save_order(files)\n", ""),
     ("prompt-five-hour-box-dead", "switch", "prompt",
@@ -545,11 +702,14 @@ MUTANTS = [
     ("prompt-release-out-of-reach", "switch", "prompt",
      "            menu.selected = count + (1 if menu.held is None else 2)\n", "            menu.selected = count + 1\n"),
     ("prompt-release-keeps-the-hold", "switch", "prompt",
-     "                HOLD.unlink(missing_ok=True)\n                print(f\"Released the hold",
-     "                print(f\"Released the hold"),
+     "    HOLD.unlink(missing_ok=True)\n"
+     '    print(f"{read_account(held).label} no longer holds the machine',
+     '    print(f"{read_account(held).label} no longer holds the machine'),
     ("prompt-space-releases", "switch", "prompt",
-     "                # Space releases nothing: the switch that follows is too easy to hit.\n"
-     "                if key == \" \":\n                    continue\n", ""),
+     "                # Space lets go of nothing either: the machine could switch.\n"
+     '                if key == " ":\n'
+     "                    continue\n",
+     ""),
     ("prompt-ctrl-d-ignored", "switch", "prompt", '        elif key in ("q", "Q", "\\x1b", "\\x04"):\n',
      '        elif key in ("q", "Q", "\\x1b"):\n'),
     ("prompt-esc-ignored", "switch", "prompt", '        elif key in ("q", "Q", "\\x1b", "\\x04"):\n',
@@ -580,18 +740,35 @@ MUTANTS = [
     ("prompt-escapes-unprocessed", "switch", "prompt", "and console_escapes()\n", "and False\n"),
     ("prompt-waits-past-a-stop", "switch", "prompt", "        wait = 100 if deadline is None else",
      "        wait = 0xFFFFFFFF if deadline is None else"),
-    ("auto-desktop-asks", "switch", "auto", '    if AUTO:\n        answer = "yes"\n', '    if False:\n        answer = "yes"\n'),
+    ("auto-desktop-asks", "switch", "auto",
+     "    if AUTO or JSON:\n"
+     "        # A Desktop restarted",
+     "    if JSON:\n"
+     "        # A Desktop restarted"),
     # Claude Desktop runs the hook of one of its Code sessions.
     ("auto-desktop-kept-unsaid", "switch", "auto", "    if status == 6:\n        DESKTOP_KEPT = True\n", ""),
     ("auto-desktop-session-woken", "switch", "auto",
      '    if helper is not None and run(helper + ["inside"]) == 0:\n', "    if False:\n"),
-    ("auto-log-not-cut-by-the-hook", "switch", "auto", "    make_store()\n    trim_log()\n    HOOK_ERR = sys.stderr\n",
-     "    make_store()\n    HOOK_ERR = sys.stderr\n"),
-    ("auto-log-not-cut-by-the-watch", "switch", "auto", "    trim_log()\n    route()\n", "    route()\n"),
+    ("auto-log-not-cut-by-the-hook", "switch", "auto",
+     "    make_store()\n"
+     "    trim_log()\n"
+     "    HOOK_ERR = ",
+     "    make_store()\n"
+     "    HOOK_ERR = "),
+    ("auto-log-not-cut-by-the-watch", "switch", "auto",
+     "    trim_log()\n"
+     "    refresh_hooks()\n"
+     "    learn_models()\n"
+     "    route()\n",
+     "    refresh_hooks()\n"
+     "    learn_models()\n"
+     "    route()\n"),
     ("auto-log-cut-after-the-hook-opens-it", "switch", "auto",
-     "    trim_log()\n    HOOK_ERR = sys.stderr\n    LOGGING = open(AUTO_LOG, \"a\", encoding=\"utf-8\", errors=\"replace\", "
-     "buffering=1)\n",
-     "    HOOK_ERR = sys.stderr\n    LOGGING = open(AUTO_LOG, \"a\", encoding=\"utf-8\", errors=\"replace\", buffering=1)\n"
+     "    trim_log()\n"
+     '    HOOK_ERR = sys.stdout if os.environ.get("CLAUDE_SWITCH_ALONE") else sys.stderr\n'
+     '    LOGGING = open(AUTO_LOG, "a", encoding="utf-8", errors="replace", buffering=1)\n',
+     '    HOOK_ERR = sys.stdout if os.environ.get("CLAUDE_SWITCH_ALONE") else sys.stderr\n'
+     '    LOGGING = open(AUTO_LOG, "a", encoding="utf-8", errors="replace", buffering=1)\n'
      "    trim_log()\n"),
     ("auto-hook-program-unknown", "switch", "auto", "for part in [command, *arguments]", "for part in arguments"),
     # An account signed in again is ranked with the others at once, as one added is: on 2026-12-07 the machine stayed on
@@ -605,8 +782,12 @@ MUTANTS = [
     # a reading 12 days old kept a machine where only Claude Desktop runs on an account at its limit.
     ("auto-live-login-left-to-run-out", "switch", "auto", "    renew_live()\n    active = active_file()\n",
      "    active = active_file()\n"),
-    ("auto-status-reads-a-stale-login", "switch", "auto", "    renew_live()\n    files = accounts()\n    usage_helper(",
-     "    files = accounts()\n    usage_helper("),
+    ("auto-status-reads-a-stale-login", "switch", "auto",
+     "    renew_live()\n"
+     "    files = list(GROUP_FILES)\n"
+     '    usage_helper("read", "--timeout", "5",',
+     "    files = list(GROUP_FILES)\n"
+     '    usage_helper("read", "--timeout", "5",'),
     ("auto-renewed-ahead-of-time", "switch", "auto", "    if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:\n",
      "    if expires <= 0:\n"),
     ("auto-renewed-once-run-out-alone", "switch", "auto", "RENEW_AHEAD_MS = 5 * 60 * 1000\n", "RENEW_AHEAD_MS = 0\n"),
@@ -623,15 +804,13 @@ MUTANTS = [
      "    if left > RENEW_AHEAD_MS:\n"),
     ("auto-renewal-said-when-nothing-changed", "switch", "auto", "    if left > RENEW_AHEAD_MS:\n", "    if True:\n"),
     ("auto-refused-login-unmarked", "switch", "auto",
-     '        save(file, data)\n        print(f"{account.label}: the login was refused, sign in again: {hint}")\n'
-     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
-     "        return\n",
-     '        print(f"{account.label}: the login was refused, sign in again: {hint}")\n'
-     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
-     "        return\n"),
+     "        mark_signed_out(file)\n"
+     '        print(f"{account.label}: the login was refused, sign in again: {login_hint(account.label)}")\n',
+     '        print(f"{account.label}: the login was refused, sign in again: {login_hint(account.label)}")\n'),
     ("auto-refused-login-unsaid", "switch", "auto",
-     '        notify_once(f"dead:{file.name}", f"Claude account {account.label} is signed out", f"Sign in again: {hint}")\n'
-     "        return\n    left = ", "        return\n    left = "),
+     '    notify_once(f"dead:{file.name}", f"Claude account {label} is signed out", f"Sign in again: '
+     '{login_hint(label)}")\n',
+     ""),
     ("auto-gone-login-refused", "switch", "auto",
      "    if not isinstance(login, dict):\n        return\n    account = read_account(file)\n",
      "    account = read_account(file)\n"),
@@ -644,27 +823,37 @@ MUTANTS = [
     ("usage-output-in-the-code-page", "usage", "auto",
      '                stream.reconfigure(encoding="utf-8", errors="replace")\n', "                pass\n"),
     # Remote Control comes back after a switch to another claude.ai account: what the switch starts.
-    ("remote-not-remembered", "switch", "auto", "    save_live()\n    remote_save()\n    apply_account(file)\n",
-     "    save_live()\n    apply_account(file)\n"),
-    ("remote-not-followed", "switch", "auto", "    remote_control_switch(account.label)\n    remote_follow()\n",
-     "    remote_control_switch(account.label)\n"),
+    ("remote-not-remembered", "switch", "auto",
+     '    remote_save("aside" if token else "save")\n'
+     "    apply_account(file)\n",
+     "    apply_account(file)\n"),
+    ("remote-not-followed", "switch", "auto",
+     '            apart([sys.executable, "-I", str(SELF), "remote"], scope=True)\n', "            pass\n"),
     ("remote-switch-waits-for-the-sessions", "switch", "auto",
-     "                subprocess.Popen(command, creationflags=flags, **quiet)\n",
-     "                subprocess.run(command, creationflags=flags, **quiet)\n"),
+     "                return subprocess.Popen(command, creationflags=flags, **streams)\n",
+     "                process = subprocess.Popen(command, creationflags=flags, **streams)\n"
+     "                process.wait()\n"
+     "                return process\n"),
     ("remote-follower-holds-the-store", "switch", "auto",
      "        # It waits for the sessions for minutes, so it doesn't lock the store.\n",
      "        lock_store()\n"),
     ("remote-back-unsaid", "switch", "auto", '        notify("Remote Control is back", ',
      '        print("Remote Control is back", '),
     ("remote-lost-unsaid", "switch", "auto", '        notify(f"Remote Control is off in ', '        print(f"Remote Control is off in '),
-    ("remote-name-free", "switch", "auto", '"auto", "watch", "hook", "remote")', '"auto", "watch", "hook")'),
+    ("remote-name-free", "switch", "auto",
+     '            "remote", "use", "add",',
+     '            "use", "add",'),
     # A better account waits while Remote Control runs where nothing can bring it back.
     ("remote-held-ignored", "switch", "auto", "    if ROUTED_HELD:\n        staying, going",
      "    if False:\n        staying, going"),
     ("remote-held-when-needed", "switch", "auto",
-     '    if usage_helper("why", *window_flag(), active)[0] == 0:\n        return None\n', ""),
-    ("remote-held-for-a-key", "switch", "auto", "or is_key(best) or best == live_file():",
-     "or best == live_file():"),
+     '    if usage_helper("why", *window_flag(), active)[0] == 0:\n'
+     "        return None\n"
+     '    status, output = usage_helper("remote", "held"',
+     '    status, output = usage_helper("remote", "held"'),
+    ("remote-held-for-a-key", "switch", "auto",
+     "    if not every and (is_key(best) or best == live_file()):\n",
+     "    if not every and best == live_file():\n"),
     # With the 5-hour limit counted, the machine goes back to an account once its 5 hours are back, Remote Control or not.
     ("remote-held-with-five-hour", "switch", "auto",
      "    # Control goes with it from those sessions.\n    if FIVE_HOUR_FLAG.exists():\n        return None\n",
@@ -675,21 +864,34 @@ MUTANTS = [
      "        jobs.append((file, account, previous))\n"),
     # The refusal a limit caused ends once a reading taken after it shows no limit reached, and only that refusal.
     ("limit-refusal-never-lifted", "usage", "auto",
-     "            and binding_limit(reading, now) is None):\n        refusal_path(file).unlink(missing_ok=True)\n",
-     "            and binding_limit(reading, now) is None):\n        pass\n"),
-    ("limit-refusal-lifted-while-shown", "usage", "auto", "            and binding_limit(reading, now) is None):\n",
-     "            and True):\n"),
-    ("refusal-lifted-without-a-limit", "usage", "auto", '    if (refusal and refusal.get("limit") and (refusal.get("at")',
-     '    if (refusal and (refusal.get("at")'),
+     "        return None if room_again(refusal, load(reading_path(file)), now) else refusal\n",
+     "        return refusal\n"),
+    ("limit-refusal-lifted-while-shown", "usage", "auto",
+     '        if not entry or entry.get("used") is None or entry["used"] >= 100:\n'
+     "            return False\n"
+     "    return True\n",
+     '        if not entry or entry.get("used") is None:\n'
+     "            return False\n"
+     "    return True\n"),
+    ("refusal-lifted-without-a-limit", "usage", "auto",
+     "    if not isinstance(names, list) or not names or not reading:\n"
+     "        return False\n",
+     "    if not isinstance(names, list) or not names or not reading:\n"
+     "        return bool(reading)\n"),
     ("refusal-lifted-by-an-older-reading", "usage", "auto",
-     'refusal.get("limit") and (refusal.get("at") or 0) < (reading.get("at") or 0)\n', 'refusal.get("limit")\n'),
-    ("limit-refusal-unmarked", "usage", "auto", "            (text, until), shown = binding, True\n",
-     "            text, until = binding\n"),
+     '    if (reading.get("at") or 0) <= (refusal.get("at") or 0):\n'
+     "        return False\n",
+     ""),
+    ("limit-refusal-unmarked", "usage", "auto",
+     "            limits = [name for _, _, name in used_up(reading, now)]\n",
+     ""),
     ("remote-held-said-each-time", "switch", "auto", '        notify_once("remote-held", f"It stays on {staying}",\n',
      '        notify(f"It stays on {staying}",\n'),
     ("remote-held-unsaid-by-auto", "switch", "auto", '        if waiting:\n            print(f"It waits to go there',
      '        if False:\n            print(f"It waits to go there'),
-    ("remote-held-unsaid-when-it-stays", "switch", "auto", "        if ROUTED_HELD:\n", "        if False:\n"),
+    ("remote-held-unsaid-when-it-stays", "switch", "auto",
+     "        elif ROUTED_HELD:\n",
+     "        elif False:\n"),
     # What brings Remote Control back types only where it can't do harm, once, and in the console of the session.
     ("remote-held-every-session", "usage", "auto",
      '    return [session for session in running_sessions() if isinstance(session.get("bridgeSessionId"), str)]\n',
@@ -697,7 +899,7 @@ MUTANTS = [
     ("remote-saves-remote-control-alone", "usage", "auto", "        for session in running_sessions():\n",
      "        for session in with_remote_control():\n"),
     ("save-resets-a-waiting-session", "usage", "auto",
-     '            if remote or waiting is None or waiting.get("start") != session.get("procStart"):\n',
+     "            if fresh or (remote and not following):\n",
      "            if True:\n"),
     ("remote-types-into-desktop", "usage", "auto",
      '        return "console" if session.get("entrypoint") == "cli" else None\n', '        return "console"\n'),
@@ -705,45 +907,35 @@ MUTANTS = [
      '        return pane is not None and console(session.get("pid"), "line") is not None\n',
      "        return pane is not None\n"),
     ("remote-held-outside-a-terminal-unsaid", "usage", "auto",
-     'if not in_its_pane(session) and not through_root(session, ("bound", "free"))]', "if False]"),
+     '            if arguments.all or (not in_its_pane(session) and not through_root(session, ("bound", "free")))]\n',
+     "            if arguments.all]\n"),
     ("remote-keys-into-a-dialog", "usage", "auto",
-     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
-     "    done = press(entry, tries, status in AT_PROMPT, title_of(session))\n"),
+     "    if status in TAKES_KEY and press(entry, tries, status in AT_PROMPT):\n",
+     "    if press(entry, tries, status in AT_PROMPT):\n"),
     # Claude Code records shell, not idle, for a session at its prompt while a command of its own runs in the
     # background: a Monitor kept Remote Control off in such a session after the switch of 2026-12-04.
     ("remote-waits-for-idle-alone", "usage", "auto",
-     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
-     '    done = status == "idle" and press(entry, tries, status in AT_PROMPT, title_of(session))\n'),
+     "    if status in TAKES_KEY and press(entry, tries, status in AT_PROMPT):\n",
+     '    if status == "idle" and press(entry, tries, status in AT_PROMPT):\n'),
     # A busy session takes the key, and its turn goes on: two sessions busy for a quarter of an hour kept Remote
     # Control off after the switch of 2026-12-07, and one of them lost it for good.
     ("remote-waits-for-the-prompt", "usage", "auto", 'TAKES_KEY = AT_PROMPT + ("busy",)\n', "TAKES_KEY = AT_PROMPT\n"),
     ("remote-types-while-busy", "usage", "auto",
-     "    done = status in TAKES_KEY and press(entry, tries, status in AT_PROMPT, title_of(session))\n",
-     "    done = status in TAKES_KEY and press(entry, tries, True, title_of(session))\n"),
+     "    if status in TAKES_KEY and press(entry, tries, status in AT_PROMPT):\n",
+     "    if status in TAKES_KEY and press(entry, tries, True):\n"),
     # Remote Control keeps the name of a session after a switch only when /remote-control runs with it: the sessions
     # named with --name came back under names Claude Code made up after the switch of 2026-12-07.
-    ("remote-name-not-kept", "usage", "auto",
-     '    if typing and where == "empty" and (tries or not bound or title):\n',
-     '    if typing and where == "empty" and (tries or not bound):\n'),
-    ("remote-name-left-out", "usage", "auto",
-     'send_keys(pane, pid, f"/remote-control {title}" if title else "/remote-control")',
-     'send_keys(pane, pid, "/remote-control")'),
     ("remote-name-claude-code-made-kept", "usage", "auto",
      '    return name if session.get("nameSource") == "user" and name.isprintable() else None\n',
      "    return name if name.isprintable() else None\n"),
-    ("remote-name-typed-whatever-it-holds", "usage", "auto",
-     "    return name if name and TYPABLE_NAME.fullmatch(name) else None\n", "    return name\n"),
     # A key in a console carries one UTF-16 unit, so remote console can't type a letter past U+FFFF: the session would
     # wait for a key that never goes.
-    ("remote-name-past-the-plane-typed", "usage", "auto",
-     "    if WINDOWS and name and max(map(ord, name)) > 0xFFFF:\n        return None\n", ""),
-    ("remote-named-unnoticed", "usage", "auto", '        entry["named"] = done == "named"\n', ""),
     # Elsewhere the session of Remote Control is renamed once it's back, through the endpoint Claude Code renames a
     # session with, with the login of the account the machine is on.
-    ("remote-rename-left-out", "usage", "auto", '        entry["back"] = now\n        rename(entry, session)\n',
-     '        entry["back"] = now\n'),
-    ("remote-rename-over-a-typed-name", "usage", "auto", '    if entry.get("named") or not name or not isinstance(',
-     "    if not name or not isinstance("),
+    ("remote-rename-left-out", "usage", "auto",
+     '            entry["back"] = now\n'
+     "            rename(session)\n",
+     '            entry["back"] = now\n'),
     ("remote-rename-of-any-id", "usage", "auto", " or not BRIDGE_ID.fullmatch(bridge):\n", ":\n"),
     ("remote-rename-without-a-login", "usage", "auto",
      "    if not isinstance(token, str) or not token or not isinstance(organization, str) or not organization:\n"
@@ -763,8 +955,11 @@ MUTANTS = [
      'now - max(entry.get("since", now), entry.get("asked") or 0) > REMOTE_WAIT * 1000:',
      'now - entry.get("since", now) > REMOTE_WAIT * 1000:'),
     ("remote-any-dialog-holds-the-wait", "usage", "auto",
-     '    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:\n',
-     '    if session.get("status") == "waiting":\n'),
+     '    if session.get("status") == "waiting" and session.get("waitingFor") != OPEN_DIALOG:\n'
+     "        # It waits on you, for as long as you're away maybe: the wait starts again once you answered.\n"
+     '        entry["asked"]',
+     '    if session.get("status") == "waiting":\n'
+     '        entry["asked"]'),
     ("remote-types-over-text", "usage", "auto", '    if text in PROMPTS and x == len(text) + 1:\n        return "empty"\n',
      '    if True:\n        return "empty"\n'),
     ("remote-tries-at-once", "usage", "auto",
@@ -778,8 +973,8 @@ MUTANTS = [
      '        if pane and session.get("status") == "waiting" and remote_dialog(pane, entry.get("pid")):\n',
      "        if False:\n"),
     ("remote-dialog-without-its-words", "usage", "auto",
-     "    return screen is not None and any(line.strip().endswith(DIALOG) for line in screen.splitlines())\n",
-     "    return screen is not None\n"),
+     "    return any(line.endswith(DIALOG) for line in screen_of(pane, pid) or ())\n",
+     "    return screen_of(pane, pid) is not None\n"),
     ("remote-dialog-at-a-prompt", "usage", "auto", 'if pane and session.get("status") == "waiting" and remote_dialog(',
      "if pane and remote_dialog("),
     ("remote-dialog-tried-again-at-once", "usage", "auto", '            entry["dropped"] = now_ms()\n', ""),
@@ -799,7 +994,8 @@ MUTANTS = [
     ("remote-console-helper-in-a-console", "usage", "auto", "creationflags=subprocess.DETACHED_PROCESS)",
      "creationflags=subprocess.CREATE_NO_WINDOW)"),
     # Ctrl+X Ctrl+Q, bound to /remote-control beside the keys of the user, pressed at the prompt, a draft included.
-    ("remote-key-not-bound", "usage", "auto", '    if kept and key_bindings(write=True)[TELL] == "bound":\n',
+    ("remote-key-not-bound", "usage", "auto",
+     '    if key_bindings(write=True)[TELL] == "bound":\n',
      "    if False:\n"),
     ("remote-key-over-a-key-of-the-user", "usage", "auto",
      '                elif key == chord or key.startswith(f"{chord} ") \\\n'
@@ -819,20 +1015,22 @@ MUTANTS = [
     ("remote-key-read-only-flag-copied", "usage", "auto", "        if not WINDOWS:\n            os.chmod(temporary, mode)\n",
      "        os.chmod(temporary, mode)\n"),
     ("remote-key-pressed-unbound", "usage", "auto",
-     '    return "pressed" if bound and where is not None and press_chord(pane, pid) else None\n',
-     '    return "pressed" if where is not None and press_chord(pane, pid) else None\n'),
+     "    return bound and where is not None and press_chord(pane, pid)\n",
+     "    return where is not None and press_chord(pane, pid)\n"),
     ("remote-typed-before-the-key", "usage", "auto",
-     '    if typing and where == "empty" and (tries or not bound or title):\n', '    if typing and where == "empty":\n'),
+     '    if typing and where == "empty" and (tries or not bound):\n',
+     '    if typing and where == "empty":\n'),
     ("remote-never-typed-once-the-key-fails", "usage", "auto",
-     '    if typing and where == "empty" and (tries or not bound or title):\n',
-     '    if typing and where == "empty" and (not bound or title):\n'),
+     '    if typing and where == "empty" and (tries or not bound):\n',
+     '    if typing and where == "empty" and not bound:\n'),
     ("remote-chord-at-once", "usage", "auto", "    time.sleep(0.3)\n    return send_keys(pane, pid, key)\n",
      "    return send_keys(pane, pid, key)\n"),
     ("remote-chord-as-letters", "usage", "auto", "            keys = chr(ord(given.upper()) & 0x1F) if len(given) == 1",
      "            keys = given if len(given) == 1"),
     # /after-switch goes once to each running session, after Remote Control is back, only where nobody uses it.
     ("tell-before-remote-control", "usage", "auto",
-     '    if entry.get("remote", True) and entry.get("back") is None:\n', "    if False:\n"),
+     '    return entry.get("remote", True) and entry.get("back") is None and entry.get("ended") is None\n',
+     "    return False\n"),
     ("tell-in-a-session-in-use", "usage", "auto",
      '    if told is None and session.get("status") not in AT_PROMPT:\n        return done\n', ""),
     ("tell-waits-for-idle-alone", "usage", "auto", '    if told is None and session.get("status") not in AT_PROMPT:\n',
@@ -851,16 +1049,18 @@ MUTANTS = [
      '                             or session.get("status") not in AT_PROMPT):\n',
      '                             or session.get("status") != "idle"):\n'),
     ("tell-timed-after-the-press", "usage", "auto",
-     '    pressed = now_ms()\n    if tell(entry):\n        entry["told"] = pressed\n',
-     '    if tell(entry):\n        entry["told"] = now_ms()\n'),
+     '        entry["told"] = pressed\n',
+     '        entry["told"] = now_ms()\n'),
     ("tell-presses-the-other-key", "usage", "auto",
      '    return prompt_of(pane, pid) is not None and press_chord(pane, pid, "C-r")\n',
      "    return prompt_of(pane, pid) is not None and press_chord(pane, pid)\n"),
-    ("tell-key-typed-as-text", "usage", "auto", '    key = text in ("Enter", "Escape", "C-x", "C-q", "C-r")\n',
-     '    key = text in ("Enter", "Escape", "C-x", "C-q")\n'),
+    ("tell-key-typed-as-text", "usage", "auto",
+     '    key = text in ("Enter", "Escape", "C-x", "C-q", "C-r", "C-n", "C-p")\n',
+     '    key = text in ("Enter", "Escape", "C-x", "C-q", "C-n", "C-p")\n'),
     ("message-not-written", "usage", "auto",
-     '    if kept and key_bindings(write=True)[TELL] == "bound":\n        write_message()\n',
-     "    if kept:\n        key_bindings(write=True)\n"),
+     '    if key_bindings(write=True)[TELL] == "bound":\n'
+     "        write_message()\n",
+     "    key_bindings(write=True)\n"),
     ("message-over-the-users", "usage", "auto",
      "        if MESSAGE.exists() and hashlib.sha256(MESSAGE.read_bytes()).hexdigest() not in EARLIER_MESSAGES:\n"
      "            return\n", ""),
@@ -870,30 +1070,36 @@ MUTANTS = [
     ("message-run-by-claude", "usage", "auto", "disable-model-invocation: true\n---\n", "---\n"),
     # The Tab completion of the gateway keys.
     ("completion-key-missing", "completion", "powershell",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +",
-     "$candidates = @('list', 'login', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +"),
+     "'login', 'key', 'set',",
+     "'login', 'set',"),
     ("completion-no-auto", "completion", "powershell",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'help') +"),
+     "'backup', 'refresh', 'auto',",
+     "'backup', 'refresh',"),
     ("completion-no-delete", "completion", "powershell",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +",
-     "$candidates = @('list', 'login', 'key', 'rename', 'order', 'refresh', 'auto', 'help') +"),
+     "'rename', 'delete', 'order', 'backup',",
+     "'rename', 'order', 'backup',"),
     ("completion-delete-without-accounts", "completion", "powershell",
-     " -or $command -eq 'delete' -or $command -eq 'order') {", " -or $command -eq 'order') {"),
+     " -or $command -eq 'delete' -or $command -eq 'order'",
+     " -or $command -eq 'order'"),
     ("completion-no-auto-actions", "completion", "powershell", "$candidates = 'on', 'off', 'order', '5-hour'",
      "$candidates = @()"),
     # An order of your own, and the 5-hour limit.
     ("completion-no-order", "completion", "powershell",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'order', 'refresh', 'auto', 'help') +",
-     "$candidates = @('list', 'login', 'key', 'rename', 'delete', 'refresh', 'auto', 'help') +"),
-    ("completion-order-without-accounts", "completion", "powershell", " -or $command -eq 'order') {", ") {"),
+     "'rename', 'delete', 'order', 'backup',",
+     "'rename', 'delete', 'backup',"),
+    ("completion-order-without-accounts", "completion", "powershell",
+     " -or $command -eq 'order' -or $command -eq 'use') {",
+     " -or $command -eq 'use') {"),
     ("completion-order-takes-one", "completion", "powershell", "} elseif ($before[1].Extent.Text -eq 'order') {",
      "} elseif ($false) {"),
     ("completion-no-five-hour", "completion", "powershell",
      "} elseif ($before.Count -eq 3 -and $before[2].Extent.Text -eq '5-hour') {", "} elseif ($false) {"),
     ("completion-no-kinds", "completion", "powershell", "$candidates = 'ultra', 'max', 'key'", "$candidates = @()"),
-    ("completion-keys-after-login", "completion", "powershell", "$candidates = @(& $accounts 'logins')",
-     "$candidates = @(& $accounts)"),
+    ("completion-keys-after-login", "completion", "powershell",
+     "        if ($command -eq 'login') {\n"
+     "            $candidates = @(& $accounts 'logins')\n",
+     "        if ($command -eq 'login') {\n"
+     "            $candidates = @(& $accounts)\n"),
     ("completion-key-actions-missing", "completion", "powershell", "$candidates = 'import', 'add', 'renew', 'remove'",
      "$candidates = @()"),
     ("completion-keys-not-renewed", "completion", "powershell",
@@ -909,6 +1115,136 @@ MUTANTS = [
      "    while True:\n        try:\n            client = server.accept()\n"),
     ("second-host-gives-up", "host", "chrome",
      "        except PermissionError:\n            time.sleep(5)\n", "        except PermissionError:\n            raise\n"),
+    # What came to the Linux version since: a switch by hand turns automatic switching off, the hook as this version
+    # writes it, a request under way at the switch, and a sign-in that ended.
+    ("by-hand-keeps-switching", "switch", "auto",
+     "    AUTO_FLAG.unlink(missing_ok=True)\n"
+     "    HOLD.unlink(missing_ok=True)\n"
+     "    CHANGED = True\n"
+     "    if not any_auto():\n",
+     "    CHANGED = True\n"
+     "    if not any_auto():\n"),
+    ("by-hand-leaves-the-hooks", "switch", "auto",
+     "    if not any_auto():\n"
+     "        if hook_in_settings():\n"
+     "            set_auto_hook(False)\n"
+     "        watch_enable(False)\n"
+     "    print(",
+     "    print("),
+    ("hook-of-a-missing-file", "switch", "protocol",
+     "    script = HOOK_HELPER if HOOK_HELPER.is_file() else SELF\n",
+     "    script = HOOK_HELPER\n"),
+    ("hook-errors-missed", "switch", "auto",
+     '"rate_limit|billing_error|authentication_failed|oauth_org_not_allowed|account_on_hold|unknown"',
+     '"rate_limit|billing_error|authentication_failed|unknown"'),
+    ("limit-wait-not-written", "switch", "auto",
+     "        env[LIMIT_WAIT] = LIMIT_WAIT_MS\n",
+     "        pass\n"),
+    ("limit-wait-over-the-users", "switch", "auto",
+     '    if on and alt(env.get(LIMIT_WAIT), "") == "":\n',
+     "    if on:\n"),
+    ("limit-wait-of-the-users-taken-out", "switch", "auto",
+     "    elif not on and env.get(LIMIT_WAIT) == LIMIT_WAIT_MS:\n",
+     "    elif not on and LIMIT_WAIT in env:\n"),
+    ("old-hooks-left-with-no-session", "switch", "auto",
+     "            if hook_in_settings() and not hook_current():\n",
+     "            if False:\n"),
+    ("request-timed-by-its-failure", "switch", "auto",
+     '    return (iso_ms(entries[failed - 1]["timestamp"]) if failed > 0 else None) or when\n',
+     "    return when\n"),
+    ("subagents-wake-the-session-again", "switch", "auto",
+     "    if session and asked is not None and max(woken_at(session)[-1:], default=0) > asked:\n"
+     "        return 0\n",
+     ""),
+    ("ended-sign-in-unnoted", "switch", "auto",
+     "    save_live()\n"
+     "    note_ended()\n",
+     "    save_live()\n"),
+    ("logout-taken-for-an-ended-sign-in", "switch", "auto",
+     '    if not isinstance(login, dict) or login.get("accessToken") != "" or login.get("refreshToken") != "":\n',
+     "    if False:\n"),
+    ("json-words-left", "switch", "protocol",
+     "    with contextlib.suppress(OSError):\n        os.dup2(ANSWER_FD, 1)\n    shutil.rmtree(JSON_DIR, ignore_errors=True)\n",
+     "    shutil.rmtree(JSON_DIR, ignore_errors=True)\n"),
+    # hook.py, which Claude Code runs: a run of claude -p ends it with every process below it.
+    ("hook-works-below-the-hook", "hook", "auto",
+     '    command = f\'"{shell}" /d /s /c "start "" /b "{sys.executable}" -I "{MAIN}" hook"\'\n',
+     '    command = f\'"{sys.executable}" -I "{MAIN}" hook\'\n'),
+    ("hook-never-apart", "hook", "auto",
+     '    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0" \\\n',
+     "    if False \\\n"),
+    ("hook-words-lost", "hook", "auto",
+     '    with open(2, "wb", buffering=0, closefd=False) as claude_reads:\n'
+     '        claude_reads.write(words + b"\\n")\n'
+     "    return 2\n",
+     "    return 0\n"),
+    # The menu of a usage limit, in a console of Windows.
+    ("menu-left-on-any-row", "usage", "auto",
+     '    return len(chosen) == 1 and re.fullmatch(rf"(?:\\d+\\. )?{re.escape(MENU_STOP)}", chosen[0]) is not None\n',
+     "    return len(chosen) == 1\n"),
+    ("menu-mark-of-windows-unread", "usage", "auto",
+     "    return next((line[len(mark) + 1:].strip() for mark in (PROMPTS if WINDOWS else PROMPTS[:1])\n",
+     "    return next((line[len(mark) + 1:].strip() for mark in PROMPTS[:1]\n"),
+    # The models of an account, and what a dry run leaves.
+    ("dry-run-copy-left", "switch", "models",
+     "    if DRY_HOME is not None:\n"
+     "        shutil.rmtree(DRY_HOME, ignore_errors=True)\n",
+     "    if DRY_HOME is not None:\n"),
+    ("dry-run-on-the-real-profile", "switch", "models",
+     '    env.update(HOME=str(home), USERPROFILE=str(home), CLAUDE_SWITCH_DRY="1",\n',
+     '    env.update(CLAUDE_SWITCH_DRY="1",\n'),
+    ("dry-run-of-any-command", "switch", "models",
+     '            fail("usage", "--dry-run goes with use, auto on, order, set and own.")\n',
+     "            pass\n"),
+    ("own-models-lost", "switch", "models",
+     '        if isinstance(entry, dict) and entry.get("seen") == value:\n',
+     "        if False:\n"),
+    ("picked-model-not-kept", "switch", "models",
+     "    if current == written:\n"
+     "        return\n"
+     "    picked =",
+     "    return\n"
+     "    picked ="),
+    ("models-of-the-key-left", "switch", "models",
+     "        apply_models(models_file or live_file() or live_token())\n        follow_model(before)\n",
+     "        follow_model(before)\n"),
+    # install.ps1, and what -Remove takes out.
+    ("version-by-the-path-git-writes", "install", "powershell",
+     "            $below = & git -C $Root rev-parse --show-prefix 2>$null\n"
+     "            if ($LASTEXITCODE -eq 0 -and -not $below) {\n",
+     "            $top = & git -C $Root rev-parse --show-toplevel 2>$null\n"
+     "            if ($LASTEXITCODE -eq 0 -and $top -and [System.IO.Path]::GetFullPath($top) -eq $Root) {\n"),
+    ("version-of-the-checkout-around", "install", "powershell",
+     "            if ($LASTEXITCODE -eq 0 -and -not $below) {\n", "            if ($LASTEXITCODE -eq 0) {\n"),
+    ("version-changes-unsaid", "install", "powershell", '                        return "$commit-dirty"\n',
+     "                        return [string]$commit\n"),
+    ("remove-with-its-hooks-left", "install", "install",
+     "        if (Test-HooksLeft) {\n"
+     "            Write-Refusal (",
+     "        if ($false) {\n"
+     "            Write-Refusal ("),
+    ("remove-without-python", "install", "install",
+     "    if (-not $Python -and $found) {\n",
+     "    if ($false) {\n"),
+    ("remove-leaves-automatic-switching", "install", "install",
+     "            foreach ($group in 'own', 'proxy') {\n",
+     "            foreach ($group in @('own')) {\n"),
+    ("remove-leaves-the-tasks", "install", "install",
+     "        Unregister-ScheduledTask -TaskName $task.TaskName -Confirm:$false\n",
+     ""),
+    ("remove-leaves-the-keys", "install", "install",
+     "        & $Python.Source -3 -I (Join-Path $Windows 'usage.py') remote unbind 2>$null |\n"
+     '            ForEach-Object { "removed from $_" }\n',
+     ""),
+    ("remove-leaves-the-chrome-host", "install", "install",
+     "        Remove-Item -LiteralPath $HostKey -Recurse -Force\n",
+     ""),
+    ("remove-leaves-the-completion", "install", "install",
+     "        Remove-ProfileLine $profilePath\n",
+     ""),
+    ("remove-rewrites-the-profile", "install", "install",
+     "    $latin = [System.Text.Encoding]::GetEncoding(28591)\n",
+     "    $latin = [System.Text.Encoding]::UTF8\n"),
 ]
 
 
@@ -918,45 +1254,59 @@ def command(suite, files):
     if suite == "keys":
         return [sys.executable, "-I", str(HERE / "test-keys.py"), str(files["switch"])]
     if suite == "auto":
-        return [sys.executable, "-I", str(HERE / "test-auto.py"), str(files["switch"]), str(files["usage"])]
+        return [sys.executable, "-I", str(HERE / "test-auto.py"), str(files["switch"]), str(files["usage"]),
+                str(files["hook"])]
+    if suite in ("protocol", "models"):
+        return [sys.executable, "-I", str(HERE / f"test-{suite}.py"), str(files["switch"])]
     if suite == "prompt":
         return [sys.executable, "-I", str(HERE / "test-prompt.py"), str(files["switch"])]
     if suite == "desktop":
         return [sys.executable, "-I", str(HERE / "test-desktop.py"), str(files["desktop"])]
-    if suite == "powershell":
-        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / "test-powershell.ps1"),
+    if suite in ("powershell", "install"):
+        return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(HERE / f"test-{suite}.ps1"),
                 "-Repo", str(files["repo"])]
     return [sys.executable, "-I", str(HERE / "test-chrome.py"), str(files["switch"]), str(files["host"])]
 
 
-def run(mutant):
-    name, target, suite, text, replacement = mutant
-    source = TARGETS[target].read_text(encoding="utf-8")
-    if source.count(text) != 1:
-        return name, f"not run: the text to break appears {source.count(text)} times"
+def passes(name, target, suite, source):
+    """True when SUITE passes with SOURCE in the place of TARGET, in a copy."""
     folder = pathlib.Path(tempfile.mkdtemp(prefix=f"claude-switch-mutant.{name}."))
     try:
         mutated = folder / TARGETS[target].name
-        mutated.write_text(source.replace(text, replacement), encoding="utf-8", newline="\n")
+        mutated.write_text(source, encoding="utf-8", newline="\n")
         files = dict(TARGETS, **{target: mutated})
-        for other in TOGETHER if target in TOGETHER else ():
-            if other != target:
-                files[other] = folder / TARGETS[other].name
-                shutil.copy2(TARGETS[other], files[other])
-        if suite == "powershell":
+        for other in TOGETHER.get(target, ()):
+            files[other] = folder / TARGETS[other].name
+            shutil.copy2(TARGETS[other], files[other])
+        if suite in ("powershell", "install"):
             files["repo"] = folder / "repo"
             shutil.copytree(WINDOWS, files["repo"] / "windows", ignore=shutil.ignore_patterns("__pycache__"))
-            manifest = pathlib.Path("share", "chrome-extension", "manifest.json")
-            (files["repo"] / manifest).parent.mkdir(parents=True)
-            shutil.copy2(WINDOWS.parent / manifest, files["repo"] / manifest)
+            shared = files["repo"] / "share"
+            shutil.copytree(WINDOWS.parent / "share" / "chrome-extension", shared / "chrome-extension")
+            shutil.copy2(WINDOWS.parent / "share" / "version", shared / "version")
             shutil.copy2(mutated, files["repo"] / "windows" / mutated.name)
         result = subprocess.run(command(suite, files), capture_output=True, text=True, encoding="utf-8",
                                 errors="replace", timeout=900,
-                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                                env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CLAUDE_SWITCH_FAIL_FAST="1"),
                                 creationflags=subprocess.CREATE_NO_WINDOW)
-        return name, "killed" if result.returncode != 0 else "SURVIVED"
+        return result.returncode == 0
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+
+
+def run(mutant, failing):
+    name, target, suite, text, replacement = mutant
+    if (target, suite) in failing:
+        return name, "unproven"
+    source = TARGETS[target].read_text(encoding="utf-8")
+    if source.count(text) != 1:
+        return name, f"not run: the text to break appears {source.count(text)} times"
+    return name, "SURVIVED" if passes(name, target, suite, source.replace(text, replacement)) else "killed"
+
+
+def unbroken(target, suite):
+    """True when the suite passes on the target as it is, laid out as a mutant is."""
+    return passes(f"unbroken-{suite}-{target}", target, suite, TARGETS[target].read_text(encoding="utf-8"))
 
 
 def main():
@@ -965,10 +1315,15 @@ def main():
     parser.add_argument("names", nargs="*")
     arguments = parser.parse_args()
     chosen = [mutant for mutant in MUTANTS if not arguments.names or mutant[0] in arguments.names]
+    results = []
     with concurrent.futures.ThreadPoolExecutor(arguments.jobs) as pool:
-        results = list(pool.map(run, chosen))
-    for name, outcome in results:
-        print(f"{outcome:<10} {name}" if outcome in ("killed", "SURVIVED") else f"{name}: {outcome}")
+        pairs = sorted({(target, suite) for _, target, suite, _, _ in chosen})
+        failing = [pair for pair, fine in zip(pairs, pool.map(lambda pair: unbroken(*pair), pairs)) if not fine]
+        for target, suite in failing:
+            print(f"The suite {suite} fails on {TARGETS[target].name} as it is: its mutants prove nothing.", flush=True)
+        for name, outcome in pool.map(lambda mutant: run(mutant, failing), chosen):
+            results.append((name, outcome))
+            print(f"{name}: {outcome}" if outcome.startswith("not run") else f"{outcome:<10} {name}", flush=True)
     killed = sum(outcome == "killed" for _, outcome in results)
     print(f"mutants: {killed} of {len(results)} killed")
     return 0 if killed == len(results) else 1
