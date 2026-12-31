@@ -35,7 +35,7 @@ which go over to the next account.
 | Long-lived tokens | `claude-switch.py` | `key add`, a switch to one, `backup`, the readings and the limit pass on scratch profiles against a stand-in Anthropic API. No real one was kept on Windows yet |
 | The models of each account | `claude-switch.py`, `usage.py` | The 385 runs of the model sets dev-ai shares pass on Windows. With a real Claude Code 2.1.358 and 2.1.332 in a console, on a scratch profile, `/model` typed at the prompt kept a session on Sonnet through a switch to a gateway key and back, and `settings.json` got its own model back |
 | The protocol | `claude-switch.py`, `signin.py`, `install.ps1` | Every command answers with `--json` as [docs/protocol.md](../docs/protocol.md) says, each capability of the Linux version included. `tests/test-protocol.py`, the contract, passes against the port on Linux but for one check of the bash version's own lock. `login start` leads `claude auth login` on a pseudo console, with a stand-in claude so far. Not driven by a real program yet |
-| Automatic switching | `claude-switch.py`, `usage.py`, `hook.py`, the scheduled task `claude-switch-watch` | By its logs it moved the test machine 7 times from December 7 to 15, 4 of them by the watch, 2 of those off an account at its weekly limit. On 2026-12-29 a real Claude Code 2.1.358 and 2.1.332 met a weekly limit on a scratch profile, in a console, against a stand-in of the Anthropic API: the machine was on the next account 1.4 to 1.7 seconds after the request, and the session went on there by itself within 3 seconds. `claude -p`, which ends its hook 0.13 to 0.22 seconds after it started it, moved the machine 24 times out of 24 |
+| Automatic switching | `claude-switch.py`, `usage.py`, `hook.py`, the scheduled task `claude-switch-watch` | By its logs it moved the test machine 7 times from December 7 to 15, 4 of them by the watch, 2 of those off an account at its weekly limit. On 2026-12-29 a real Claude Code 2.1.358 and 2.1.332 met a weekly limit on a scratch profile, in a console, against a stand-in of the Anthropic API: the machine was on the next account 1.4 to 1.7 seconds after the request, and the session went on there by itself within 3 seconds. `claude -p`, which ends its hook 0.13 to 0.22 seconds after it started it, moved the machine 24 times out of 24. On 2026-12-31 the watch moved the test machine off an account at its weekly limit again, once `claude plugin list` renewed the login in use |
 | The waiter of a session | `wake.py`, `usage.py` | A real session stopped at a limit with no account left: once one had room, the watch moved the machine and the session went on a second later, through its waiter. It ends with its session. On a scratch profile too |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | By the log of the test machine, claude.ai followed two switches with its tabs reloaded, and three were left for Chrome to take up at its next start |
 | Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet |
@@ -322,15 +322,29 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   most. `install.ps1` registers it turned off unless automatic switching is on, and `claude-switch auto on`
   and `off` turn it on and off with `schtasks`.
 - Before automatic switching reads what each account has left, in `auto`, `auto on`, the watch and the
-  hook, the port renews the login the machine is on when its access token has less than 5 minutes left.
-  `claude auth status` runs on `%USERPROFILE%\.claude` itself, as a session that starts there does, under
-  the locks Claude Code takes itself, and the renewed login goes to its account. The Linux version leaves
-  that login to the sessions that run on it, and so does the refresh of the port. But where only Claude
-  Desktop runs, which keeps a sign-in of its own, no session runs on it: its access token runs out within 8
-  hours, and what its account has left can't be read anymore. On 2026-12-07 that kept a machine on an
-  account at its limit, with a reading 12 days old, until a switch by hand. A login the server refused
-  comes back with its tokens emptied: its account is marked signed out, as the refresh marks one, so
-  automatic switching goes on to another account and never puts it back.
+  hook, and before `list`, its prompt and `list --json --refresh` do, the port renews the login the machine
+  is on when its access token has less than 5 minutes left. `claude plugin list` runs on
+  `%USERPROFILE%\.claude` itself, as a session that starts there does, under the locks Claude Code takes
+  itself, and the renewed login goes to its account. The Linux version leaves that login to the sessions
+  that run on it, and so does the refresh of the port. But where only Claude Desktop runs, which keeps a
+  sign-in of its own, no session runs on it: its access token runs out within 8 hours, and what its account
+  has left can't be read anymore. On 2026-12-07 that kept a machine on an account at its limit, with a
+  reading 12 days old, until a switch by hand. A login the server refused comes back with its tokens
+  emptied: its account is marked signed out, as the refresh marks one, so automatic switching goes on to
+  another account and never puts it back.
+- It was `claude auth status` until 2026-12-31. That one renews a login only in a run that does the migrations of
+  Claude Code: on a new profile, as the folder of a refresh is, or on one whose `migrationVersion` in
+  `.claude.json` another version wrote. Anywhere else it leaves a login that ran out as it is and exits 0, so the
+  test machine went back to an account at its weekly limit, and `list` gave it 17%. Measured with Claude Code
+  2.1.332 and 2.1.358 against a stand-in sign-in server: `plugin list` renews it there with no request to a
+  model, and waits for a server that takes 8 seconds to answer. `mcp list` and `doctor` end after 2 seconds with
+  the renewal under way, which can use up the login, and so does `-p` with a slash command in 2.1.332. When the
+  login can't be renewed, the watch says so in `.task.log`.
+- `LEFT` says when a reading more than an hour old was taken, once the account can't be read anymore:
+  `17% until Sun 21:00, read 30/12 00:25`. `list --json` has it in `reading`, as on Linux.
+- When a session meets a limit on an account that can't be read, the account waits for the reset Claude Code
+  notes beside the error in the transcript of the session, as `resetsAt`. Without one it waits a quarter of an
+  hour, as on Linux.
 - With the 5-hour limit counted, a session nothing can reach with Remote Control on doesn't hold a move to a
   better account back: Remote Control goes from it, and the notification names it. The machine goes back to a Max
   once its 5 hours are back that way, where a wait would keep it on an Ultra for the rest of its week, as it did on

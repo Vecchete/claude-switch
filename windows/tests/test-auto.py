@@ -366,10 +366,11 @@ try:
     # Anthropic API key kept beside it.
     write(credentials, {"claudeAiOauth": {"accessToken": "A-token", "refreshToken": "A-refresh", "expiresAt": FAR,
                                           "refreshTokenExpiresAt": FAR, "rateLimitTier": "default_claude_max_5x"}})
+    # The migrations of Claude Code are done on this profile, as on any machine in use.
     write(config, {"oauthAccount": {"emailAddress": "a@example.com", "accountUuid": "acct-a",
                                     "organizationUuid": "org-a-0000", "organizationType": "claude_max",
                                     "organizationRateLimitTier": "default_claude_max_5x"},
-                   "hasCompletedOnboarding": True})
+                   "hasCompletedOnboarding": True, "migrationVersion": 15})
     write(store / "u@example.com_org-u-00.json",
           {"name": "ultra", "login": {"claudeAiOauth": {"accessToken": "U-token", "refreshToken": "U-refresh",
                                                         "expiresAt": FAR, "refreshTokenExpiresAt": FAR,
@@ -816,6 +817,61 @@ try:
     check("an old error in the transcript: this failure still refuses", result.returncode == 2 and refused("key_gw"))
     usage_file("key_gw", refused=True).unlink()
     Server.answers[("/key/info", "G-secret")] = (200, budget(3.2, now() + 10 * DAY))
+
+    # A limit met on an account that can't be read, its access token having run out, waits for the reset Claude Code
+    # notes beside the error. A quarter of an hour sent the machine back to an account at its weekly limit on 2026-12-31,
+    # by a reading 29 hours old that gave it room.
+    def unread_limit(name, error=None, age=2000, **noted):
+        """The refusal of ultra after the hook of a session whose request failed AGE ms ago with NOTED beside it."""
+        for path in (store / ".usage").glob("*.refused.json"):
+            path.unlink()
+        by_hand("ultra")
+        old_switch()
+        change_reading(U, weekly={"used": 83.0, "resets": now() + 2 * DAY}, at=now() - 29 * 3600000)
+        transcript.write_text("".join(json.dumps(line) + "\n" for line in (
+            {"type": "api-request", "timestamp": stamp(now() - age - 1000)},
+            {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "timestamp": stamp(now() - age),
+             **noted})), encoding="utf-8")
+        saved = Server.answers.pop(("/api/oauth/usage", "U-token"))
+        if error is not None:
+            Server.answers[("/api/oauth/usage", "U-token")] = error
+        hook({"session_id": f"u{name}", "error": "rate_limit", "last_assistant_message": "You've hit your limit",
+              "transcript_path": str(transcript)})
+        run("watch")
+        Server.answers[("/api/oauth/usage", "U-token")] = saved
+        return read(usage_file(U, refused=True))
+
+    readings = {path: path.read_bytes() for path in (store / ".usage").iterdir()}
+    answer = Server.answers[("/api/oauth/usage", "U-token")]
+    resets = (now() + 2 * DAY) // 1000
+    found = unread_limit("week", quotaLimits={"resetsAt": resets, "rateLimitType": "seven_day"})
+    check("a limit on an account that can't be read: it waits for the reset the error names",
+          found["until"] == resets * 1000 and found.get("limits") == ["weekly"]
+          and found["phrase"] == "reached its weekly limit" and not marked("ultra"))
+    change_reading(U, errorAt=now() - 400000)
+    Server.answers[("/api/oauth/usage", "U-token")] = (200, week(30, now() + 2 * DAY))
+    run("list")
+    check("a limit on an account that can't be read: a later reading with room ends the wait", not refusal_holds(U))
+    found = unread_limit("hours", apiErrorParams={"rate_limit_info": {"resetsAt": resets, "rateLimitType": "five_hour"}})
+    check("a limit on an account that can't be read: the 5 hours too", found["until"] == resets * 1000
+          and found.get("limits") == ["window"] and found["phrase"] == "reached its 5-hour limit")
+    found = unread_limit("model", quotaLimits={"resetsAt": resets, "rateLimitType": "seven_day_fable"})
+    check("a limit on an account that can't be read: one of a model alone, under no name",
+          found["until"] == resets * 1000 and "limits" not in found and found["phrase"] == "hit a usage limit")
+    quarter = lambda refusal: now() + 13 * 60000 < refusal["until"] <= now() + 15 * 60000
+    check("a limit on an account that can't be read, with no reset named: a quarter of an hour",
+          quarter(unread_limit("none")))
+    check("a limit on an account that can't be read, with a reset that passed: a quarter of an hour",
+          quarter(unread_limit("passed", quotaLimits={"resetsAt": now() // 1000 - 60, "rateLimitType": "seven_day"})))
+    check("a limit on an account that can't be read, named by an error an hour old: a quarter of an hour",
+          quarter(unread_limit("old", age=3600000, quotaLimits={"resetsAt": resets, "rateLimitType": "seven_day"})))
+    # An account that can be read says itself what it has left.
+    found = unread_limit("read", (200, week(99, now() + 2 * DAY)), quotaLimits={"resetsAt": resets,
+                                                                                "rateLimitType": "seven_day"})
+    check("a limit on an account that reads with room: a quarter of an hour, as before", quarter(found))
+    Server.answers[("/api/oauth/usage", "U-token")] = answer
+    for path, content in readings.items():
+        path.write_bytes(content)
     by_hand("gw")
 
     # A gateway's budget comes back as an unknown error.
@@ -1843,7 +1899,8 @@ try:
     # none runs on it, as where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out,
     # and what its account has left can't be read anymore: on 2026-12-07 automatic switching kept a machine on an
     # account at its limit that way, with a reading 12 days old. So automatic switching renews it before it reads, with
-    # claude auth status on the live login itself, as a session that starts does.
+    # claude plugin list on the live login itself, as a session that starts does. claude auth status, which it ran until
+    # 2026-12-31, renews no login once the migrations are done: the machine went back to an account at its limit.
     run("auto", "order", "max")
     by_hand("a@example.com")
 
@@ -1862,8 +1919,8 @@ try:
     before = len(claude_runs())
     result = run("auto", "on", ANTHROPIC_API_KEY="leak", CLAUDECODE="1")
     made = claude_runs()[before:]
-    check("the login in use ran out: auto on renews it first, with claude auth status on the live login itself",
-          [entry["args"] for entry in made] == [["auth", "status"]] and made[0]["config"] == ""
+    check("the login in use ran out: auto on renews it first, with claude plugin list on the live login itself",
+          [entry["args"] for entry in made] == [["plugin", "list"]] and made[0]["config"] == ""
           and pathlib.Path(made[0]["cwd"]) == home)
     check("the login in use ran out: nothing of the calling session or of an API key goes to claude",
           bool(made) and made[0]["apiKey"] == "" and not made[0]["session"] and made[0]["noUpdate"] == "1")
@@ -1886,7 +1943,7 @@ try:
     before = len(claude_runs())
     result = run("watch")
     check("the login in use has less than 5 minutes left: renewed before the read, said only once renewed",
-          [entry["args"] for entry in claude_runs()[before:]] == [["auth", "status"]]
+          [entry["args"] for entry in claude_runs()[before:]] == [["plugin", "list"]]
           and "refreshed" not in out(result) and marked("a@example.com"))
     # A gateway key in use leaves the login beside it as it is.
     by_hand("gw")
@@ -1903,8 +1960,49 @@ try:
     before = len(claude_runs())
     result = run("auto")
     check("auto: the login in use renewed before it says the best account",
-          [entry["args"] for entry in claude_runs()[before:]] == [["auth", "status"]]
+          [entry["args"] for entry in claude_runs()[before:]] == [["plugin", "list"]]
           and "a@example.com: refreshed, access token good for " in result.stdout)
+    # The list the shortcut opens, list and list --json --refresh show what the account has left now, not what it had
+    # before its access token ran out: on 2026-12-31 the list gave 17% to an account at its limit.
+    def renewed_next():
+        """The access token the next renewal gives, whose week is read at 88%."""
+        token = f"acc-{int((state / 'count').read_text()) + 1}"
+        Server.answers[("/api/oauth/usage", token)] = (200, week(88, now() + 3 * DAY, 10))
+        return token
+
+    for name, command in (("list", ["list"]), ("the prompt", None), ("list --json --refresh",
+                                                                     ["list", "--json", "--refresh"])):
+        live_expiry(now() - 3600000)
+        stale(A)
+        token = renewed_next()
+        before = len(claude_runs())
+        shown = run(*command).stdout if command else subprocess.run(
+            [sys.executable, "-I", str(prompt), str(SCRIPT)], env=env, cwd=home, input="", capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=300).stdout
+        told = "12% left until " if command and "--json" in command else "12% until "
+        check(f"{name}: the login in use renewed first, so it shows what the account has left now",
+              [entry["args"] for entry in claude_runs()[before:]] == [["plugin", "list"]] and told in shown
+              and "refreshed" not in shown
+              and read(store / f"{A}.json")["login"]["claudeAiOauth"]["accessToken"] == token)
+    before = len(claude_runs())
+    run("list")
+    check("list: a login in use with time left isn't renewed", len(claude_runs()) == before)
+    # Not renewed, offline say: said, and an old reading shows the time it's from, never as if it were read now.
+    live_expiry(now() - 60000)
+    result = run("watch", FAKE_MODE="offline")
+    check("the login in use can't be renewed: the watch says so",
+          "a@example.com: its login wasn't renewed this time, what it has left can't be read until it is" in out(result))
+    change_reading(A, at=now() - 30 * 3600000)
+    shown = next((line for line in rows(run("list", FAKE_MODE="offline")) if line.startswith("* a@example.com ")), "")
+    check("list: a reading more than an hour old shows the time it's from",
+          re.search(r" 12% until [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}, read [0-9]{2}/[0-9]{2} [0-9]{2}:[0-9]{2}$", shown) is not None)
+    change_reading(A, at=now() - 30 * 60000)
+    shown = next((line for line in rows(run("list", FAKE_MODE="offline")) if line.startswith("* a@example.com ")), "")
+    check("list: a reading of the last hour shows as it is",
+          re.search(r" 12% until [A-Z][a-z]{2} [0-9]{2}:[0-9]{2}$", shown) is not None)
+    # So the next watch reads it again.
+    renewed_next()
+    run("list")
     # Refused: claude empties the tokens. The account is marked signed out, said with the command that signs it in
     # again, and automatic switching goes on to another account.
     live_expiry(now() - 60000)

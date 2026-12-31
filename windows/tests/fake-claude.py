@@ -1,6 +1,6 @@
-"""Fake claude for test-switch.py and test-auto.py: auth login, auth status and -p, as tests/fake-claude.sh does for
-Linux. FAKE_MODE: ok, dead, offline, or moved, where it takes the login out of the file, as a claude that keeps it
-elsewhere would. FAKE_STATE is the folder of its log."""
+"""Fake claude for test-switch.py and test-auto.py: auth login, auth status, plugin list and -p, as
+tests/fake-claude.sh does for Linux. FAKE_MODE: ok, dead, offline, or moved, where it takes the login out of the file,
+as a claude that keeps it elsewhere would. FAKE_STATE is the folder of its log."""
 import json
 import os
 import pathlib
@@ -39,6 +39,16 @@ def refresh():
     credentials.write_text(json.dumps(data), encoding="utf-8")
 
 
+def migrated():
+    """True where the migrations of Claude Code are done, as on any profile this version used last. claude auth status
+    renews a login only in the run that does them (2.1.332 and 2.1.358, on the PC on 2026-12-31)."""
+    path = (folder if os.environ.get("CLAUDE_CONFIG_DIR") else pathlib.Path.home()) / ".claude.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("migrationVersion") == 15
+    except (OSError, ValueError):
+        return False
+
+
 if arguments[:2] == ["auth", "login"] and mode == "code":
     # As Claude Code 2.1 asks for the code the browser shows: a link, then a prompt that hides what is typed. What it
     # got goes to FAKE_STATE/code, and only FAKE_CODE signs in.
@@ -63,8 +73,13 @@ if arguments[:2] == ["auth", "login"]:
         "organizationUuid": os.environ.get("FAKE_ORG", "org-new-0000")}}), encoding="utf-8")
     sys.exit(0)
 if arguments[:2] == ["auth", "status"]:
-    refresh()
+    if not migrated():
+        refresh()
     print('{"loggedIn": true}')
+    sys.exit(0)
+if arguments[:2] == ["plugin", "list"]:
+    refresh()
+    print("No plugins installed.")
     sys.exit(0)
 if "-p" in arguments:
     refresh()

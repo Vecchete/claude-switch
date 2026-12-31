@@ -238,9 +238,11 @@ MUTANTS = [
      "    save_live_key()\n"
      "    keep_unkept_key()\n"
      "    keep_live_token()\n"
+     "    renew_live(quiet=True)\n"
      "    unlock_store()\n",
      "    save_live_key()\n"
      "    keep_live_token()\n"
+     "    renew_live(quiet=True)\n"
      "    unlock_store()\n"),
     ("key-unkept-kept-twice", "switch", "keys",
      "    if any(is_key(file) and group_of(file) == group\n"
@@ -788,6 +790,30 @@ MUTANTS = [
      '    usage_helper("read", "--timeout", "5",',
      "    files = list(GROUP_FILES)\n"
      '    usage_helper("read", "--timeout", "5",'),
+    # claude auth status renews no login once the migrations are done, and the list reads with the renewed one too: on
+    # 2026-12-31 an account at its limit had 17% left by a reading 29 hours old, and the machine went back to it.
+    ("auto-live-login-status-alone", "switch", "auto", '    live_claude(CLAUDE_SECONDS, "plugin", "list")\n',
+     '    live_claude(CLAUDE_SECONDS, "auth", "status")\n'),
+    ("auto-login-not-renewed-unsaid", "switch", "auto", "    elif left <= READABLE_MS:\n", "    elif False:\n"),
+    ("list-reads-a-stale-login", "switch", "auto", "    renew_live(quiet=True)\n    live = active_file()\n",
+     "    live = active_file()\n"),
+    ("prompt-reads-a-stale-login", "switch", "auto", "    renew_live(quiet=True)\n    unlock_store()\n",
+     "    unlock_store()\n"),
+    ("list-json-reads-a-stale-login", "switch", "auto", "    if refresh:\n        renew_live(quiet=True)\n", ""),
+    ("list-says-a-login-renewed", "switch", "auto", "        if not quiet:\n            print(f\"{account.label}: refreshed",
+     "        if True:\n            print(f\"{account.label}: refreshed"),
+    ("list-old-reading-undated", "usage", "auto", "{old_reading(file, account, now) if text != '-' else ''}", ""),
+    ("list-recent-reading-dated", "usage", "auto", "OLD_READING = 60 * MINUTE\n", "OLD_READING = 0\n"),
+    # The error a session met says when its limit resets, where the account can't be read.
+    ("hook-limit-of-the-error-ignored", "switch", "auto", 'usage_helper("refuse", f"--transcript={transcript}", active,',
+     'usage_helper("refuse", active,'),
+    ("usage-limit-of-an-old-error", "usage", "auto",
+     '    if failed is None or (epoch_ms(failed.get("timestamp")) or 0) <= now - MINUTE:\n', "    if failed is None:\n"),
+    ("usage-limit-that-reset", "usage", "auto", "    if resets is None or resets <= now:\n        return None\n    name = ",
+     "    if resets is None:\n        return None\n    name = "),
+    ("usage-limit-of-the-error-over-a-reading", "usage", "auto",
+     'if not binding and reading.get("error") else None\n', "if not binding else None\n"),
+    ("usage-limit-of-the-error-unnamed", "usage", "auto", "resets, [name] if name else []\n", "resets, []\n"),
     ("auto-renewed-ahead-of-time", "switch", "auto", "    if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:\n",
      "    if expires <= 0:\n"),
     ("auto-renewed-once-run-out-alone", "switch", "auto", "RENEW_AHEAD_MS = 5 * 60 * 1000\n", "RENEW_AHEAD_MS = 0\n"),

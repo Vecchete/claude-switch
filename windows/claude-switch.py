@@ -207,8 +207,9 @@ OWN = object()
 # A stored access token with less than this left is refreshed. The task runs every 4 hours.
 REFRESH_AHEAD_MS = 270 * 60 * 1000
 # A live access token with less than this left is renewed before automatic switching reads with it: the watch runs
-# every 5 minutes, and usage.py reads with a token that has more than a minute left.
+# every 5 minutes, and usage.py reads with a token that has more than READABLE_MS left.
 RENEW_AHEAD_MS = 5 * 60 * 1000
+READABLE_MS = 60 * 1000
 # A sign-in that ends within this is announced.
 WARN_AHEAD_MS = 3 * 24 * 3600 * 1000
 # A sign-in that ends within this is reminded of by list, the prompt and a switch.
@@ -3147,21 +3148,28 @@ def refresh_account(file, force):
     STUB = None
 
 
-def renew_live():
+def renew_live(quiet=False):
     """The live login renews itself in the sessions that run on it, and the refresh leaves it to them. Where none runs
     on it, as on a machine where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out
     after about 8 hours, and what its account has left can't be read anymore: automatic switching would stay on it
-    whatever it has left. So before automatic switching reads, claude auth status renews a live login with less than
-    RENEW_AHEAD_MS left, as a session that starts does, under the locks Claude Code takes itself, and the renewed login
-    goes to its account. Claude Code empties the tokens of a login the server refused: its account is marked signed
-    out, as the refresh marks one, so a switch never puts it back."""
+    whatever it has left. So before automatic switching or the list reads, claude plugin list renews a live login with
+    less than RENEW_AHEAD_MS left, as a session that starts does, under the locks Claude Code takes itself, and the
+    renewed login goes to its account. Claude Code empties the tokens of a login the server refused: its account is
+    marked signed out, as the refresh marks one, so a switch never puts it back. QUIET doesn't say a login was renewed.
+
+    claude auth status renews a login only in a run that does the migrations of Claude Code: on a new profile, as the
+    folder of a refresh is, or on one whose migrationVersion another version wrote. Anywhere else it leaves a login that
+    ran out as it is, and exits 0. Of the commands that renew it there with no request to a model, plugin list alone
+    always waits for a slow sign-in server. mcp list and doctor end after 2 seconds with the renewal under way, which
+    can use up the login, and so does -p with a slash command in 2.1.332 (2.1.332 and 2.1.358, on the PC on
+    2026-12-31)."""
     file = live_file()
     if file is None or active_file() != file:
         return
     expires = number(dig(load_or_none(CREDENTIALS), "claudeAiOauth", "expiresAt"))
     if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:
         return
-    live_claude(CLAUDE_SECONDS, "auth", "status")
+    live_claude(CLAUDE_SECONDS, "plugin", "list")
     login = dig(load_or_none(CREDENTIALS), "claudeAiOauth")
     # A login that is gone, one a later claude keeps elsewhere say, was refused by nobody.
     if not isinstance(login, dict):
@@ -3174,7 +3182,10 @@ def renew_live():
     left = number(login.get("expiresAt")) - now_ms()
     if left > RENEW_AHEAD_MS:
         save_live()
-        print(f"{account.label}: refreshed, access token good for {hours(left)}")
+        if not quiet:
+            print(f"{account.label}: refreshed, access token good for {hours(left)}")
+    elif left <= READABLE_MS:
+        print(f"{account.label}: its login wasn't renewed this time, what it has left can't be read until it is")
 
 
 def days_to(ms):
@@ -4205,7 +4216,9 @@ def cmd_hook(arguments):
         message = f"claude-switch let Claude Code use the key {read_account(active).label}."
     else:
         # A sign-in that ended is signed out already, for longer than any refusal.
-        if not is_dead(load_or_none(active)) and usage_helper("refuse", active, reason, text)[0] != 0:
+        transcript = data.get("transcript_path") if isinstance(data.get("transcript_path"), str) else ""
+        if not is_dead(load_or_none(active)) \
+                and usage_helper("refuse", f"--transcript={transcript}", active, reason, text)[0] != 0:
             return 0
         learn_models()
         # Nothing has room: the watch wakes the session once an account has.
@@ -4310,6 +4323,7 @@ def read_left():
 
 
 def cmd_list():
+    renew_live(quiet=True)
     live = active_file()
     read_left()
     rows = [("ACCOUNT", "EMAIL", "PLAN", "UNTIL", "LEFT", " ")]
@@ -4765,6 +4779,7 @@ def menu_refresh(menu):
     save_live_key()
     keep_unkept_key()
     keep_live_token()
+    renew_live(quiet=True)
     unlock_store()
     # An account added, deleted or kept since, by a command of the prompt or another run, and the group the machine went
     # to.
@@ -5151,6 +5166,8 @@ def cmd_list_json(arguments):
     if helper_command(USAGE_HELPER) is None:
         die(f"usage.py is not in ~/.local/share/claude-switch, run {'install.ps1' if WINDOWS else 'install.sh'} first.")
     entries = []
+    if refresh:
+        renew_live(quiet=True)
     for group in groups:
         use_group(group)
         if refresh and GROUP_FILES:
