@@ -360,6 +360,12 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   waits for you to close it. The watch does the same for a Desktop that didn't close at a switch, or that
   `desktop.py` couldn't switch. It tries once for each automatic switch, and a notification says whether
   Desktop followed. `~/.claude-accounts/.desktop-left` is there until then.
+- Windows ends Desktop within 2 seconds of asking it to close as an installer asks, at times before Desktop is
+  done writing its settings: `config.json.journal` stays, which Desktop puts in `config.json` at its next
+  start. A switch puts it there itself, by the rule Desktop has (read in Desktop 20.3155.2): the first line
+  holds the SHA-256 of the settings below it and of the `config.json` they go over. A journal that is torn or
+  was written over another `config.json` goes away, as in Desktop. One written any other way stops the switch,
+  as on Linux, where Desktop has the time it needs.
 - In a hook, what the helpers of claude-switch say goes to `.auto.log` too. Windows hands a program its
   standard handles rather than the files Python writes to, so claude-switch gives them the log.
 - `usage.py` reads JSON as UTF-8 whatever the code page of Windows, and writes what it says in UTF-8, so a

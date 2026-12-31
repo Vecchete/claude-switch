@@ -50,6 +50,7 @@ runs this, through one of its Code sessions or its terminal, which closing it wo
 import base64
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -100,6 +101,8 @@ TOKENS = ("oauth:tokenCacheV2", "oauth:tokenCache")
 ACCOUNT = "lastKnownAccountUuid"
 ID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 UUID = re.compile(ID)
+# The first line of config.json.journal: see finish_journal.
+JOURNAL = re.compile(rb"[0-9a-f]{64} (?:[0-9a-f]{64}|-) (?:[0-9a-f]{64}|\.)")
 RUNNING, UNNAMED, BROKEN, INSIDE = 3, 4, 5, 6
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if WINDOWS else 0
 # Windows: the web storage of the window, which holds its preferences. One for every account, as on Linux.
@@ -883,6 +886,30 @@ def put_back(account, config, version):
     return bool(rows)
 
 
+def finish_journal():
+    """Windows: finishes the write of config.json a quit cut short. Desktop writes its settings to config.json.journal,
+    then to config.json, and takes the journal away. Asked to close as an installer asks, it ends within 2 seconds, at
+    times before that is done (Desktop 20.3155.2, on the PC on 2026-12-31: the switch was refused, and Desktop came back
+    on the account it was to leave). The journal is one line, the SHA-256 of the settings under it and of the
+    config.json they go over, one or two, then the settings. As Desktop does at its next start, one written over the
+    config.json that is there goes in it, and one that is torn or was written over another goes away. One that says
+    anything else is left to Desktop."""
+    journal = CONFIG.with_name("config.json.journal")
+    try:
+        head, _, settings = journal.read_bytes().partition(b"\n")
+    except OSError:
+        return
+    if not JOURNAL.fullmatch(head):
+        return
+    digest, *over = head.decode("ascii").split(" ")
+    here = hashlib.sha256(CONFIG.read_bytes()).hexdigest() if CONFIG.exists() else "-"
+    if hashlib.sha256(settings).hexdigest() == digest and here in over:
+        with contextlib.suppress(ValueError):
+            if isinstance(json.loads(settings.decode("utf-8")), dict):
+                write_file(CONFIG, settings.decode("utf-8"))
+    journal.unlink()
+
+
 def switch(account):
     if not UUID.fullmatch(account):
         raise Refused(2, f"{account} is not an account id.")
@@ -890,8 +917,11 @@ def switch(account):
         return ""
     who = labels().get(account, account)
     config = read_config()
-    if WINDOWS and running() is not None:
-        return open_on_windows(account, config, who)
+    if WINDOWS:
+        if running() is not None:
+            return open_on_windows(account, config, who)
+        finish_journal()
+        config = read_config()
     rows, version = read_session()
     current = name(rows, config)
     if current == account:

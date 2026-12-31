@@ -8,6 +8,7 @@ formats, never with localstorage.py's. Windows only, see tests/test-desktop.py f
 Usage: test-desktop.py [DESKTOP_PY], windows/desktop.py by default, with localstorage.py beside it."""
 import contextlib
 import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -995,6 +996,51 @@ try:
     for name in records:
         for folder in (folder_a, folder_b):
             (folder / f"{name}.json").unlink(missing_ok=True)
+
+    # A quit Windows cut short leaves config.json.journal, the settings Desktop was writing. A switch finishes that
+    # write as Desktop does at its next start, then goes on: on 2026-12-31 it was refused, and Desktop stayed on its
+    # account.
+    j = Machine(root / "journal")
+    j.sign_in(ACCOUNT_A, "A")
+    journal = j.desktop / "config.json.journal"
+
+    def left_behind(theme, line="{settings} {here} .", settings=None):
+        """The journal Desktop 20.3155 leaves of a config.json with THEME: LINE, with the SHA-256 of the settings, of
+        the config.json that is there and of another one, then the settings."""
+        settings = {**j.config(), "userThemeMode": theme} if settings is None else settings
+        data = json.dumps(settings, indent="\t").encode()
+        here = hashlib.sha256((j.desktop / "config.json").read_bytes()).hexdigest()
+        line = line.format(settings=hashlib.sha256(data).hexdigest(), here=here, other="0" * 64)
+        journal.write_bytes(f"{line}\n".encode() + data)
+
+    def switched(result, account, theme):
+        return result.returncode == 0 and not journal.exists() and j.config()["lastKnownAccountUuid"] == account \
+            and j.config()["userThemeMode"] == theme
+
+    left_behind("light")
+    check("journal: its settings go in config.json, and the switch goes on",
+          switched(j.run("switch", ACCOUNT_B), ACCOUNT_B, "light"))
+    left_behind("dark", "{settings} {other} {here}")
+    check("journal: one written while another write was under way goes in too",
+          switched(j.run("switch", ACCOUNT_A), ACCOUNT_A, "dark"))
+    left_behind("light", "{settings} {other} .")
+    check("journal: one written over another config.json goes away",
+          switched(j.run("switch", ACCOUNT_B), ACCOUNT_B, "dark"))
+    left_behind("light", "{other} {here} .")
+    check("journal: a torn one goes away", switched(j.run("switch", ACCOUNT_A), ACCOUNT_A, "dark"))
+    left_behind("light", settings=["no settings"])
+    check("journal: one that holds no settings goes away", switched(j.run("switch", ACCOUNT_B), ACCOUNT_B, "dark"))
+    journal.write_text("a format of a later Desktop\n{}")
+    kept = j.tree(j.desktop)
+    result = j.run("switch", ACCOUNT_A)
+    check("journal: one that says anything else is left to Desktop, nothing changed",
+          result.returncode == 5 and "quit it once" in result.stderr and j.tree(j.desktop) == kept)
+    left_behind("light")
+    kept = journal.read_bytes()
+    j.hold("lock", j.desktop / "lockfile")
+    result = j.run("switch", ACCOUNT_A, plan={"processes": [], "inside": False})
+    check("journal: an open Desktop finishes its own", result.returncode == 3 and journal.read_bytes() == kept)
+    j.stop()
 
     # Desktop open: it holds its cookie database for itself alone.
     kept = (m.tree(m.desktop), m.tree(m.store))
