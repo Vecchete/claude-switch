@@ -150,6 +150,9 @@ MUTANTS = [
      "    days=$(( ($1 - $(date +%s%3N)) / 86400000 ))"),
     # The refresh of the accounts that are not live.
     ("env-claude-kept", "switch", "refresh", "            CLAUDE*|ANTHROPIC*) CLEAN_ENV+=", "            ANTHROPIC*) CLEAN_ENV+="),
+    # A Ctrl+C in the terminal ended claude between its request for a new login and the answer: the account was signed out.
+    ("refresh-cut-by-the-terminal", "switch", "refresh", 'setsid -w timeout "$seconds" claude "$@") </dev/null >> "$stub',
+     'timeout --foreground "$seconds" claude "$@") </dev/null >> "$stub'),
     ("signins-not-tidied", "switch", "refresh", "    tidy_signins\n    unlock_store\n", "    unlock_store\n"),
     ("older-signin-imported", "switch", "refresh", '            if [ "$ends" -gt "$stored" ]; then', "            if true; then"),
     ("young-signin-taken", "switch", "refresh",

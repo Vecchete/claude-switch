@@ -39,7 +39,8 @@ its access token:
 claude runs with every `CLAUDE*` and `ANTHROPIC*` variable removed, so nothing of a calling Claude Code
 session or of an API key takes the place of the login. Offline, claude retries without end, so each call
 gets 60 seconds. The service has `KillMode=mixed`: a stop at shutdown reaches the script only, the claude
-it runs finishes, and the rotated login is kept.
+it runs finishes, and the rotated login is kept. So does a Ctrl+C in a terminal, since claude has a session
+of its own: `claude-switch refresh` ends once claude has.
 
 The active account is never refreshed here, because its login belongs to the running sessions and the
 stored copy is older than theirs. Gateway keys have no login to refresh, and Claude Desktop renews its

@@ -3038,7 +3038,9 @@ def notify_once(key, title, body):
 def stub_claude(stub, seconds, *arguments):
     """Runs claude on the folder STUB alone, never on ~/.claude: no update, no extra traffic, no connectors, and
     nothing of a calling Claude Code session or an API key in place of the login. A stop waits for claude to end,
-    so a login it is writing is kept. In a dry run it renews no login."""
+    so a login it is writing is kept, and never reaches claude itself, which has a session of its own, or no console
+    on Windows: stopped between its request for a new login and the answer, claude has used the old one up. In a dry
+    run it renews no login."""
     if DRY:
         return
     env = dict(claude_env(), CLAUDE_CONFIG_DIR=str(stub), DISABLE_AUTOUPDATER="1",
@@ -3046,7 +3048,8 @@ def stub_claude(stub, seconds, *arguments):
     with open(stub / ".out", "ab") as output, stops_deferred():
         try:
             process = subprocess.Popen([claude(), *arguments], cwd=stub, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=output, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+                                       stdout=output, stderr=subprocess.STDOUT, creationflags=NO_WINDOW,
+                                       start_new_session=True)
         except OSError:
             return
         try:
@@ -3057,11 +3060,7 @@ def stub_claude(stub, seconds, *arguments):
 
 
 def live_claude(seconds, *arguments):
-    """Runs claude on the live login, ~/.claude itself, as a session that starts there does: no update, no extra
-    traffic, no connectors, and nothing of a calling Claude Code session or an API key in place of the login. A stop
-    waits for claude to end, so a login it is writing is kept, and never reaches claude itself, which has a session of
-    its own, or no console on Windows: stopped between its request for a new login and the answer, claude has used the
-    old one up. In a dry run it renews no login."""
+    """The same on the live login, ~/.claude itself, as a session that starts there does."""
     if DRY:
         return
     env = dict(claude_env(), DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",

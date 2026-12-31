@@ -31,7 +31,7 @@ setup() {
     cp "$HERE/fake-notify.sh" "$S/bin/notify-send"
     chmod +x "$S/bin/claude" "$S/bin/notify-send"
     export PATH=$S/bin:$BASE_PATH
-    unset FAKE_MODE FAKE_DELAY FAKE_HANG FAKE_STATUS_REFRESHES FAKE_TERM_ROTATE FAKE_NOTIFY_FAIL
+    unset FAKE_MODE FAKE_DELAY FAKE_HANG FAKE_STATUS_REFRESHES FAKE_NOTIFY_FAIL
     t=$(now)
     jq -n --argjson e $((t + 25200000)) '{claudeAiOauth: {accessToken: "A-access", refreshToken: "A-refresh",
         expiresAt: $e, refreshTokenExpiresAt: 4102444800000, scopes: ["user:inference"], subscriptionType: "max"},
@@ -46,10 +46,10 @@ setup() {
     chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json" "$B"
 }
 
-# Starts a refresh that hangs once it rotated the login, and waits for that moment.
+# Starts a refresh whose claude hangs for SECONDS once it rotated the login, and waits for that moment. SECONDS
 start_hanging_refresh() {
     local tries
-    FAKE_HANG=30 setsid "$SCRIPT" refresh > "$S/out" 2>&1 &
+    FAKE_HANG=$1 setsid "$SCRIPT" refresh > "$S/out" 2>&1 &
     PID=$!
     for tries in $(seq 75); do
         [ ! -f "$FAKE_STATE/rotated" ] || break
@@ -157,7 +157,7 @@ check "lock: the rotated login is live" '[ "$(live .claudeAiOauth.accessToken)" 
 
 # 9. A refresh killed after the rotation leaves its folder, and the next run brings the login back.
 setup killed 3600000
-start_hanging_refresh
+start_hanging_refresh 30
 kill -KILL -- -"$PID"
 wait "$PID" 2>/dev/null
 check "killed: a folder is left" '[ "$(stubs_left)" = 1 ]'
@@ -169,7 +169,7 @@ check "killed: no folder left" '[ "$(stubs_left)" = 0 ]'
 
 # 9b. A switch after a killed refresh brings the rotated login back first, and puts that one live.
 setup killed-switch 3600000
-start_hanging_refresh
+start_hanging_refresh 30
 kill -KILL -- -"$PID"
 wait "$PID" 2>/dev/null
 "$SCRIPT" bee > "$S/out" 2>&1
@@ -178,7 +178,7 @@ check "killed then switch: no folder left" '[ "$(stubs_left)" = 0 ]'
 
 # 10. A left folder older than the store is dropped: the store moved on since.
 setup stale 3600000
-start_hanging_refresh
+start_hanging_refresh 30
 kill -KILL -- -"$PID"
 wait "$PID" 2>/dev/null
 jq --argjson e $(( $(now) + 25200000 )) '.login.claudeAiOauth.accessToken = "signed-in-again"
@@ -188,26 +188,29 @@ cp "$S/c" "$B"
 check "stale: the store keeps the newer login" '[ "$(b .login.claudeAiOauth.accessToken)" = signed-in-again ]'
 check "stale: the folder is dropped" '[ "$(stubs_left)" = 0 ]'
 
-# 11. Stopped by systemd, a TERM to the whole group: the rotated login comes back before it exits.
+# 11. Stopped once claude rotated the login, by a signal to the whole group, as a Ctrl+C in the terminal sends one: the
+# script waits for claude, and the rotated login comes back before it exits.
 setup stopped 3600000
-start_hanging_refresh
+start_hanging_refresh 2
 kill -TERM -- -"$PID"
 wait "$PID" 2>/dev/null
 check "stopped: rotated login kept" '[ "$(b .login.claudeAiOauth.accessToken)" = acc-1 ]'
 check "stopped: no folder left" '[ "$(stubs_left)" = 0 ]'
 
-# 11b. Stopped while claude still writes the rotated login: kept, because the script waits for claude.
-setup stopped-writing 3600000
-FAKE_TERM_ROTATE=1 setsid "$SCRIPT" refresh > "$S/out" 2>&1 &
+# 11b. Stopped while claude waits for the answer to its request for a new login, which used the old one up: the stop never
+# reaches claude, and the new login is kept.
+setup stopped-asking 3600000
+FAKE_DELAY=3 setsid "$SCRIPT" refresh > "$S/out" 2>&1 &
 PID=$!
 for tries in $(seq 75); do
-    [ ! -f "$FAKE_STATE/started" ] || break
+    [ ! -s "$FAKE_STATE/calls" ] || break
     sleep 0.2
 done
 kill -TERM -- -"$PID"
 wait "$PID" 2>/dev/null
-check "stopped while writing: rotated login kept" '[ "$(b .login.claudeAiOauth.accessToken)" = acc-1 ]'
-check "stopped while writing: no folder left" '[ "$(stubs_left)" = 0 ]'
+check "stopped while claude asks for the new login: it goes on, and the login is kept" \
+    '[ "$(b .login.claudeAiOauth.accessToken)" = acc-1 ]'
+check "stopped while claude asks for the new login: no folder left" '[ "$(stubs_left)" = 0 ]'
 
 # 12. A sign-in that ends within 3 days is announced, once a day, with the command that renews it.
 setup ending 25200000 $(( $(date -d "$(date +%F) 12:00 2 days" +%s)000 - $(now) ))

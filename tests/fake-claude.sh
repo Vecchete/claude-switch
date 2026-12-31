@@ -24,14 +24,6 @@ rotate() {
 refresh() {
     [ "$(jq -r --argjson now "$(date +%s%3N)" '(.claudeAiOauth.expiresAt // 0) < $now + 300000' "$creds")" = true ] || return 0
     [ "${FAKE_DELAY:-0}" = 0 ] || sleep "$FAKE_DELAY"
-    if [ "${FAKE_TERM_ROTATE:-0}" = 1 ]; then
-        # Still writing the rotated login when the TERM comes.
-        trap 'sleep 1; rotate; exit 143' TERM
-        touch "$state/started"
-        sleep 30 &
-        wait $!
-        return 0
-    fi
     case $mode in
         offline) return 0 ;;
         moved)
