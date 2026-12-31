@@ -2,9 +2,11 @@
 """Tests of desktop.py on a scratch HOME: a Claude Desktop folder with a cookie database and config.json,
 fake Desktop processes, no keyring. Usage: test-desktop.py DESKTOP_PY"""
 import base64
+import contextlib
 import json
 import os
 import pathlib
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -16,6 +18,8 @@ HELPER = pathlib.Path(sys.argv[1]).resolve()
 ACCOUNT_A = "aaaaaaaa-0000-4000-8000-0000000000a1"
 ACCOUNT_B = "bbbbbbbb-0000-4000-8000-0000000000b1"
 ACCOUNT_C = "cccccccc-0000-4000-8000-0000000000c1"
+ORGANIZATION = {ACCOUNT_A: "aaaaaaaa-0000-4000-8000-0000000000f1", ACCOUNT_B: "bbbbbbbb-0000-4000-8000-0000000000f1",
+                ACCOUNT_C: "cccccccc-0000-4000-8000-0000000000f1"}
 SESSION = ("sessionKey", "sessionKeyLC", "routingHint", "lastActiveOrg")
 # Set when claude.ai registers Desktop for the Remote Control of an account, seen 2026-11-02.
 TRUSTED = "__Host-ant_trusted_device"
@@ -45,6 +49,7 @@ class Machine:
         self.store.mkdir(mode=0o700)
         self.bin.mkdir()
         self.processes = []
+        self.sessions = []
         for account, email, name in ((ACCOUNT_A, "a@example.com", "first"), (ACCOUNT_B, "b@example.com", "")):
             (self.store / f"{email}_x.json").write_text(json.dumps(
                 {"name": name, "oauthAccount": {"accountUuid": account, "emailAddress": email}, "login": {}}))
@@ -137,6 +142,32 @@ class Machine:
         lock.symlink_to(f"{socket.gethostname()}-{process.pid}")
         return process
 
+    def desktop_with_session(self):
+        """A process that looks like Claude Desktop, with one below it, as the Claude Code of an open Code session is.
+        Returns the pid of that one."""
+        note = self.home / "code.pid"
+        note.unlink(missing_ok=True)
+        script = "exec -a claude-desktop bash -c 'sleep 300 & echo $! > \"$0\"; wait' \"$0\""
+        process = subprocess.Popen(["bash", "-c", script, str(note)])
+        self.processes.append(process)
+        for _ in range(50):
+            if note.exists() and note.read_text().strip():
+                break
+            time.sleep(0.1)
+        lock = self.desktop / "SingletonLock"
+        lock.unlink(missing_ok=True)
+        lock.symlink_to(f"{socket.gethostname()}-{process.pid}")
+        self.sessions.append(int(note.read_text()))
+        return self.sessions[-1]
+
+    def list_of(self, account):
+        """The folder of the Code sessions Desktop lists for ACCOUNT."""
+        return self.desktop / "claude-code-sessions" / account / ORGANIZATION[account]
+
+    def listed(self, account):
+        return {path.name[len("local_"):-len(".json")]: json.loads(path.read_text())
+                for path in self.list_of(account).glob("local_*.json")}
+
     def inside_desktop(self, *args):
         """Runs desktop.py ARGS under a process that looks like Claude Desktop and holds the lock, as Desktop runs the
         hook of one of its Code sessions."""
@@ -153,6 +184,9 @@ class Machine:
             process.kill()
             process.wait()
         self.processes.clear()
+        while self.sessions:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(self.sessions.pop(), signal.SIGKILL)
         (self.desktop / "SingletonLock").unlink(missing_ok=True)
 
 
@@ -381,6 +415,86 @@ with tempfile.TemporaryDirectory(prefix="claude-switch-desktop.") as folder:
     check("start: in a scope of its own", result.returncode == 0 and scoped.startswith("--user --scope ")
           and scoped.rstrip().endswith("-- claude-desktop"))
     check("start: and started", (m.home / "started").exists())
+
+    # Desktop keeps a list of Code sessions for each account. The ones it has open as a switch closes it go over to the
+    # list of the next account whatever their age, and so do the others active in the last day.
+    m.stop()
+    s = Machine(root / "sessions")
+    s.sign_in(ACCOUNT_A, "A")
+    # B was never on this Desktop: its saved login names the organization its list goes under.
+    for account, email in ((ACCOUNT_B, "b@example.com"), (ACCOUNT_C, "c@example.com")):
+        (s.store / f"{email}_x.json").write_text(json.dumps({"name": "", "login": {}, "oauthAccount": {
+            "accountUuid": account, "emailAddress": email, "organizationUuid": ORGANIZATION[account]}}))
+    hour, day, now = 3600000, 86400000, int(time.time() * 1000)
+
+    def stopped(**more):
+        """The record of a session whose last turn ended on the weekly limit an hour ago, as Desktop 20.3155 writes it."""
+        return {"lastActivityAt": now - hour, "error": "You've hit your weekly limit", "errorAt": now - hour,
+                "priorErrorMark": {"source": "result", "at": now - hour, "hadPendingTurn": True,
+                                   "planLimit": {"limit": "seven_day", "resetsAt": now + day}}, **more}
+
+    marks = stopped()["priorErrorMark"]
+    records = {"recent": {"lastActivityAt": now - hour}, "old": {"lastActivityAt": now - 7 * day},
+               "old-open": {"lastActivityAt": now - 7 * day}, "old-before": {"lastActivityAt": now - 7 * day},
+               "old-terminal": {"lastActivityAt": now - 7 * day},
+               "archived": {"lastActivityAt": now - hour, "isArchived": True}, "stopped": stopped(),
+               "its limit reset since": stopped(priorErrorMark={**marks, "planLimit": {"resetsAt": now - 60000}}),
+               "it went on since": stopped(lastActivityAt=now - 60000, error=None),
+               "it met another error": stopped(priorErrorMark={**marks, "planLimit": None}),
+               "it met another error since": stopped(errorAt=now - 60000),
+               "it's held until someone writes": stopped(stoppedUntilPersonSends="local_x")}
+    s.list_of(ACCOUNT_A).mkdir(parents=True)
+    for name, record in records.items():
+        record.update(sessionId=f"local_{name}", cliSessionId=name)
+        (s.list_of(ACCOUNT_A) / f"local_{name}.json").write_text(json.dumps(record))
+    # Its open session, one of a terminal, and one a switch before that noted and took nowhere.
+    folder = s.home / ".claude" / "sessions"
+    folder.mkdir(parents=True)
+    for pid, name in ((s.desktop_with_session(), "old-open"), (os.getpid(), "old-terminal")):
+        (folder / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": name}))
+    (folder / "junk.json").write_text("not json")
+    noted = s.store / ".desktop" / ".open"
+    noted.parent.mkdir(mode=0o700)
+    noted.write_text(json.dumps(["old-before"]))
+    result = s.run("quit", "5")
+    check("quit: the Code sessions Desktop has open are noted", result.returncode == 0
+          and json.loads(noted.read_text()) == ["old-before", "old-open"])
+    s.stop()
+    result = s.run("switch", ACCOUNT_B)
+    copies = s.listed(ACCOUNT_B)
+    check("to B: the sessions Desktop had open go over whatever their age, and those of the last day",
+          result.returncode == 0 and set(copies) == set(records) - {"old", "old-terminal", "archived"})
+    check("to B: the note of the open ones is used up", not noted.exists())
+    check("to B: says how many went over, and that one goes on by itself",
+          "Claude Desktop's Code sessions: 9 carried over, 1 a limit stopped goes on by itself." in result.stdout)
+    # The mark of a turn a quit cut, which Desktop continues at its next start.
+    check("to B: a session a limit stopped is marked to go on there",
+          now <= copies.get("stopped", {}).pop("interruptedByQuitAt", 0) <= int(time.time() * 1000)
+          and copies["stopped"] == records["stopped"])
+    for name in copies:
+        if name != "stopped":
+            check(f"to B: a session goes over as it is, {name}", copies[name] == records[name])
+    check("to B: the list of A stays as it was", s.listed(ACCOUNT_A) == records)
+    # Back again, from a Desktop nobody signed in to B since: it has the list of B all the same. Of two copies of a
+    # session the one active last stays, and one Desktop can't read is left alone.
+    (s.list_of(ACCOUNT_B) / "local_recent.json").write_text(json.dumps(
+        {**records["recent"], "lastActivityAt": now, "title": "B"}))
+    records["it went on since"].update(lastActivityAt=now + 1000, title="A")
+    (s.list_of(ACCOUNT_A) / "local_it went on since.json").write_text(json.dumps(records["it went on since"]))
+    (s.list_of(ACCOUNT_A) / "local_it met another error.json").write_text("not json")
+    result = s.run("switch", ACCOUNT_A)
+    unread = s.list_of(ACCOUNT_A) / "local_it met another error.json"
+    check("back to A: a copy Desktop can't read is left alone", unread.read_text() == "not json")
+    unread.unlink()
+    check("back to A: what the list of B has since comes back, signed out there too",
+          s.listed(ACCOUNT_A)["recent"].get("title") == "B")
+    check("back to A: a copy active later stays", s.listed(ACCOUNT_A)["it went on since"].get("title") == "A")
+    # Desktop's folder can't take them: the switch is done all the same, and says so.
+    (s.desktop / "claude-code-sessions" / ACCOUNT_C).write_text("")
+    result = s.run("switch", ACCOUNT_C)
+    check("to C: sessions that can't go over are said, and the switch is done", result.returncode == 0
+          and "Not carried over, left as it was: the Code session local_recent (" in result.stdout
+          and s.config()["lastKnownAccountUuid"] == ACCOUNT_C)
 
     # No Desktop here: nothing to do.
     empty = root / "empty"

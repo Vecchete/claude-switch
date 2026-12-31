@@ -346,6 +346,7 @@ closing Desktop would end the hook with the session. So the machine moves on, an
 for the moment. That session isn't woken: it goes on with the login of Desktop, which only a restart of Desktop
 changes. The watch runs outside Desktop. It restarts it on the account of the machine at its next run, within 5
 minutes, once none of its Code sessions is in the middle of a turn, and the notification of the switch says so.
+Its [Code sessions](desktop.md#the-code-sessions) go along, and the one the limit stopped goes on there by itself.
 The watch does the same for a Desktop that didn't close at an automatic switch, or that `desktop.py` couldn't
 switch. It tries once for each switch, and a notification says whether Desktop followed.
 

@@ -28,6 +28,8 @@ encrypted values as they are and never decrypts them.
 Desktop carries on as before. When it doesn't, Desktop takes the change for another person: it clears its
 tokens, disconnects the connectors and resets the tool permissions.
 
+The list of the Code tab belongs to the account too, see [the Code sessions](#the-code-sessions).
+
 ## A switch
 
 `claude-switch NAME` runs `desktop.py switch` with the account of `NAME`:
@@ -52,12 +54,35 @@ tokens, disconnects the connectors and resets the tool permissions.
 5. The saved session of the target goes in, the cookies first and `config.json` after, with TERM, INT
    and HUP held between the two. When there is no saved session for that account yet, Desktop is left
    signed out, already expecting that account. Sign in to it once, and the switch keeps it from then on.
+6. The Code sessions go over to the list of the target.
 
-The rest of the folder stays, so the window, the theme, the MCP servers of `claude_desktop_config.json`,
-the extensions and the Code sessions are the same on every account.
+The rest of the folder stays, so the window, the theme, the MCP servers of `claude_desktop_config.json`
+and the extensions are the same on every account.
 
 The switch refuses to touch Desktop when its `config.json` can't be read, or when a `config.json.journal`
 is left over, which Desktop replays at its next start. Starting and quitting Desktop once settles both.
+
+## The Code sessions
+
+Desktop keeps a list of Code sessions for each account, and shows the one of the account it's on. A session
+is a small record there, `claude-code-sessions/<account>/<organization>/local_<id>.json`. Its conversation
+is the transcript of Claude Code in `~/.claude/projects`, which no account owns. So a switch copies the
+record to the list of the next account, and the work goes on there:
+
+- The sessions Desktop had open when the switch closed it go over whatever their age. `desktop.py quit`
+  notes them before it closes Desktop: those of `~/.claude/sessions` whose process runs under it.
+- The others go over when they were active in the last day. 50 go over at most, the open ones first, and
+  archived ones stay.
+- The account left keeps its own copy. Of two copies of a session the one active last stays, so a switch
+  back brings the work back.
+- A session a usage limit of the account left stopped goes on by itself. Its copy gets the mark Desktop gives
+  a turn that its quit cut, `interruptedByQuitAt`. At its next start Desktop opens such a session and tells it
+  to continue where it left off, for a day, on any claude.ai account. One whose limit reset since isn't marked.
+
+That Desktop on Linux has a list for each account is what
+[its users report](https://github.com/anthropics/claude-code/issues/108120) for 4.23118.0. The mark was read
+in Desktop 20.3155.2 on Windows, where a flag of Anthropic can turn off what it does, and it wasn't seen on
+Linux yet. Where Desktop doesn't take it, the session waits in the list for you to write in it.
 
 ## desktop.py
 
@@ -66,8 +91,8 @@ is left over, which Desktop replays at its next start. Starting and quitting Des
 | Command | What it does |
 |---|---|
 | `desktop.py status` | Prints what Desktop is on, as JSON |
-| `desktop.py switch ACCOUNT` | Saves the open sign-in under its account and puts back the one of `ACCOUNT` |
-| `desktop.py quit [SECONDS]` | Closes Desktop and waits until it's gone, 20 seconds at most by default |
+| `desktop.py switch ACCOUNT` | Saves the open sign-in under its account, puts back the one of `ACCOUNT` and takes the Code sessions along |
+| `desktop.py quit [SECONDS]` | Notes the Code sessions Desktop has open, closes it and waits until it's gone, 20 seconds at most by default |
 | `desktop.py start` | Starts Desktop, without the environment of the calling shell, in a systemd scope of its own when the user's systemd runs |
 
 ## Limits

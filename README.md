@@ -269,7 +269,8 @@ active mark stay.
   claude.ai tabs reload on the new account. See [docs/chrome.md](docs/chrome.md).
 - **Claude Desktop**: its claude.ai session and the tokens of its Code tab. Desktop has to be closed for
   that, so when it's open, claude-switch asks whether to restart it, Yes by default, and an automatic
-  switch restarts it without asking. See [docs/desktop.md](docs/desktop.md).
+  switch restarts it without asking. The Code sessions it had open go over to the list of the new account.
+  See [docs/desktop.md](docs/desktop.md).
 - **A gateway key**: its entries in the `env` of `~/.claude/settings.json`. See [Gateway keys](#gateway-keys).
 - **A long-lived token**: the login in `~/.claude/.credentials.json`, as for a claude.ai account, and no account
   in `~/.claude.json`. See [Gateway keys](#gateway-keys).

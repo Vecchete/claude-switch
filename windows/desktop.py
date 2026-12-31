@@ -239,6 +239,22 @@ def running_on_windows():
                  if helper.get("ParentProcessId") in pids), -1)
 
 
+def runs_under(pid, ancestor):
+    """Elsewhere than on Windows: true when the process PID is ANCESTOR or runs under it."""
+    seen = set()
+    while pid > 1 and pid not in seen:
+        if pid == ancestor:
+            return True
+        seen.add(pid)
+        try:
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        # The name between parentheses can hold anything: the fields after the last ")" are the state and the parent.
+        pid = int(stat[stat.rindex(")") + 1:].split()[1])
+    return False
+
+
 def inside_desktop():
     """True when Claude Desktop runs this, through one of its Code sessions or its terminal. Closing Desktop would
     then end this run before the switch is done. On Windows any Desktop among the parents counts, elsewhere the one
@@ -247,18 +263,7 @@ def inside_desktop():
         desktop = running()
         if desktop is None or desktop < 0:
             return False
-        pid, seen = os.getpid(), set()
-        while pid > 1 and pid not in seen:
-            if pid == desktop:
-                return True
-            seen.add(pid)
-            try:
-                stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
-            except OSError:
-                return False
-            # The name between parentheses can hold anything: the fields after the last ")" are the state and the parent.
-            pid = int(stat[stat.rindex(")") + 1:].split()[1])
-        return False
+        return runs_under(os.getpid(), desktop)
     processes = {process.get("ProcessId"): process for process in windows_processes() or []}
     pid, seen = os.getpid(), set()
     while pid in processes and pid not in seen:
@@ -722,12 +727,15 @@ def open_sessions():
     return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
 
 
-def note_open_sessions():
-    """Windows: keeps which Code sessions Desktop has open before it's asked to quit, which ends them all, with those of
-    a switch before that took none along. A session is open while the process its record names is a Claude Code of
-    Desktop."""
-    pids = {process.get("ProcessId") for process in windows_processes("claude.exe") or []
-            if DESKTOP_PROGRAM.search(process.get("ExecutablePath") or "")}
+def note_open_sessions(desktop):
+    """Keeps which Code sessions the Desktop of pid DESKTOP has open before it's asked to quit, which ends them all, with
+    those of a switch before that took none along. A session is open while the process its record names is a Claude Code
+    of Desktop: one of its programs on Windows, one that runs under it elsewhere."""
+    if WINDOWS:
+        pids = {process.get("ProcessId") for process in windows_processes("claude.exe") or []
+                if DESKTOP_PROGRAM.search(process.get("ExecutablePath") or "")}
+    else:
+        pids = {int(path.name) for path in pathlib.Path("/proc").glob("[0-9]*") if runs_under(int(path.name), desktop)}
     found = open_sessions()
     for path in SESSIONS.glob("*.json"):
         with contextlib.suppress(OSError, ValueError, AttributeError):
@@ -831,14 +839,12 @@ def restore_folders(target):
     return 0, len(missing), []
 
 
-def carry_over(current, target):
-    """Windows: the configuration of the account left goes over to TARGET, and what TARGET lost while away comes back.
-    The Code sessions of the account left that were open or active in the last day are copied to TARGET's list
-    (carry_sessions). What an account can't hand over, its sign-in, its Remote Control environments and its drafts,
+def carry_over(current, listed, target):
+    """The Code sessions in the list of LISTED that were open or active in the last day are copied to TARGET's list
+    (carry_sessions). On Windows the configuration of the account left goes over to TARGET too, and what TARGET lost
+    while away comes back. What an account can't hand over, its sign-in, its Remote Control environments and its drafts,
     stays its own and is never deleted: the copy saved when it was left brings back what went missing. A part that fails
     is left as it was, the rest of the switch goes on, and the message says which part and why."""
-    if not WINDOWS:
-        return ""
     mapping = {}
     if current is not None and current != target:
         mapping[current] = target
@@ -850,7 +856,7 @@ def carry_over(current, target):
     failed = []
     for part, step in (("the window's storage", lambda: restore_folders(target)),
                        ("the window's storage", lambda: carry_local_storage(mapping, target)),
-                       ("Desktop's settings files", lambda: carry_files(mapping))):
+                       ("Desktop's settings files", lambda: carry_files(mapping))) if WINDOWS else ():
         try:
             more, back, problems = step()
         except Refused:
@@ -860,9 +866,9 @@ def carry_over(current, target):
             continue
         moved, restored, failed = moved + more, restored + back, failed + problems
     sessions = going_on = 0
-    if current is not None and current != target:
+    if isinstance(listed, str) and UUID.fullmatch(listed) and listed != target:
         try:
-            sessions, going_on, problems = carry_sessions(current, target)
+            sessions, going_on, problems = carry_sessions(listed, target)
             failed += problems
         except Exception as error:
             failed.append(f"Not carried over, left as it was: Desktop's Code sessions ({error}).")
@@ -993,7 +999,8 @@ def switch(account):
     if current is not None:
         save(rows, version, config, current)
         save_web(current)
-    carried = carry_over(current, account)
+    # Signed out, Desktop has the list of the account it expects a sign-in to: the sessions a switch took there wait in it.
+    carried = carry_over(current, current or config.get(ACCOUNT), account)
     signed_in = put_back(account, config, version)
     OPEN.unlink(missing_ok=True)
     if signed_in:
@@ -1055,9 +1062,9 @@ def quit_desktop(seconds):
     if inside_desktop():
         print("This runs inside Claude Desktop: close it by hand.", file=sys.stderr)
         return 1
+    with contextlib.suppress(OSError):
+        note_open_sessions(pid)
     if WINDOWS:
-        with contextlib.suppress(OSError):
-            note_open_sessions()
         return quit_on_windows(pid, seconds)
     os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + seconds

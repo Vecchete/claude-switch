@@ -16,6 +16,10 @@ The open session is named by its cookies among the saved ones, else by lastKnown
 nobody can name is never saved or replaced. The saved sign-ins are in ~/.claude-accounts/.desktop, one
 file per account, and only you can read them.
 
+Desktop also keeps a list of Code sessions for each account, in claude-code-sessions, and shows the one of
+the account it's on. The sessions it had open, and those active in the last day, go over to the list of the
+next account, so the work in them goes on there.
+
     desktop.py status            what Desktop is on, as JSON
     desktop.py switch ACCOUNT    save the sign-in under its account, put back the one of ACCOUNT
     desktop.py quit [SECONDS]    close Desktop and wait until it is gone, 20 seconds at most
@@ -56,6 +60,15 @@ KEYS = ("sessionKey", "sessionKeyV3")
 TOKENS = ("oauth:tokenCacheV2", "oauth:tokenCache")
 ACCOUNT = "lastKnownAccountUuid"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# How recent a Code session of the account left must be to go over to the next account's list when it wasn't open:
+# Desktop continues a turn its quit cut for a day after it. And how many go over at most, the open ones first, then the
+# latest.
+SESSIONS_WINDOW_MS = 86400000
+SESSIONS_CARRIED = 50
+# The records Claude Code keeps of its open sessions, one a process, and the sessions Desktop had open as a switch closed
+# it, until one took them along.
+SESSIONS = HOME / ".claude" / "sessions"
+OPEN = SAVED / ".open"
 RUNNING, UNNAMED, BROKEN, INSIDE = 3, 4, 5, 6
 
 
@@ -82,15 +95,11 @@ def running():
     return int(pid) if os.path.basename(program) == b"claude-desktop" else None
 
 
-def inside_desktop():
-    """True when the Desktop that is open runs this, through one of its Code sessions or its terminal. Closing
-    Desktop would then end this run before the switch is done."""
-    desktop = running()
-    if desktop is None or desktop < 0:
-        return False
-    pid, seen = os.getpid(), set()
+def runs_under(pid, ancestor):
+    """True when the process PID is ANCESTOR or runs under it."""
+    seen = set()
     while pid > 1 and pid not in seen:
-        if pid == desktop:
+        if pid == ancestor:
             return True
         seen.add(pid)
         try:
@@ -100,6 +109,15 @@ def inside_desktop():
         # The name between parentheses can hold anything: the fields after the last ")" are the state and the parent.
         pid = int(stat[stat.rindex(")") + 1:].split()[1])
     return False
+
+
+def inside_desktop():
+    """True when the Desktop that is open runs this, through one of its Code sessions or its terminal. Closing
+    Desktop would then end this run before the switch is done."""
+    desktop = running()
+    if desktop is None or desktop < 0:
+        return False
+    return runs_under(os.getpid(), desktop)
 
 
 def read_config():
@@ -169,13 +187,18 @@ def name(rows, config):
     raise Refused(UNNAMED, "Claude Desktop is signed in to an account it doesn't name, so it was left as it is.")
 
 
-def write_private(path, text):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+def write_file(path, text):
+    """TEXT in PATH, whole or not at all, for you alone."""
     temporary = path.with_name(path.name + ".tmp")
     with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
         handle.write(text)
     os.replace(temporary, path)
+
+
+def write_private(path, text):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    write_file(path, text)
 
 
 def labels():
@@ -232,6 +255,132 @@ def put_back(account, config, version):
     return bool(rows)
 
 
+def organization(account):
+    """The organization Desktop keeps the Code sessions of ACCOUNT under, else the one its saved login names. None when
+    neither says."""
+    folders = [path for path in (DESKTOP / "claude-code-sessions" / account).glob("*")
+               if path.is_dir() and UUID.fullmatch(path.name)]
+    if folders:
+        return max(folders, key=lambda path: path.stat().st_mtime).name
+    for path in STORE.glob("*.json"):
+        try:
+            oauth = json.loads(path.read_text())["oauthAccount"]
+            if oauth["accountUuid"] == account and UUID.fullmatch(oauth["organizationUuid"]):
+                return oauth["organizationUuid"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def session_folder(account):
+    """The folder Desktop keeps the Code sessions of ACCOUNT in, under its organization. None when nothing says which."""
+    organization_id = organization(account)
+    return DESKTOP / "claude-code-sessions" / account / organization_id if organization_id else None
+
+
+def last_activity(record):
+    moments = [record.get(key) for key in ("lastActivityAt", "interruptedByQuitAt", "createdAt")]
+    return max((moment for moment in moments if isinstance(moment, (int, float)) and not isinstance(moment, bool)),
+               default=0)
+
+
+def open_sessions():
+    """The Code sessions Desktop had open as a switch closed it, by the ids Claude Code gives them."""
+    try:
+        noted = json.loads(OPEN.read_text())
+    except (OSError, ValueError):
+        return set()
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
+
+
+def note_open_sessions(desktop):
+    """Keeps which Code sessions the Desktop of pid DESKTOP has open before it's asked to quit, which ends them all, with
+    those of a switch before that took none along. A session is open while the process its record names runs under
+    Desktop."""
+    found = open_sessions()
+    for path in SESSIONS.glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            record = json.loads(path.read_text())
+            pid = record.get("pid")
+            if isinstance(pid, int) and runs_under(pid, desktop):
+                found.add(record.get("sessionId"))
+    write_private(OPEN, json.dumps(sorted(name for name in found if isinstance(name, str))))
+
+
+def goes_on(record, now):
+    """RECORD of a Code session as the next account's list takes it. One whose last turn a usage limit of the account left
+    stopped gets the mark of a turn a quit cut: Desktop starts such a session by itself at its next start and tells it to
+    continue where it left off, for a day, on whatever claude.ai account (read in Desktop 20.3155.2, on Windows). Not one
+    whose limit reset since, which the account left can take on, nor one Desktop holds until someone writes in it."""
+    mark = record.get("priorErrorMark")
+    limit = mark.get("planLimit") if isinstance(mark, dict) else None
+    resets = limit.get("resetsAt") if isinstance(limit, dict) else None
+    if not record.get("error") or limit is None or record.get("errorAt") != mark.get("at") \
+            or isinstance(resets, (int, float)) and resets <= now or record.get("stoppedUntilPersonSends"):
+        return record
+    return {**record, "interruptedByQuitAt": int(now)}
+
+
+def carry_sessions(current, target):
+    """The Code sessions of the account left that Desktop had open, and those active in the last day, go over to the list
+    of TARGET, so the work in them goes on there: the conversation is Claude Code's transcript, which no account owns,
+    and Desktop continues a turn its quit cut once it's in the list of the account it starts on, as it does one a limit
+    of the account left stopped (goes_on). A copy: the account left keeps its own, and of two copies of a session the one
+    active last stays, so the next switch back brings the work back. Archived ones stay. Returns how many went over, how
+    many of them a limit had stopped, and the ones that could not be written."""
+    source, target_folder = session_folder(current), session_folder(target)
+    if source is None or target_folder is None or source == target_folder or not source.is_dir():
+        return 0, 0, []
+    now = time.time() * 1000
+    opened = open_sessions()
+    going = []
+    for path in source.glob("local_*.json"):
+        try:
+            text = path.read_text()
+            record = json.loads(text)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("isArchived") is True:
+            continue
+        was_open = record.get("cliSessionId") in opened
+        if was_open or now - last_activity(record) <= SESSIONS_WINDOW_MS:
+            going.append((was_open, last_activity(record), path, text, record))
+    carried, going_on, failed = 0, 0, []
+    for _, activity, path, text, record in sorted(going, key=lambda one: one[:2], reverse=True)[:SESSIONS_CARRIED]:
+        there = target_folder / path.name
+        try:
+            kept = json.loads(there.read_text()) if there.exists() else None
+        except (OSError, ValueError):
+            # A copy Desktop can't read is Desktop's: left alone.
+            continue
+        if isinstance(kept, dict) and last_activity(kept) >= activity:
+            continue
+        copy_there = goes_on(record, now)
+        try:
+            target_folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_file(there, text if copy_there is record else json.dumps(copy_there))
+        except OSError as error:
+            failed.append(f"Not carried over, left as it was: the Code session {path.stem} ({error}).")
+            continue
+        carried += 1
+        going_on += copy_there is not record
+    return carried, going_on, failed
+
+
+def carry_over(current, target):
+    """Has the Code sessions of the account left go over to TARGET, and returns what there is to say of it. The switch is
+    done by then: whatever fails here is left as it was, and said."""
+    if not isinstance(current, str) or not UUID.fullmatch(current) or current == target:
+        return ""
+    try:
+        sessions, going_on, failed = carry_sessions(current, target)
+    except Exception as error:
+        return f"Not carried over, left as it was: Desktop's Code sessions ({error})."
+    alone = {0: "", 1: ", 1 a limit stopped goes on by itself"}.get(
+        going_on, f", {going_on} a limit stopped go on by themselves")
+    return "\n".join([f"Claude Desktop's Code sessions: {sessions} carried over{alone}."] * bool(sessions) + failed)
+
+
 def switch(account):
     if not UUID.fullmatch(account):
         raise Refused(2, f"{account} is not an account id.")
@@ -256,9 +405,15 @@ def switch(account):
     current = name(rows, config)
     if current is not None:
         save(rows, version, config, current)
-    if put_back(account, config, version):
-        return f"Claude Desktop is on {who}."
-    return f"Claude Desktop is signed out: sign in to it once as {who}, it follows the switch from then on."
+    # Signed out, Desktop has the list of the account it expects a sign-in to: the sessions a switch took there wait in it.
+    listed = current or config.get(ACCOUNT)
+    signed_in = put_back(account, config, version)
+    carried = carry_over(listed, account)
+    OPEN.unlink(missing_ok=True)
+    if signed_in:
+        return "\n".join(filter(None, [f"Claude Desktop is on {who}.", carried]))
+    return "\n".join(filter(None, [f"Claude Desktop is signed out: sign in to it once as {who}, it follows the switch "
+                                   "from then on.", carried]))
 
 
 def status():
@@ -282,6 +437,8 @@ def quit_desktop(seconds):
     if inside_desktop():
         print("This runs inside Claude Desktop: close it by hand.", file=sys.stderr)
         return 1
+    with contextlib.suppress(OSError):
+        note_open_sessions(pid)
     os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + seconds
     while running() is not None:

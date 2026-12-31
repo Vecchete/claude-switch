@@ -3,7 +3,7 @@
 The Windows 11 port of claude-switch. It is experimental: it runs on one Windows 11 machine, and a few things were
 never run there for real yet, see [Status](#status) and [Not verified yet](#not-verified-yet).
 
-The port does what the Linux version does as of commit 137c693: the accounts and
+The port does what the Linux version does as of 2026-12-31: the accounts and
 [gateway keys](../docs/gateway-keys.md), the long-lived tokens and their
 [backups](../docs/auto.md#a-long-lived-token-as-a-backup), the default model and the models of each account,
 [automatic switching](../docs/auto.md) with the waiter that brings a session back, and the
@@ -349,12 +349,10 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - A session counts as open while the process its file in `~/.claude/sessions` names runs and was created at
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.
-- The Code sessions Desktop had open when a switch closed it go over to the list of the next account, whatever
-  their age, and so do the others active in the last day. The conversation is the transcript of Claude Code, which
-  no account owns. A session the limit of the account left stopped goes on there by itself: its copy gets the mark
-  Desktop gives a turn that its quit cut, `interruptedByQuitAt`. At its next start Desktop opens such a session and
-  tells it to continue where it left off, for a day, on any claude.ai account (read in Desktop 20.3155.2, where a
-  flag of Anthropic can turn that off, and it was on for the test machine).
+- The Code sessions Desktop had open, which go over to [the list of the next account](../docs/desktop.md#the-code-sessions),
+  are the ones whose process is a program of Desktop by its path, where Linux looks for those that run under the
+  Desktop that holds the folder. That Desktop goes on with a session its quit cut was read in Desktop 20.3155.2,
+  where a flag of Anthropic can turn it off, and it was on for the test machine.
 - Windows ends Desktop within 2 seconds of asking it to close as an installer asks, at times before Desktop is
   done writing its settings: `config.json.journal` stays, which Desktop puts in `config.json` at its next
   start. A switch puts it there itself, by the rule Desktop has (read in Desktop 20.3155.2): the first line
@@ -381,15 +379,14 @@ several suites at once:
 | `windows/tests/test-wake.py` | `wake.py`, `claude-switch.py` and `usage.py` | 33 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` and `signin.py` | 106 passed |
 | `windows/tests/test-prompt.py` | `claude-switch.py` | 47 passed |
-| `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 116 passed |
+| `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 117 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
 | `windows/tests/test-install.ps1` | `install.ps1` | 41 passed |
 | `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 79 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 
-On the same day the suites of `windows/tests/run.sh`, those of the Linux version of commit 137c693 first, ran against
-the port in containers of Ubuntu 24.04 with no network, where it does what Linux does in place of what only Windows
-does:
+On the same day the suites of `windows/tests/run.sh`, those of the Linux version first, ran against the port in
+containers of Ubuntu 24.04 with no network, where it does what Linux does in place of what only Windows does:
 
 | Suite | Run against | Checks |
 |---|---|---|
@@ -404,7 +401,7 @@ does:
 | `tests/test-switch-desktop.sh` | `claude-switch.py` | 20 passed |
 | `tests/test-switch-chrome.py` | `claude-switch.py` and `chrome-host.py` | 11 passed |
 | `tests/test-chrome-host.py` | `chrome-host.py` | 57 passed |
-| `tests/test-desktop.py` | `desktop.py` | 60 passed |
+| `tests/test-desktop.py` | `desktop.py` | 78 passed |
 | `tests/test-protocol.py` | `claude-switch.py` and `usage.py` | 289 passed, 1 failed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 64 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 286 passed |
@@ -426,8 +423,8 @@ What fails there is what the port does another way:
 the gateway keys, of the models of an account, of automatic switching with its hook and its waiter, of Remote Control
 after a switch, of the list, of the Tab completion and of `install.ps1`. Each suite first runs with nothing broken, laid
 out the same way: one that can't run there would take every guard for caught. On 2026-12-29 all 416 were caught, 303 on
-the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04, and on 2026-12-31 the 42
-added since, 19 and 23. On a loaded machine the one that sends Esc too often can pass.
+the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04, and on 2026-12-31 the 43
+added since, 20 and 23, and the 5 whose text had moved. On a loaded machine the one that sends Esc too often can pass.
 
 `test-desktop.py` writes and reads the Local Storage of Desktop with its own code, after the formats of
 LevelDB, so a mistake of `localstorage.py` can't hide behind the same mistake in the test. On a copy of a

@@ -1157,6 +1157,15 @@ try:
     check("to B: the sessions that were open go along whatever their age, and no other old one", result.returncode == 0
           and {path.name for path in folder_b.glob("local_c-*.json")} == {"local_c-before.json", "local_c-open.json"})
     check("to B: the note of the open ones is used up", not noted.exists())
+    # Signed out, Desktop has the list of the account it expects a sign-in to, and what waits in it goes along too.
+    m.run("switch", ACCOUNT_A)
+    (m.store / ".desktop" / f"{ACCOUNT_B}.json").unlink()
+    signed_out = m.run("switch", ACCOUNT_B)
+    (folder_b / "local_c-waits.json").write_text(json.dumps({
+        "sessionId": "local_c-waits", "cliSessionId": "c-waits", "lastActivityAt": now_ms}))
+    m.run("switch", ACCOUNT_A)
+    check("to A from a Desktop signed out on B: the sessions waiting there go along",
+          "signed out" in signed_out.stdout and (folder_a / "local_c-waits.json").exists())
     # Its files still held by a process that outlives it: the quit says so.
     stand_in = m.hold("lock", m.desktop / "lockfile")
     lock = m.hold("exclusive", m.leveldb() / "LOCK")

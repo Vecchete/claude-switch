@@ -69,7 +69,7 @@ MUTANTS = [
     ("files-not-waited", "desktop", "desktop", "    while busy := busy_files():\n", "    while busy := []:\n"),
     # What goes over to the next account.
     ("nothing-carried", "desktop", "desktop",
-     "    carried = carry_over(current, account)\n", '    carried = ""\n'),
+     "    carried = carry_over(current, current or config.get(ACCOUNT), account)\n", '    carried = ""\n'),
     ("bypass-gate-carried", "desktop", "desktop",
      'NOT_CARRIED = ("bypassPermissions", "epitaxy-auto-", "perm-mode-ack", "ultrathinkAvailable", "autoResumeRateLimit")',
      'NOT_CARRIED = ("epitaxy-auto-", "perm-mode-ack", "ultrathinkAvailable", "autoResumeRateLimit")'),
@@ -164,10 +164,12 @@ MUTANTS = [
     # The Code sessions that go along: the open ones whatever their age, and one a limit stopped goes on by itself.
     ("open-sessions-left", "desktop", "desktop", "        if was_open or now - last_activity(record)",
      "        if now - last_activity(record)"),
-    ("open-sessions-unnoted", "desktop", "desktop", "            note_open_sessions()\n", "            pass\n"),
+    ("open-sessions-unnoted", "desktop", "desktop", "        note_open_sessions(pid)\n", "        pass\n"),
+    ("sessions-of-a-signed-out-left", "desktop", "desktop", "carry_over(current, current or config.get(ACCOUNT), account)",
+     "carry_over(current, current, account)"),
     ("closed-sessions-noted", "desktop", "desktop", '            if record.get("pid") in pids:\n', "            if True:\n"),
     ("terminal-sessions-noted", "desktop", "desktop",
-     '            if DESKTOP_PROGRAM.search(process.get("ExecutablePath") or "")}\n    found', "            }\n    found"),
+     '                if DESKTOP_PROGRAM.search(process.get("ExecutablePath") or "")}\n    else', "                }\n    else"),
     ("open-sessions-of-a-failed-switch-forgotten", "desktop", "desktop", "    found = open_sessions()\n",
      "    found = set()\n"),
     ("open-sessions-noted-for-good", "desktop", "desktop", "    OPEN.unlink(missing_ok=True)\n", ""),

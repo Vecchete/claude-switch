@@ -33,7 +33,7 @@ tests/run.sh switch keys     # some of them
 | `test-chrome-host.py` | `chrome-host` | The Chrome host, with a stand-in extension, a stand-in claude.ai and a cookie jar |
 | `test-switch-chrome.py` | `switch-chrome` | claude-switch driving the Chrome host, end to end |
 | `test-worker.mjs` | `worker` | The worker of the extension, with a stand-in `chrome` API |
-| `test-desktop.py` | `desktop` | `desktop.py`, with a Desktop folder, a cookie database and stand-in Desktop processes |
+| `test-desktop.py` | `desktop` | `desktop.py`, with a Desktop folder, a cookie database and stand-in Desktop processes, and the Code sessions that go over to the next account |
 | `test-switch-desktop.sh` | `switch-desktop` | claude-switch driving `desktop.py` |
 | `test-completion.sh` | `completion` | The bash completion, called directly and through readline in a real interactive bash |
 | `test-install.sh` | `install` | `install.sh`, with a stand-in `systemctl`, one that fails as where no systemd runs, a stand-in `apt-get` and `sudo` for the packages it installs where they're missing, the service of root under a scratch root, and `--remove`, which leaves the accounts and what is the user's |
