@@ -547,7 +547,7 @@ MUTANTS = [
      "        # A hold from before the 5-hour limit counted goes, so it doesn't come back if the limit stops counting.\n"
      "        HOLD.unlink(missing_ok=True)\n", "        pass\n"),
     ("auto-watch-without-session", "switch", "auto",
-     '        if arguments[1:] != ["--open"] and usage_helper("sessions")[0] != 0:\n',
+     '        if arguments[1:] != ["--open"] and not DESKTOP_LEFT.exists() and usage_helper("sessions")[0] != 0:\n',
      "        if False:\n"),
     ("auto-watch-when-off", "switch", "auto",
      "        if not auto_on() or helper_command(USAGE_HELPER) is None:\n"
@@ -748,7 +748,27 @@ MUTANTS = [
      "    if JSON:\n"
      "        # A Desktop restarted"),
     # Claude Desktop runs the hook of one of its Code sessions.
-    ("auto-desktop-kept-unsaid", "switch", "auto", "    if status == 6:\n        DESKTOP_KEPT = True\n", ""),
+    ("auto-desktop-kept-unsaid", "switch", "auto", "    if status == 6:\n        desktop_left()\n",
+     "    if status == 6:\n"),
+    # The watch brings a Desktop left behind along, once none of its sessions is in the middle of a turn, one time.
+    ("auto-desktop-left-behind", "switch", "auto", "        desktop_catches_up()\n        go_on_again()\n",
+     "        go_on_again()\n"),
+    ("auto-desktop-left-turn-cut", "switch", "auto", ' or is_key(active) or usage_helper("busy")[0] == 0:\n',
+     " or is_key(active):\n"),
+    ("auto-desktop-left-forgotten-on-a-key", "switch", "auto", ' or is_key(active) or usage_helper("busy")[0] == 0:\n',
+     ' or usage_helper("busy")[0] == 0:\n'),
+    ("auto-desktop-left-tried-again", "switch", "auto",
+     "        AUTO = False\n        DESKTOP_LEFT.unlink(missing_ok=True)\n", "        AUTO = False\n"),
+    ("auto-desktop-left-until-a-session-opens", "switch", "auto",
+     'if arguments[1:] != ["--open"] and not DESKTOP_LEFT.exists() and ', 'if arguments[1:] != ["--open"] and '),
+    ("auto-desktop-left-by-hand", "switch", "auto", '    if AUTO:\n        write_text(DESKTOP_LEFT, "")\n',
+     '    write_text(DESKTOP_LEFT, "")\n'),
+    ("auto-desktop-not-closed-unsaid", "switch", "auto",
+     '    if run(helper + ["quit"]) != 0:\n        desktop_left()\n', '    if run(helper + ["quit"]) != 0:\n'),
+    ("auto-desktop-not-switched-unsaid", "switch", "auto", "    if not moved:\n        desktop_left()\n", ""),
+    ("auto-desktop-already-there-said", "switch", "auto", "    elif moved:\n", "    else:\n"),
+    ("auto-desktop-follows-unsaid", "switch", "auto", "    if DESKTOP_KEPT and DESKTOP_LEFT.exists():\n",
+     "    if False:\n"),
     ("auto-desktop-session-woken", "switch", "auto",
      '    if helper is not None and run(helper + ["inside"]) == 0:\n', "    if False:\n"),
     ("auto-log-not-cut-by-the-hook", "switch", "auto",

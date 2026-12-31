@@ -1144,9 +1144,68 @@ try:
     check("a session of Desktop: Desktop left alone", calls() == "switch acct-a|inside|")
     check("a session of Desktop: not woken", result.returncode == 0 and result.stderr == ""
           and "it is not woken" in (store / ".auto.log").read_text(encoding="utf-8"))
-    check("a session of Desktop: the notification says how to bring Desktop along",
-          "Claude Desktop stays on its account: close it and run claude-switch a@example.com to bring it along."
-          in log("notify"))
+    check("a session of Desktop: the notification says Desktop follows",
+          "Claude Desktop follows within 5 minutes, once none of its sessions is working." in log("notify"))
+    # The watch runs outside Desktop and brings it along, once none of its Code sessions is in the middle of a turn:
+    # where only Desktop runs, every limit is met inside it, and it stayed on the account at its limit until someone
+    # closed it.
+    def desktop_session(status):
+        write(sessions / f"{os.getpid()}.json", {"pid": os.getpid(), "procStart": started_at_here(), "status": status,
+                                                 "kind": "interactive", "entrypoint": "claude-desktop"})
+
+    def watch_desktop(**extra):
+        """What the watch asks of the Desktop helper."""
+        for name in ("desktop", "notify"):
+            (state / name).unlink(missing_ok=True)
+        run("watch", **extra)
+        return calls()
+
+    # On Windows desktop.py says first whether its sign-in would take.
+    restarted = f"switch acct-a|{'ready acct-a|' if WINDOWS else ''}quit|switch acct-a|start|"
+    desktop_session("busy")
+    check("Desktop left behind: it waits for a session of Desktop in the middle of a turn", watch_desktop() == "")
+    desktop_session("idle")
+    check("Desktop left behind: the next watch restarts it on the account of the machine",
+          watch_desktop(FAKE_DESKTOP_SWITCH="3,0") == restarted
+          and "Claude Desktop follows to a@example.com" in log("notify") and marked("a@example.com"))
+    check("Desktop left behind: once", watch_desktop() == "")
+    # A restart ends its sessions, and none has to be open for the next try.
+    (sessions / f"{os.getpid()}.json").unlink()
+    (store / ".desktop-left").touch()
+    check("Desktop left behind: with no session open too", watch_desktop(FAKE_DESKTOP_SWITCH="3,5") == restarted
+          and "Claude Desktop is not on a@example.com" in log("notify"))
+    count = len(Server.requests)
+    check("no session open, and Desktop where it belongs: the watch does nothing",
+          watch_desktop() == "" and len(Server.requests) == count)
+    desktop_session("idle")
+    # Closed and switched by hand meanwhile: there is nothing to say.
+    (store / ".desktop-left").touch()
+    check("Desktop left behind: already where it belongs, nothing said",
+          watch_desktop() == "switch acct-a|" and log("notify") == "" and not (store / ".desktop-left").exists())
+    # One that can't follow then either is said, and not restarted every 5 minutes.
+    (store / ".desktop-left").touch()
+    check("Desktop left behind: it doesn't close, said", watch_desktop(FAKE_DESKTOP_SWITCH="3", FAKE_DESKTOP_QUIT="1")
+          == restarted.split("quit|")[0] + "quit|" and "Claude Desktop is not on a@example.com Close it and run "
+          "claude-switch a@example.com to bring it along." in log("notify"))
+    check("Desktop left behind: tried once", watch_desktop() == "")
+    # A switch typed in a session of Desktop turns automatic switching off, and leaves Desktop to whoever typed it.
+    by_hand("ultra")
+    run("a@example.com", FAKE_DESKTOP_SWITCH="6")
+    check("a switch by hand in a session of Desktop: nothing left for the watch",
+          marked("a@example.com") and not (store / ".desktop-left").exists())
+    (store / ".auto").touch()
+    # A key has no claude.ai account for Desktop to follow to: it waits for one.
+    write(store / "key_other.json", {"kind": "key", "name": "other", "env": {"ANTHROPIC_API_KEY": "O-secret"}})
+    (store / ".desktop-left").touch()
+    by_hand("other")
+    (store / ".order").write_text("key_other.json\n", encoding="utf-8")
+    check("Desktop left behind: nothing to follow to on a key", watch_desktop() == "" and marked("other")
+          and (store / ".desktop-left").exists())
+    (store / ".order").unlink()
+    (store / ".desktop-left").unlink()
+    by_hand("a@example.com")
+    (store / "key_other.json").unlink()
+    open_session()
 
     # Adding with automatic switching on: the new account ranks with the others at once, and between two accounts of
     # the same kind the one the machine is on stays until it runs out.

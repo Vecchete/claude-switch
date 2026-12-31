@@ -38,7 +38,7 @@ which go over to the next account.
 | Automatic switching | `claude-switch.py`, `usage.py`, `hook.py`, the scheduled task `claude-switch-watch` | By its logs it moved the test machine 7 times from December 7 to 15, 4 of them by the watch, 2 of those off an account at its weekly limit. On 2026-12-29 a real Claude Code 2.1.358 and 2.1.332 met a weekly limit on a scratch profile, in a console, against a stand-in of the Anthropic API: the machine was on the next account 1.4 to 1.7 seconds after the request, and the session went on there by itself within 3 seconds. `claude -p`, which ends its hook 0.13 to 0.22 seconds after it started it, moved the machine 24 times out of 24. On 2026-12-31 the watch moved the test machine off an account at its weekly limit again, once `claude plugin list` renewed the login in use |
 | The waiter of a session | `wake.py`, `usage.py` | A real session stopped at a limit with no account left: once one had room, the watch moved the machine and the session went on a second later, through its waiter. It ends with its session. On a scratch profile too |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | By the log of the test machine, claude.ai followed two switches with its tabs reloaded, and three were left for Chrome to take up at its next start |
-| Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet |
+| Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet. On 2026-12-31 the watch restarted a Desktop a switch had left behind on the account of the machine. Desktop asked for a new sign-in there: the one kept for the account was 20 days old |
 | Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. After a switch, the key that brings Remote Control back and the one that runs `/after-switch` are pressed in the console of each session, and a session that was given a name gets it back by a rename on claude.ai: with stand-in sessions in consoles of their own, and a stand-in endpoint. The offline profile above has no Remote Control, so neither key was pressed in a real session yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Renews the accounts not in use on the test machine every 4 hours since November 9 |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
@@ -353,9 +353,13 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.
 - A hook of a Code session of Claude Desktop runs inside Desktop, so an automatic switch there leaves Desktop
-  on its account, as a switch typed in such a session does, and the notification says how to bring it along.
-  That session isn't woken: it goes on with the login of Desktop, which only a restart of Desktop changes.
-  The watch runs outside Desktop and restarts it.
+  on its account, as a switch typed in such a session does. That session isn't woken: it goes on with the
+  login of Desktop, which only a restart of Desktop changes. The watch runs outside Desktop. It restarts it on
+  the account of the machine at its next run, within 5 minutes, once none of its Code sessions is in the
+  middle of a turn, with no session open too, and the notification of the switch says so. On Linux Desktop
+  waits for you to close it. The watch does the same for a Desktop that didn't close at a switch, or that
+  `desktop.py` couldn't switch. It tries once for each automatic switch, and a notification says whether
+  Desktop followed. `~/.claude-accounts/.desktop-left` is there until then.
 - In a hook, what the helpers of claude-switch say goes to `.auto.log` too. Windows hands a program its
   standard handles rather than the files Python writes to, so claude-switch gives them the log.
 - `usage.py` reads JSON as UTF-8 whatever the code page of Windows, and writes what it says in UTF-8, so a
@@ -411,6 +415,8 @@ What fails there is what the port does another way:
 
 - 4 checks of `tests/test-switch.sh`, `a switch that fails on the way` and three on claude.ai in Chrome that follow from
   it, have a stand-in `jq` fail, which the port never runs.
+- 1 check of `tests/test-auto.sh` looks for the notification that asks you to close Desktop yourself after a limit met in
+  one of its sessions, where the watch of the port brings Desktop along.
 - 2 checks of `tests/test-prompt.sh` read the line of keys below the list, where the port has `l` too, which signs the
   account chosen in again.
 - 1 check of `tests/test-protocol.py` looks for the `flock` process of a run that waits for the store, which the port
@@ -538,17 +544,19 @@ What a tester on Windows can still check:
    Control is back under the new account, and the Claude app show the name.
 7. In a session where Ctrl+X Ctrl+Q came too early and opened `Remote Control isn't connected.`, Esc should close it and
    Remote Control come back 15 seconds later. A session with a Monitor running should get both keys.
-8. With automatic switching on and a Code session of Desktop that has Remote Control on, let a better account have
+8. With automatic switching on, let a Code session of Desktop meet the weekly limit: within 5 minutes Desktop should
+   restart on the next account.
+9. With automatic switching on and a Code session of Desktop that has Remote Control on, let a better account have
    room: the machine should stay, say so once a day, and say what it waits for in `claude-switch auto`. It should move
    on once that session ends or the account in use runs out.
-9. Open `claude-switch` in Windows Terminal, in the console of Windows and in the terminal of an editor: Up and Down,
-   Shift, Alt and Ctrl with the arrows, `+` and `-`, both checkboxes, `a`, `r`, `d`, `l`, `q` and Esc. The block
-   should redraw in place, and the cursor show again at the end.
-10. Keep a real long-lived token of `claude setup-token` with `claude-switch key add NAME`, switch to it with a session
+10. Open `claude-switch` in Windows Terminal, in the console of Windows and in the terminal of an editor: Up and Down,
+    Shift, Alt and Ctrl with the arrows, `+` and `-`, both checkboxes, `a`, `r`, `d`, `l`, `q` and Esc. The block
+    should redraw in place, and the cursor show again at the end.
+11. Keep a real long-lived token of `claude setup-token` with `claude-switch key add NAME`, switch to it with a session
     open in Windows Terminal and check with `claude auth status` that the session follows, and that Claude Desktop
     stays on its account. Then `claude-switch backup NAME --of ACCOUNT` with the claude.ai account of the same
     subscription: the token should come right after that account in `claude-switch list`.
-11. Drive the port with a program that speaks the protocol: a `login start --method claude-ai --json` should answer the
+12. Drive the port with a program that speaks the protocol: a `login start --method claude-ai --json` should answer the
     link of a real `claude auth login`, with no browser opened and no console window, then take the code from
     `login input` and keep the account.
 

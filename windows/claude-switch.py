@@ -95,6 +95,9 @@ SWITCHED = STORE / ".switched"
 REMOTE = STORE / ".remote.json"
 # When each session was woken, one file per session.
 WOKEN = STORE / ".woken"
+# There while Claude Desktop is on the account an automatic switch left, until the next watch brings it along: see
+# desktop_catches_up.
+DESKTOP_LEFT = STORE / ".desktop-left"
 # What the automatic switches did and what claude-switch said meanwhile: a hook's stderr goes to Claude.
 AUTO_LOG = STORE / ".auto.log"
 # What the helpers keep of each claude.ai account, by its accountUuid: its session of claude.ai in Chrome, and its
@@ -2510,18 +2513,29 @@ def ask(question, seconds):
     return sys.stdin.readline().strip()
 
 
+def desktop_left():
+    """Claude Desktop stays on its account at this switch. One claude-switch makes by itself leaves a note of it, and
+    the next watch brings Desktop along."""
+    global DESKTOP_KEPT
+    DESKTOP_KEPT = True
+    if AUTO:
+        write_text(DESKTOP_LEFT, "")
+
+
 def desktop_switch(file, label):
     """Claude Desktop follows the switch, when it is installed. It must be closed for that, so an open one is
     restarted: on a switch claude-switch makes by itself, and on one typed in a terminal unless it says no. A Desktop
-    that runs this, through one of its Code sessions, stays on its account: desktop.py says so with 6, not 3."""
+    that runs this, through one of its Code sessions, stays on its account: desktop.py says so with 6, not 3. True once
+    an open one was restarted on FILE."""
     global DESKTOP_KEPT
     helper = None if DRY else helper_command(DESKTOP_HELPER)
     account = dig(load_or_none(file), "oauthAccount", "accountUuid") if helper else None
     if not account:
         return
+    DESKTOP_LEFT.unlink(missing_ok=True)
     status = run(helper + ["switch", account])
     if status == 6:
-        DESKTOP_KEPT = True
+        desktop_left()
         if JSON:
             warn("Claude Desktop stays on its account: it runs this, from one of its sessions.")
     if status != 3:
@@ -2545,12 +2559,16 @@ def desktop_switch(file, label):
               "to bring it along.")
         return
     if run(helper + ["quit"]) != 0:
+        desktop_left()
         warn("Claude Desktop didn't close, it stays on its account.")
         return
     # It was open before, so it opens again whatever the switch says.
-    run(helper + ["switch", account])
+    moved = run(helper + ["switch", account]) == 0
+    if not moved:
+        desktop_left()
     if run(helper + ["start"]) != 0:
         warn("Start Claude Desktop again by hand.")
+    return moved
 
 
 def remote_control_servers():
@@ -4008,8 +4026,12 @@ def route(apply=False):
     finally:
         AUTO = False
     print(f"Switched to {ROUTED_TO}: {ROUTED_WHY}.")
-    kept = (f" Claude Desktop stays on its account: close it and run claude-switch {quote(ROUTED_TO)} to bring it "
-            "along.") if DESKTOP_KEPT else ""
+    kept = ""
+    if DESKTOP_KEPT and DESKTOP_LEFT.exists():
+        kept = " Claude Desktop follows within 5 minutes, once none of its sessions is working."
+    elif DESKTOP_KEPT:
+        kept = (f" Claude Desktop stays on its account: close it and run claude-switch {quote(ROUTED_TO)} to bring it "
+                "along.")
     notify(f"Switched to {ROUTED_TO}", f"{ROUTED_WHY}.{kept}")
     return True
 
@@ -4048,7 +4070,36 @@ def cmd_watch(arguments):
     learn_models()
     route()
     if not ROUTED_TO:
+        desktop_catches_up()
         go_on_again()
+
+
+def desktop_catches_up():
+    """Brings Claude Desktop along after an automatic switch that left it behind, one a limit in a Code session of
+    Desktop made above all: the hook runs inside Desktop, which closing it would end, and where only Desktop runs every
+    limit is met there. The watch runs outside. It waits while a Code session of Desktop is in the middle of a turn, and
+    tries once for each such switch, so a Desktop that can't follow isn't restarted every 5 minutes. A key or a
+    long-lived token in use leaves Desktop where it is."""
+    global AUTO, DESKTOP_KEPT
+    active = active_file()
+    if DRY or not DESKTOP_LEFT.exists() or active is None or is_key(active) or usage_helper("busy")[0] == 0:
+        return
+    label = read_account(active).label
+    DESKTOP_KEPT = False
+    AUTO = True
+    try:
+        with to_log():
+            moved = desktop_switch(active, label)
+    finally:
+        AUTO = False
+        DESKTOP_LEFT.unlink(missing_ok=True)
+    if DESKTOP_KEPT:
+        print(f"Claude Desktop stays on its account, not {label}.")
+        notify(f"Claude Desktop is not on {label}",
+               f"Close it and run claude-switch {quote(label)} to bring it along.")
+    elif moved:
+        print(f"Claude Desktop follows to {label}.")
+        notify(f"Claude Desktop follows to {label}", "It stayed behind at the last switch.")
 
 
 def go_on_again():
@@ -6074,12 +6125,13 @@ def main(arguments):
     if first == "watch":
         # The task runs this every 5 minutes: nothing to do without automatic switching. With --open the caller says a
         # session is open that this user can't see: one another user runs for it. With none open, only the hooks of
-        # claude-switch come up to date, so the sessions that start next have their waiter.
+        # claude-switch come up to date, so the sessions that start next have their waiter. A Claude Desktop left behind
+        # counts as one: a restart ended its sessions.
         if arguments[1:] not in ([], ["--open"]):
             fail("usage", "Usage: claude-switch watch [--open]")
         if not auto_on() or helper_command(USAGE_HELPER) is None:
             return 0
-        if arguments[1:] != ["--open"] and usage_helper("sessions")[0] != 0:
+        if arguments[1:] != ["--open"] and not DESKTOP_LEFT.exists() and usage_helper("sessions")[0] != 0:
             if hook_in_settings() and not hook_current():
                 lock_store()
                 refresh_hooks()
