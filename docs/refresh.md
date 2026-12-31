@@ -1,8 +1,9 @@
 # Keeping the other accounts signed in
 
-The access token of a Claude Code login lasts about 8 hours. The active account is renewed by the
-running sessions, but an account that is not active has no session to renew it. `claude-switch refresh`
-does it in the background, so a switch never lands on an expired login.
+The access token of a Claude Code login lasts about 8 hours. The running sessions renew the login of the
+account in use, and claude-switch does [before it reads with it](#the-account-in-use). An account that is
+not active has no session to renew it. `claude-switch refresh` does it in the background, so a switch
+never lands on an expired login.
 
 ## The timer
 
@@ -43,6 +44,26 @@ it runs finishes, and the rotated login is kept.
 The active account is never refreshed here, because its login belongs to the running sessions and the
 stored copy is older than theirs. Gateway keys have no login to refresh, and Claude Desktop renews its
 own sign-in while it runs, see [desktop.md](desktop.md).
+
+## The account in use
+
+A running session renews the login of the account in use when it sends a request. Where none sends one
+for 8 hours, or where only Claude Desktop runs, which keeps a sign-in of its own, the access token runs
+out, and what the account has left can't be read anymore. So claude-switch renews that login itself
+before it reads: in `list`, in the list `claude-switch` opens and in `list --json --refresh`, and with
+[automatic switching](auto.md) in `auto`, the watch and the hook.
+
+`claude plugin list` renews it, on `~/.claude` itself, once the access token has less than 5 minutes left.
+It does so as a session that starts does, under the locks Claude Code takes itself and with no request to
+a model, so the sessions already open go on with the new login. The renewed login goes to its account too.
+A Ctrl+C doesn't cut the renewal, which would lose the login: claude-switch ends once claude has. One limit
+stays: `plugin list` waits 8 seconds for the sign-in server, where a session waits 30. A login whose answer
+takes longer is lost, and its account needs a new sign-in.
+
+When the login can't be renewed, offline for instance, claude-switch says so, and `LEFT` shows
+[when it was last read](auto.md#what-list-shows). When the server refuses it, the account is
+[signed out](#when-a-refresh-is-refused). A login file you can't write is left alone, as in a container
+that binds the one of its host read-only: a login renewed there would be lost for the host too.
 
 ## The end of a sign-in
 

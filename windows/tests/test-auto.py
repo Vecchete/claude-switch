@@ -2046,8 +2046,15 @@ try:
     before = len(claude_runs())
     run("list")
     check("list: a login in use with time left isn't renewed", len(claude_runs()) == before)
-    # Not renewed, offline say: said, and an old reading shows the time it's from, never as if it were read now.
+    # One that can't be written back would be used up all the same: claude asks for the new one first.
     live_expiry(now() - 60000)
+    credentials.chmod(stat.S_IREAD)
+    before = len(claude_runs())
+    result = run("list")
+    credentials.chmod(stat.S_IREAD | stat.S_IWRITE)
+    check("a login that can't be written back isn't renewed",
+          len(claude_runs()) == before and "a@example.com: its login wasn't renewed this time" in out(result))
+    # Not renewed, offline say: said, and an old reading shows the time it's from, never as if it were read now.
     result = run("watch", FAKE_MODE="offline")
     check("the login in use can't be renewed: the watch says so",
           "a@example.com: its login wasn't renewed this time, what it has left can't be read until it is" in out(result))

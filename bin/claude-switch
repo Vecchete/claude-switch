@@ -12,6 +12,7 @@
 # claude-switch-refresh timer runs at boot and every 4 hours. claude refreshes each of them in a
 # folder of its own where no session runs, and the rotated login comes back to its file. That renews
 # the login, not the sign-in: only a new sign-in moves the date a sign-in ends, so that is announced.
+# The sessions renew the login in use, and claude-switch does before it reads with it, see renew_live.
 #
 # claude.ai in Chrome follows a switch when the companion in ~/.local/share/claude-switch is installed:
 # its extension swaps the claude.ai session cookies, see chrome-host.py there. Claude Desktop follows too,
@@ -239,6 +240,10 @@ VERSION_FILE=$HOME/.local/share/claude-switch/version
 
 # A stored access token with less than this left is refreshed. The timer runs every 4 hours.
 REFRESH_AHEAD_MS=$((270 * 60 * 1000))
+# A live access token with less than this left is renewed before claude-switch reads with it. Claude Code renews none
+# with more left, the watch runs every 5 minutes, and usage.py reads with a token that has more than READABLE_MS left.
+RENEW_AHEAD_MS=$((5 * 60 * 1000))
+READABLE_MS=$((60 * 1000))
 # A sign-in that ends within this is announced.
 WARN_AHEAD_MS=$((3 * 24 * 3600 * 1000))
 # A sign-in that ends within this is reminded of by list, the prompt and a switch.
@@ -2606,6 +2611,19 @@ stub_claude() {
         timeout --foreground "$seconds" claude "$@") </dev/null >> "$stub/.out" 2>&1 9>&- || true
 }
 
+# Runs claude on the live login, ~/.claude itself, as a session that starts there does: no update, no extra traffic, no
+# connectors, and nothing of a calling Claude Code session or an API key in place of the login. In a session of its own,
+# so that a Ctrl+C in the terminal, or one that closes, reaches this run alone, which waits for claude to end: stopped
+# between its request for a new login and the answer, claude has used the old one up. SECONDS ARGS...
+live_claude() {
+    local seconds=$1
+    shift
+    claude_env
+    (cd "$HOME" && exec env "${CLEAN_ENV[@]}" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+        ENABLE_CLAUDEAI_MCP_SERVERS=false setsid -w timeout "$seconds" claude "$@") </dev/null >/dev/null 2>&1 \
+        3>&- 7>&- 9>&- || true
+}
+
 # Brings the login claude left in STUB back to its account, or says why not. Only while the account
 # still holds the tokens STUB started from: a folder left by a killed run may be older than the store.
 finish_stub() {
@@ -2680,6 +2698,42 @@ refresh_account() {
     fi
     finish_stub "$STUB"
     STUB=""
+}
+
+# The sessions that run on the live login renew it with their requests, and the refresh leaves it to them. Where none
+# sends one, as where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out after about
+# 8 hours, and what its account has left can't be read anymore: automatic switching would stay on it whatever that is,
+# and the list would show an old reading as if it were new. So before either reads, claude plugin list renews a live
+# login with less than RENEW_AHEAD_MS left, as a session that starts does, under the locks Claude Code takes itself, and
+# the renewed login goes to its account. Claude Code empties the tokens of a login the server refused: its account is
+# marked signed out, as the refresh marks one, so a switch never puts it back. With quiet, a login renewed isn't said.
+#
+# claude auth status renews a login only in a run that does the migrations of Claude Code, on a new profile, as the
+# folder of a refresh is. On any other it leaves one that ran out as it is, and exits 0. Of the commands that renew it
+# there with no request to a model, plugin list waits longest for a slow sign-in server, 8 seconds. mcp list and doctor
+# end after 2 with the renewal under way, which uses up the login (2.1.355 and 2.1.358, in a container on 2026-12-31).
+# [quiet]
+renew_live() {
+    local quiet=${1:-} file expires left
+    expires=$(jq -r '.claudeAiOauth.expiresAt // 0' "$CREDENTIALS" 2>/dev/null) || return 0
+    [ "${expires:-0}" -gt 0 ] && [ $((expires - $(date_ms))) -le "$RENEW_AHEAD_MS" ] || return 0
+    file=$(live_file) && [ "$(active_file || true)" = "$file" ] || return 0
+    # One that can't be written back, as a container binds the login of its host read-only, would be used up for all.
+    [ ! -w "$CREDENTIALS" ] || live_claude 60 plugin list
+    read_account "$file"
+    if ended_file >/dev/null; then
+        mark_signed_out "$file"
+        printf '%s: the login was refused, sign in again: %s\n' "$LABEL" "$(login_hint)"
+    # A login that is gone, one a later claude keeps elsewhere say, was refused by nobody.
+    elif live_file >/dev/null; then
+        left=$(($(jq -r '.claudeAiOauth.expiresAt // 0' "$CREDENTIALS") - $(date_ms)))
+        if [ "$left" -gt "$RENEW_AHEAD_MS" ]; then
+            save_live
+            [ -n "$quiet" ] || printf '%s: refreshed, access token good for %s\n' "$LABEL" "$(hours "$left")"
+        elif [ "$left" -le "$READABLE_MS" ]; then
+            printf "%s: its login wasn't renewed this time, what it has left can't be read until it is\n" "$LABEL"
+        fi
+    fi
 }
 
 # When the time MS comes, in days of the calendar here: today, tomorrow or in N days. From noon to noon,
@@ -3308,6 +3362,7 @@ auto_status() {
         read_account "$held"
         printf '%s was chosen by hand, it stays until it runs out.\n' "$LABEL"
     fi
+    renew_live
     "$USAGE_HELPER" read --timeout 5 ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null || true
     active=$(active_file || true)
     if best=$("$USAGE_HELPER" best ${active:+--active "$active"} --order "$(auto_order | tr ' ' ,)" \
@@ -3359,6 +3414,7 @@ route() {
     ROUTED_TO="" ROUTED_WHY="" ROUTED_HELD=""
     # A group without an account has nothing to go to, and nothing to say about it.
     [ "${#GROUP_FILES[@]}" -gt 0 ] || return 1
+    renew_live
     active=$(active_file || true)
     # Younger than the 5 minutes between two runs of the timer, so each run reads.
     "$USAGE_HELPER" read --max-age 240 --timeout 10 ${GROUP_FILES[@]+"${GROUP_FILES[@]}"} 2>/dev/null || true
@@ -3650,6 +3706,7 @@ read_left() {
 cmd_list() {
     local file live marker group count email backed index name_width=28 email_width=36 plan_width=6
     local labels=() emails=() plans=() ends=()
+    renew_live quiet
     live=$(active_file || true)
     read_left
     ordered_accounts
@@ -3951,6 +4008,7 @@ menu_refresh() {
     save_live_key
     keep_unkept_key
     keep_live_token
+    renew_live quiet
     unlock_store
     # An account added, deleted or kept since, by a command of the prompt or another run, and the group the machine
     # went to.
@@ -4284,6 +4342,7 @@ cmd_list_json() {
     done
     [ "${#groups[@]}" -gt 0 ] || groups=("$ACTIVE_GROUP")
     [ -x "$USAGE_HELPER" ] || die "usage.py is not in ~/.local/share/claude-switch, run install.sh first."
+    [ -z "$refresh" ] || renew_live quiet
     for group in "${groups[@]}"; do
         use_group "$group"
         if [ -n "$refresh" ] && [ "${#GROUP_FILES[@]}" -gt 0 ]; then

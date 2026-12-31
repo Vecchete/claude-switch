@@ -244,6 +244,13 @@ an access token that ran out and waits for the background refresh, or no answer 
 Each reading says why in `~/.claude-accounts/.usage/<account>.json`, in `error`. A reading is tried again
 5 minutes later.
 
+### `its login wasn't renewed this time, what it has left can't be read until it is`
+
+The access token of the account in use ran out, and Claude Code couldn't renew it: no network, or a sign-in
+server that doesn't answer. `LEFT` then ends with the time of the last reading, `17% until Fri 22:00, read
+30/12 00:25`, once that's more than an hour ago. The next `list` or the next check tries again, see
+[refresh.md](refresh.md#the-account-in-use).
+
 ### `LEFT` shows `not readable`
 
 The account is an Anthropic API key. No API gives out the credit such a key has left: the Billing page of

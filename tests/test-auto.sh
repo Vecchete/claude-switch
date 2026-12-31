@@ -1442,5 +1442,166 @@ check "...and own keeps no copy of p1" \
     '[ "$(jq -s "[.[] | select(.env.ANTHROPIC_AUTH_TOKEN == \"P1-secret\")] | length" "$STORE"/*.json)" = 1 ]'
 close_session
 
+# The login in use is renewed by the sessions that run on it, and the refresh leaves it to them. Where none sends a
+# request, as where only Claude Desktop runs, which keeps a sign-in of its own, its access token runs out, and what its
+# account has left can't be read anymore: a machine went back to an account at its weekly limit that way, by a reading
+# 29 hours old (2026-12-31). So claude-switch renews it before it reads, with claude plugin list on the live login
+# itself, as a session that starts does. claude auth status renews none there, where the migrations of Claude Code are
+# done.
+export HOME=$T/home-renew
+SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+mkdir -p "$HOME/.claude/sessions" "$STORE" "$SHARE"
+chmod 700 "$STORE"
+cp "$USAGE_PY" "$SHARE/usage.py"
+cp "$HERE/fake-desktop.sh" "$SHARE/desktop.py"
+cp "$HERE/fake-claude.sh" "$T/bin/claude-renews"
+chmod +x "$SHARE/usage.py" "$SHARE/desktop.py" "$T/bin/claude-renews"
+export REAL_CLAUDE=$T/bin/claude-renews
+printf '{}\n' > "$SETTINGS"
+LOGIN=$HOME/.claude/.credentials.json R=r@example.com_org-r-00
+jq -n '{claudeAiOauth: {accessToken: "R-token", refreshToken: "R-refresh", expiresAt: 4102444800000,
+        refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$LOGIN"
+jq -n '{oauthAccount: {emailAddress: "r@example.com", accountUuid: "acct-r", organizationUuid: "org-r-0000",
+        organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"}, hasCompletedOnboarding: true,
+        migrationVersion: 15}' > "$HOME/.claude.json"
+jq -n --arg base "http://127.0.0.1:$PORT/gw7" '{kind: "key", name: "gw7", env: {ANTHROPIC_AUTH_TOKEN: "G7-secret",
+        ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_gw7.json"
+chmod 600 "$LOGIN" "$HOME/.claude.json" "$STORE"/*.json
+answer /api/oauth/usage R-token 200 "$(week 60 $(($(now) + 3 * DAY)) 10)"
+answer /key/info G7-secret 200 "$(budget 1 $(($(now) + 10 * DAY)))"
+# The access token of the login in use good for MS more, or run out MS ago when negative. asked says what claude is
+# asked to do from then on. MS
+expires_in() {
+    jq --argjson at $(($(now) + $1)) '.claudeAiOauth.expiresAt = $at' "$LOGIN" > "$T/c" && cat "$T/c" > "$LOGIN"
+    : > "$T/calls"
+}
+asked() { sed 's/.*|args=//' "$T/calls"; }
+stored() { jq -r .login.claudeAiOauth.accessToken "$STORE/$R.json"; }
+# The reading of the account from MS ago, and the last try that failed long ago, so the next one reads again. MS
+read_ago() {
+    jq --argjson at $(($(now) - $1)) '.at = $at | .errorAt = 0' "$STORE/.usage/$R.json" > "$T/r" \
+        && mv "$T/r" "$STORE/.usage/$R.json"
+}
+# NEXT is the access token the next renewal gives, whose week is used up to PERCENT. PERCENT
+renewed_next() {
+    NEXT=acc-$(($(cat "$T/n" 2>/dev/null || echo 0) + 1))
+    answer /api/oauth/usage "$NEXT" 200 "$(week "$1" $(($(now) + 3 * DAY)) 10)"
+    read_ago $((29 * 3600000))
+}
+"$SCRIPT" auto order max > /dev/null 2>&1
+"$SCRIPT" list > /dev/null 2>&1
+expires_in -60000
+renewed_next 100
+ANTHROPIC_API_KEY=leak CLAUDECODE=1 "$SCRIPT" auto on > "$T/out" 2>&1
+check "the login in use ran out: auto on renews it first, with claude plugin list on the live login itself" \
+    '[ "$(asked)" = "[plugin][list]" ] && grep -qF "|cfg=|cwd=$HOME|" "$T/calls"'
+check "the login in use ran out: no update, no extra traffic, no connectors, no API key, nothing of a calling session" \
+    'grep -qF "|noupd=1|quiet=1|connectors=false|apikey=|claudeenv=0|" "$T/calls"'
+check "the login in use ran out: the renewed login goes to its account" '[ "$(stored)" = "$NEXT" ]'
+check "the login in use ran out: read with it, the machine leaves the account at its limit" \
+    'marked gw7 && grep -q "^r@example.com: refreshed, access token good for " "$T/out" \
+    && grep -q "^Switched to gw7: r@example.com reached its weekly limit, until " "$T/out"'
+# A gateway key in use leaves the login beside it as it is.
+expires_in -60000
+"$SCRIPT" auto > "$T/out" 2>&1
+check "a gateway key in use: the login beside it isn't renewed" '[ -z "$(asked)" ]'
+# With room again the machine stays on it.
+renewed_next 60
+by_hand r@example.com
+open_session
+"$SCRIPT" watch > "$T/out" 2>&1
+check "the watch: the login in use renewed first, and the machine stays on the account with room" \
+    '[ "$(asked)" = "[plugin][list]" ] && [ "$(stored)" = "$NEXT" ] && marked r@example.com'
+expires_in 600000
+"$SCRIPT" watch > "$T/out" 2>&1
+check "the login in use has 10 minutes left: not renewed" '[ -z "$(asked)" ]'
+expires_in 120000
+renewed_next 60
+"$SCRIPT" watch > "$T/out" 2>&1
+check "the login in use has less than 5 minutes left: renewed before the watch reads" \
+    '[ "$(asked)" = "[plugin][list]" ] && [ "$(stored)" = "$NEXT" ]'
+expires_in 0
+jq 'del(.claudeAiOauth.expiresAt)' "$LOGIN" > "$T/c" && cat "$T/c" > "$LOGIN"
+"$SCRIPT" auto > "$T/out" 2>&1
+check "a login that says no end: not renewed" '[ -z "$(asked)" ]'
+expires_in -60000
+renewed_next 60
+"$SCRIPT" auto > "$T/out" 2>&1
+check "auto: the login in use renewed before it says the best account" \
+    '[ "$(asked)" = "[plugin][list]" ] && grep -q "^r@example.com: refreshed, access token good for " "$T/out" \
+    && grep -q "^The best account with room now is r@example.com.$" "$T/out"'
+# list, its prompt and list --json --refresh show what the account has left now, not what it had before.
+for command in list prompt "list --json --refresh"; do
+    expires_in -3600000
+    renewed_next 88
+    if [ "$command" = prompt ]; then
+        printf 'q\n' | script -qfc "$SCRIPT" /dev/null > "$T/out" 2>&1
+    else
+        "$SCRIPT" $command > "$T/out" 2>&1
+    fi
+    check "$command: the login in use renewed first, so it shows what the account has left now" \
+        '[ "$(asked)" = "[plugin][list]" ] && grep -aqE "12% (left )?until " "$T/out" && ! grep -aq "refreshed" "$T/out" \
+        && [ "$(stored)" = "$NEXT" ]'
+done
+: > "$T/calls"
+"$SCRIPT" list > /dev/null 2>&1
+check "list: a login in use with time left isn't renewed" '[ -z "$(asked)" ]'
+expires_in -60000
+"$SCRIPT" list --json > "$T/out" 2>/dev/null
+check "list --json alone reads nothing, so it renews nothing" '[ -z "$(asked)" ] && jq -e .ok "$T/out"'
+"$SCRIPT" auto on --dry-run --json > "$T/out" 2>/dev/null
+check "a dry run renews nothing" '[ -z "$(asked)" ] && jq -e .ok "$T/out" && [ "$(live_access)" = "$NEXT" ]'
+# One that can't be written back, as a container binds the login of its host read-only, would be used up for all.
+chmod 400 "$LOGIN"
+"$SCRIPT" list > "$T/out" 2>&1
+check "a login that can't be written back isn't renewed" '[ -z "$(asked)" ] && grep -q "^\* r@example.com " "$T/out"'
+chmod 600 "$LOGIN"
+# Not renewed, offline say: said, and an old reading shows the time it's from, never as if it were read now.
+FAKE_MODE=offline "$SCRIPT" watch > "$T/out" 2>&1
+check "the login in use can't be renewed: the watch says so" \
+    'grep -qx "r@example.com: its login wasn.t renewed this time, what it has left can.t be read until it is" "$T/out"'
+# What LEFT shows for the account by a reading from MS ago that can't be renewed. MS
+left_by() {
+    read_ago "$1"
+    FAKE_MODE=offline "$SCRIPT" list 2>/dev/null | sed -n 's/^\* r@example.com .* \(12% until .*\)$/\1/p'
+}
+LEFT=$(left_by $((30 * 3600000)))
+TAKEN=$(date -d "30 hours ago" +%d/%m)
+check "list: a reading more than an hour old shows the time it's from" \
+    '[[ $LEFT =~ ^12%\ until\ [A-Z][a-z]{2}\ [0-9]{2}:[0-9]{2},\ read\ $TAKEN\ [0-9]{2}:[0-9]{2}$ ]]'
+LEFT=$(left_by 1800000)
+check "list: a reading of the last hour shows as it is" '[[ $LEFT =~ ^12%\ until\ [A-Z][a-z]{2}\ [0-9]{2}:[0-9]{2}$ ]]'
+# claude stopped between its request for a new login and the answer has used the old one up, and the account would be
+# signed out: a terminal that closes, as a Ctrl+C there, reaches claude-switch and never the claude it waits for.
+expires_in -60000
+renewed_next 60
+FAKE_DELAY=2 setsid "$SCRIPT" list > "$T/out" 2>&1 &
+PID=$!
+for _ in $(seq 200); do [ ! -s "$T/calls" ] || break; sleep 0.05; done
+kill -HUP -- -"$PID"
+wait "$PID"
+rc=$?
+check "the terminal closes while the login in use is renewed: claude finishes, and the next run keeps the new login" \
+    '[ "$rc" -ne 0 ] && [ "$(live_access)" = "$NEXT" ] && marked r@example.com && [ "$(stored)" = "$NEXT" ]'
+# Refused: claude empties the tokens. The account is marked signed out, said with the command that signs it in again,
+# and automatic switching goes on to another account.
+expires_in -60000
+: > "$T/notify"
+FAKE_MODE=dead "$SCRIPT" watch > "$T/out" 2>&1
+check "the login in use refused: its account marked signed out, said with the command" \
+    '[ "$(jq -r .dead "$STORE/$R.json")" != null ] \
+    && grep -qx "r@example.com: the login was refused, sign in again: claude-switch login r@example.com" "$T/out" \
+    && grep -q "Claude account r@example.com is signed out Sign in again: claude-switch login r@example.com" "$T/notify"'
+check "the login in use refused: the machine goes on to another account" 'marked gw7'
+# A claude that keeps the login elsewhere takes it out of the file: nobody refused it.
+jq 'del(.dead)' "$STORE/$R.json" > "$T/r" && cat "$T/r" > "$STORE/$R.json"
+jq .login "$T/r" > "$LOGIN"
+by_hand r@example.com
+expires_in -60000
+FAKE_MODE=moved "$SCRIPT" watch > "$T/out" 2>&1
+check "the login in use gone from the file: not marked signed out" \
+    '[ "$(asked)" = "[plugin][list]" ] && [ "$(jq -r .dead "$STORE/$R.json")" = null ] && ! grep -q refused "$T/out"'
+close_session
+
 printf '%d passed, %d failed\n' "$passes" "$fails"
 [ "$fails" -eq 0 ]

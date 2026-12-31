@@ -364,10 +364,11 @@ gateway. Anthropic doesn't document the usage endpoint and refuses frequent call
 minutes per account while the watch runs, a full account too, since a limit reset can give it room before its
 reset time. `list` and the prompt read it again when the last reading is older than 5 minutes. A long-lived token
 is read as often, and each reading counts a few tokens of input against its subscription, about 30 on Claude
-Haiku. A limit used up answers `429` with the same headers, which are read too. An access token that ran out is
-left to the background refresh. A reading that fails keeps what was known. A long-lived token the API refuses,
-revoked, past its year or of a plan that ended, is never chosen until a reading takes it again: `claude-switch
-key renew NAME` gives it a new one.
+Haiku. A limit used up answers `429` with the same headers, which are read too. When the access token of the
+account in use ran out, its login is [renewed first](refresh.md#the-account-in-use). The other accounts are left to
+the background refresh. A reading that fails keeps what was known. A long-lived token the API refuses, revoked, past
+its year or of a plan that ended, is never chosen until a reading takes it again: `claude-switch key renew NAME`
+gives it a new one.
 
 ## What list shows
 
@@ -377,6 +378,7 @@ key renew NAME` gives it a new one.
 |---|---|
 | `49% until Fri 22:00` | 49% of the week is left, and the week resets on Friday at 22:00 |
 | `none until Fri 22:00` | The week is used up until then |
+| `17% until Fri 22:00, read 30/12 00:25` | The account can't be read now. This is what it had left when it last was, more than an hour ago |
 | `$21.80 until 01/12` | What the gateway budget has left, a temporary increase included, and when it resets |
 | `no limit` | The gateway key has no budget |
 | `refused until 17:20` | A session met a limit of this account, which waits until then |

@@ -367,7 +367,8 @@ details.
 The access token of an account lasts about 8 hours, and an account that is not active has no session to
 renew it. The `claude-switch-refresh` timer runs `claude-switch refresh` 2 and 15 minutes after boot,
 then every 4 hours, and renews the logins close to expiring. It never touches the active account, which
-belongs to the running sessions.
+belongs to the running sessions. Where none renewed that one, claude-switch does before it reads what the
+account has left.
 
 A sign-in lasts about 28 days, and only a new sign-in moves its end. From 7 days before, `list`, the
 prompt and every switch say when it ends, with the command that renews it:

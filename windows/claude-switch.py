@@ -3059,7 +3059,9 @@ def stub_claude(stub, seconds, *arguments):
 def live_claude(seconds, *arguments):
     """Runs claude on the live login, ~/.claude itself, as a session that starts there does: no update, no extra
     traffic, no connectors, and nothing of a calling Claude Code session or an API key in place of the login. A stop
-    waits for claude to end, so a login it is writing is kept. In a dry run it renews no login."""
+    waits for claude to end, so a login it is writing is kept, and never reaches claude itself, which has a session of
+    its own, or no console on Windows: stopped between its request for a new login and the answer, claude has used the
+    old one up. In a dry run it renews no login."""
     if DRY:
         return
     env = dict(claude_env(), DISABLE_AUTOUPDATER="1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
@@ -3067,7 +3069,8 @@ def live_claude(seconds, *arguments):
     with stops_deferred():
         try:
             process = subprocess.Popen([claude(), *arguments], cwd=HOME, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+                                       start_new_session=True)
         except OSError:
             return
         try:
@@ -3177,17 +3180,18 @@ def renew_live(quiet=False):
 
     claude auth status renews a login only in a run that does the migrations of Claude Code: on a new profile, as the
     folder of a refresh is, or on one whose migrationVersion another version wrote. Anywhere else it leaves a login that
-    ran out as it is, and exits 0. Of the commands that renew it there with no request to a model, plugin list alone
-    always waits for a slow sign-in server. mcp list and doctor end after 2 seconds with the renewal under way, which
-    can use up the login, and so does -p with a slash command in 2.1.332 (2.1.332 and 2.1.358, on the PC on
-    2026-12-31)."""
+    ran out as it is, and exits 0. Of the commands that renew it there with no request to a model, plugin list waits
+    longest for a slow sign-in server, 8 seconds. mcp list and doctor end after 2 with the renewal under way, which uses
+    up the login, and so does -p with a slash command in 2.1.332 (2.1.332 and 2.1.358, on the PC on 2026-12-31)."""
     file = live_file()
     if file is None or active_file() != file:
         return
     expires = number(dig(load_or_none(CREDENTIALS), "claudeAiOauth", "expiresAt"))
     if expires <= 0 or expires - now_ms() > RENEW_AHEAD_MS:
         return
-    live_claude(CLAUDE_SECONDS, "plugin", "list")
+    # One that can't be written back, as a container binds the login of its host read-only, would be used up for all.
+    if os.access(CREDENTIALS, os.W_OK):
+        live_claude(CLAUDE_SECONDS, "plugin", "list")
     login = dig(load_or_none(CREDENTIALS), "claudeAiOauth")
     # A login that is gone, one a later claude keeps elsewhere say, was refused by nobody.
     if not isinstance(login, dict):

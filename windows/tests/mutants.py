@@ -852,6 +852,8 @@ MUTANTS = [
     # 2026-12-31 an account at its limit had 17% left by a reading 29 hours old, and the machine went back to it.
     ("auto-live-login-status-alone", "switch", "auto", '    live_claude(CLAUDE_SECONDS, "plugin", "list")\n',
      '    live_claude(CLAUDE_SECONDS, "auth", "status")\n'),
+    ("auto-read-only-login-renewed", "switch", "auto", "    if os.access(CREDENTIALS, os.W_OK):\n        live_claude(",
+     "    if True:\n        live_claude("),
     ("auto-login-not-renewed-unsaid", "switch", "auto", "    elif left <= READABLE_MS:\n", "    elif False:\n"),
     ("list-reads-a-stale-login", "switch", "auto", "    renew_live(quiet=True)\n    live = active_file()\n",
      "    live = active_file()\n"),

@@ -30,7 +30,8 @@ budget that resets before one that doesn't, credit nobody can read last.
     usage.py read [--max-age S] [--timeout S] FILE...
                                           read again the accounts whose reading is older than S seconds (300), a
                                           full one too: a limit reset can give it room before its reset time
-    usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each
+    usage.py left [--five-hour] FILE...   FILE, a tab and what it has left, one line each, with the time of a reading
+                                          more than an hour old where the account can't be read now
     usage.py order [--active FILE] [--order KIND,...] [--saved PATH] FILE...
                                           the accounts in the order the best one is taken from, one a line
     usage.py best [--hold FILE] [--active FILE] [--order KIND,...] [--saved PATH] [--five-hour] FILE...
@@ -171,6 +172,8 @@ KINDS = ("ultra", "key", "max")
 MINUTE = 60 * 1000
 HOLDS = {"limit": 15 * MINUTE, "rate": 5 * MINUTE, "credit": 24 * 60 * MINUTE, "budget": 60 * MINUTE,
          "sign-in": 60 * MINUTE, "closed": 24 * 60 * MINUTE}
+# LEFT shows when a reading older than this was taken, once the account can't be read.
+OLD_READING = 60 * MINUTE
 # How Claude Code names an error its account caused, as its StopFailure hook does, and how a gateway or the API says
 # that a budget is spent, which comes under another name. budget_tokens are those of the thinking.
 ACCOUNT_ERRORS = ("rate_limit", "billing_error", "authentication_failed", "oauth_org_not_allowed", "account_on_hold")
@@ -1158,11 +1161,24 @@ def left_text(file, account, now, window=False):
     return f"{text} until {when(weekly['resets'])}" if weekly.get("resets") else text
 
 
+def old_reading(file, account, now):
+    """", read 30/12 00:25" for what LEFT shows from a reading more than an hour old, where the last try failed: what
+    the account has left can't be read now, and what it had then must not pass for it. "" for any other."""
+    reading = load(reading_path(file)) or {}
+    at = reading.get("at")
+    if not reading.get("error") or not at or now - at <= OLD_READING \
+            or signed_out(account, now, reading) or refused_until(file, now):
+        return ""
+    taken = datetime.datetime.fromtimestamp(at / 1000)
+    return taken.strftime(", read %H:%M" if taken.date() == datetime.date.today() else ", read %d/%m %H:%M")
+
+
 def command_left(arguments):
     now = now_ms()
     for file in arguments.files:
         account = load(file)
-        print(f"{file}\t{left_text(file, account, now, arguments.five_hour) if account else '-'}")
+        text = left_text(file, account, now, arguments.five_hour) if account else "-"
+        print(f"{file}\t{text}{old_reading(file, account, now) if text != '-' else ''}")
     return 0
 
 

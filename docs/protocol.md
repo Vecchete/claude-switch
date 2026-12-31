@@ -179,8 +179,9 @@ so.
 | `.reading` | when the limits were read, from where, and the last error |
 | `.facts[]` | details, each with `value`, text, or `at`, a moment: `Sign-in ends` of a claude.ai account, `Valid until` of a long-lived token, a year after claude-switch kept it, or after its file last changed for one an older claude-switch kept, `Gateway` of a gateway key |
 
-`--refresh` reads the accounts again first, the ones whose last reading is older than 5 minutes. Without it `list`
-answers from the readings kept, and reads nothing.
+`--refresh` reads the accounts again first, the ones whose last reading is older than 5 minutes, and before that
+[renews the login in use](refresh.md#the-account-in-use) when its access token ran out. Without it `list` answers from
+the readings kept, and reads nothing.
 
 ## `add`
 

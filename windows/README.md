@@ -321,17 +321,11 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - The watch is the scheduled task `claude-switch-watch`, every 5 minutes, and a run lasts 5 minutes at
   most. `install.ps1` registers it turned off unless automatic switching is on, and `claude-switch auto on`
   and `off` turn it on and off with `schtasks`.
-- Before automatic switching reads what each account has left, in `auto`, `auto on`, the watch and the
-  hook, and before `list`, its prompt and `list --json --refresh` do, the port renews the login the machine
-  is on when its access token has less than 5 minutes left. `claude plugin list` runs on
-  `%USERPROFILE%\.claude` itself, as a session that starts there does, under the locks Claude Code takes
-  itself, and the renewed login goes to its account. The Linux version leaves that login to the sessions
-  that run on it, and so does the refresh of the port. But where only Claude Desktop runs, which keeps a
-  sign-in of its own, no session runs on it: its access token runs out within 8 hours, and what its account
-  has left can't be read anymore. On 2026-12-07 that kept a machine on an account at its limit, with a
-  reading 12 days old, until a switch by hand. A login the server refused comes back with its tokens
-  emptied: its account is marked signed out, as the refresh marks one, so automatic switching goes on to
-  another account and never puts it back.
+- The login the machine is on is renewed before claude-switch reads with it, as on Linux, see
+  [refresh.md](../docs/refresh.md#the-account-in-use). The port did so first, since only Claude Desktop runs on the
+  test machine: on 2026-12-07 automatic switching kept it on an account at its limit, with a reading 12 days old,
+  until a switch by hand. claude has no console there, so a Ctrl+C never reaches it, where Linux gives it a session
+  of its own.
 - It was `claude auth status` until 2026-12-31. That one renews a login only in a run that does the migrations of
   Claude Code: on a new profile, as the folder of a refresh is, or on one whose `migrationVersion` in
   `.claude.json` another version wrote. Anywhere else it leaves a login that ran out as it is and exits 0, so the
@@ -340,8 +334,6 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   model, and waits for a server that takes 8 seconds to answer. `mcp list` and `doctor` end after 2 seconds with
   the renewal under way, which can use up the login, and so does `-p` with a slash command in 2.1.332. When the
   login can't be renewed, the watch says so in `.task.log`.
-- `LEFT` says when a reading more than an hour old was taken, once the account can't be read anymore:
-  `17% until Sun 21:00, read 30/12 00:25`. `list --json` has it in `reading`, as on Linux.
 - With the 5-hour limit counted, a session nothing can reach with Remote Control on doesn't hold a move to a
   better account back: Remote Control goes from it, and the notification names it. The machine goes back to a Max
   once its 5 hours are back that way, where a wait would keep it on an Ultra for the rest of its week, as it did on
@@ -375,7 +367,7 @@ several suites at once:
 | `windows/tests/test-switch.py` | `claude-switch.py` | 69 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 287 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 308 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 309 passed |
 | `windows/tests/test-wake.py` | `wake.py`, `claude-switch.py` and `usage.py` | 33 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` and `signin.py` | 106 passed |
 | `windows/tests/test-prompt.py` | `claude-switch.py` | 47 passed |
@@ -394,7 +386,7 @@ containers of Ubuntu 24.04 with no network, where it does what Linux does in pla
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
 | `tests/test-keys.sh` | `claude-switch.py` | 270 passed |
 | `tests/test-usage.py` | `usage.py` | 397 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 268 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 292 passed |
 | `tests/test-wake.sh` | `wake.py` and `usage.py` | 36 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` and `usage.py` | 89 passed, 2 failed |
@@ -405,7 +397,7 @@ containers of Ubuntu 24.04 with no network, where it does what Linux does in pla
 | `tests/test-protocol.py` | `claude-switch.py` and `usage.py` | 289 passed, 1 failed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 64 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 286 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 234 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 235 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` | 105 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
 
@@ -423,8 +415,8 @@ What fails there is what the port does another way:
 the gateway keys, of the models of an account, of automatic switching with its hook and its waiter, of Remote Control
 after a switch, of the list, of the Tab completion and of `install.ps1`. Each suite first runs with nothing broken, laid
 out the same way: one that can't run there would take every guard for caught. On 2026-12-29 all 416 were caught, 303 on
-the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04, and on 2026-12-31 the 43
-added since, 20 and 23, and the 5 whose text had moved. On a loaded machine the one that sends Esc too often can pass.
+the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04, and on 2026-12-31 the 44
+added since, 21 and 23, and the 5 whose text had moved. On a loaded machine the one that sends Esc too often can pass.
 
 `test-desktop.py` writes and reads the Local Storage of Desktop with its own code, after the formats of
 LevelDB, so a mistake of `localstorage.py` can't hide behind the same mistake in the test. On a copy of a
