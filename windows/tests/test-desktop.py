@@ -981,7 +981,7 @@ try:
                                                         "title": "B's"}), encoding="utf-8")
     result = m.run("switch", ACCOUNT_B)
     check("to B: the sessions of the last day go over, said",
-          result.returncode == 0 and "Code sessions of the last day: 1 carried over." in result.stdout
+          result.returncode == 0 and "Code sessions: 1 carried over." in result.stdout
           and json.loads((folder_b / f"{recent}.json").read_text(encoding="utf-8")) == records[recent])
     check("to B: an old session and an archived one stay A's alone",
           not (folder_b / f"{old}.json").exists() and not (folder_b / f"{archived}.json").exists())
@@ -996,6 +996,43 @@ try:
     for name in records:
         for folder in (folder_a, folder_b):
             (folder / f"{name}.json").unlink(missing_ok=True)
+
+    # A session the limit of the account left stopped goes on by itself on the next account: its copy there has the mark
+    # of a turn a quit cut, which Desktop continues at its next start (Lucas, 2026-12-31). No other one gets it.
+    def stopped(at, resets=now_ms + 86400000, **more):
+        """The record of a session whose last turn ended on the weekly limit AT, as Desktop 20.3155 writes it."""
+        return {"lastActivityAt": at, "error": "You've hit your weekly limit", "errorAt": at, "priorErrorMark": {
+            "source": "result", "at": at, "hadPendingTurn": True, "planLimit": {"limit": "seven_day",
+                                                                                "resetsAt": resets}}, **more}
+
+    hour = now_ms - 3600000
+    records = {name: {"sessionId": f"local_{uuid.uuid4()}", **record} for name, record in {
+        "stopped": stopped(hour),
+        "its limit reset since": stopped(hour, resets=now_ms - 60000),
+        "went on since": stopped(hour, lastActivityAt=now_ms - 60000, error=None),
+        "another error": stopped(hour, priorErrorMark={"source": "result", "at": hour, "hadPendingTurn": True}),
+        "another error since": stopped(hour, errorAt=now_ms - 60000),
+        "held until someone writes": stopped(hour, stoppedUntilPersonSends="local_x"),
+        "at its prompt": {"lastActivityAt": hour}}.items()}
+    for record in records.values():
+        (folder_a / f"{record['sessionId']}.json").write_text(json.dumps(record), encoding="utf-8")
+    result = m.run("switch", ACCOUNT_B)
+    copies = {name: json.loads((folder_b / f"{record['sessionId']}.json").read_text(encoding="utf-8"))
+              for name, record in records.items()}
+    check("to B: a session a limit stopped is marked to go on there", result.returncode == 0
+          and now_ms <= copies["stopped"].pop("interruptedByQuitAt", 0) <= int(time.time() * 1000)
+          and copies["stopped"] == records["stopped"])
+    for name in records:
+        if name != "stopped":
+            check(f"to B: a session isn't marked, {name}", copies[name] == records[name])
+    check("to B: says a session goes on by itself",
+          "Code sessions: 7 carried over, 1 a limit stopped goes on by itself." in result.stdout)
+    check("to B: the copy A keeps isn't marked", json.loads((folder_a / f"{records['stopped']['sessionId']}.json")
+                                                              .read_text(encoding="utf-8")) == records["stopped"])
+    m.run("switch", ACCOUNT_A)
+    for record in records.values():
+        for folder in (folder_a, folder_b):
+            (folder / f"{record['sessionId']}.json").unlink(missing_ok=True)
 
     # A quit Windows cut short leaves config.json.journal, the settings Desktop was writing. A switch finishes that
     # write as Desktop does at its next start, then goes on: on 2026-12-31 it was refused, and Desktop stayed on its
@@ -1095,6 +1132,31 @@ try:
                                       "end": dict(end, stand_in=stand_in.pid, graceful=True, kills_on=[])})
     check("quit, as an installer asks: quits by itself, only the helper left behind is ended",
           result.returncode == 0 and m.calls() == [[stand_in.pid, "graceful"], [999999, True]])
+    # The Code sessions Desktop has open as a switch closes it go along whatever their age, with those of a switch before
+    # that took none along. One of a terminal, and one whose process is gone, weren't open there.
+    m.run("switch", ACCOUNT_A)
+    records = {4711: ("c-open", r"C:\x\Claude-Data\claude_test\claude-code\2.1.358\y\claude.exe"), 4712: ("c-gone", None),
+               4713: ("c-terminal", r"C:\x\.local\bin\claude.exe")}
+    (m.home / ".claude" / "sessions").mkdir(parents=True)
+    for pid, (name, _) in records.items():
+        (m.home / ".claude" / "sessions" / f"{pid}.json").write_text(json.dumps({"pid": pid, "sessionId": name}))
+    noted = m.store / ".desktop" / ".open"
+    noted.write_text(json.dumps(["c-before"]))
+    stand_in = m.hold("lock", m.desktop / "lockfile")
+    processes[0]["ProcessId"] = helper["ParentProcessId"] = stand_in.pid
+    programs = [{"ProcessId": pid, "ParentProcessId": 1, "ExecutablePath": program, "CommandLine": program}
+                for pid, (_, program) in records.items() if program]
+    m.run("quit", "3", plan={"processes": processes + programs, "inside": False,
+                             "end": dict(end, stand_in=stand_in.pid, graceful=True, kills_on=[])})
+    m.calls()
+    check("quit: the sessions Desktop has open are noted", json.loads(noted.read_text()) == ["c-before", "c-open"])
+    for name in ("c-open", "c-gone", "c-terminal", "c-before"):
+        (folder_a / f"local_{name}.json").write_text(json.dumps({
+            "sessionId": f"local_{name}", "cliSessionId": name, "lastActivityAt": now_ms - 7 * 86400000}))
+    result = m.run("switch", ACCOUNT_B)
+    check("to B: the sessions that were open go along whatever their age, and no other old one", result.returncode == 0
+          and {path.name for path in folder_b.glob("local_c-*.json")} == {"local_c-before.json", "local_c-open.json"})
+    check("to B: the note of the open ones is used up", not noted.exists())
     # Its files still held by a process that outlives it: the quit says so.
     stand_in = m.hold("lock", m.desktop / "lockfile")
     lock = m.hold("exclusive", m.leveldb() / "LOCK")

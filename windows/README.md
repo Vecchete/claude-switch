@@ -38,7 +38,7 @@ which go over to the next account.
 | Automatic switching | `claude-switch.py`, `usage.py`, `hook.py`, the scheduled task `claude-switch-watch` | By its logs it moved the test machine 7 times from December 7 to 15, 4 of them by the watch, 2 of those off an account at its weekly limit. On 2026-12-29 a real Claude Code 2.1.358 and 2.1.332 met a weekly limit on a scratch profile, in a console, against a stand-in of the Anthropic API: the machine was on the next account 1.4 to 1.7 seconds after the request, and the session went on there by itself within 3 seconds. `claude -p`, which ends its hook 0.13 to 0.22 seconds after it started it, moved the machine 24 times out of 24. On 2026-12-31 the watch moved the test machine off an account at its weekly limit again, once `claude plugin list` renewed the login in use |
 | The waiter of a session | `wake.py`, `usage.py` | A real session stopped at a limit with no account left: once one had room, the watch moved the machine and the session went on a second later, through its waiter. It ends with its session. On a scratch profile too |
 | claude.ai in Chrome | `chrome-host.py`, `chrome-host.cmd`, and the extension of `share/chrome-extension` as it is | By the log of the test machine, claude.ai followed two switches with its tabs reloaded, and three were left for Chrome to take up at its next start |
-| Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet. On 2026-12-31 the watch restarted a Desktop a switch had left behind on the account of the machine. Desktop asked for a new sign-in there: the one kept for the account was 20 days old |
+| Claude Desktop | `desktop.py`, `localstorage.py` | By the log of the test machine, Desktop restarted on the next account at four switches, with its settings carried over and those of the account put back. An automatic switch doesn't restart Desktop into an account whose kept sign-in wouldn't take (`desktop.py ready`), and a move to a better account waits while a Code session of Desktop is in the middle of a turn (`usage.py busy`). A quit asks Desktop first as Windows asks a program before an installer replaces it, through the Restart Manager, so Desktop quits as from its menu and marks the turns it cuts, which it continues at its next start: tried with a stand-in's hidden window, not with a real turn yet. On 2026-12-31 the watch restarted a Desktop a switch had left behind on the account of the machine, and its two Code sessions went along. A session a limit stopped that goes on by itself passes on a scratch profile, not with a real one yet. Desktop asked for a new sign-in there: the one kept for the account was 20 days old |
 | Remote Control | `claude-switch.py`, `usage.py`, `chrome-host.py`, `desktop.py` | The registration cookie moves with Chrome and Desktop, as on Linux. After a switch, the key that brings Remote Control back and the one that runs `/after-switch` are pressed in the console of each session, and a session that was given a name gets it back by a rename on claude.ai: with stand-in sessions in consoles of their own, and a stand-in endpoint. The offline profile above has no Remote Control, so neither key was pressed in a real session yet |
 | Background refresh | The scheduled task `claude-switch-refresh`, registered by `install.ps1` | Renews the accounts not in use on the test machine every 4 hours since November 9 |
 | Notifications | `notify.ps1` | The toast shows, and it's in the notification center |
@@ -360,6 +360,12 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   waits for you to close it. The watch does the same for a Desktop that didn't close at a switch, or that
   `desktop.py` couldn't switch. It tries once for each automatic switch, and a notification says whether
   Desktop followed. `~/.claude-accounts/.desktop-left` is there until then.
+- The Code sessions Desktop had open when a switch closed it go over to the list of the next account, whatever
+  their age, and so do the others active in the last day. The conversation is the transcript of Claude Code, which
+  no account owns. A session the limit of the account left stopped goes on there by itself: its copy gets the mark
+  Desktop gives a turn that its quit cut, `interruptedByQuitAt`. At its next start Desktop opens such a session and
+  tells it to continue where it left off, for a day, on any claude.ai account (read in Desktop 20.3155.2, where a
+  flag of Anthropic can turn that off, and it was on for the test machine).
 - Windows ends Desktop within 2 seconds of asking it to close as an installer asks, at times before Desktop is
   done writing its settings: `config.json.journal` stays, which Desktop puts in `config.json` at its next
   start. A switch puts it there itself, by the rule Desktop has (read in Desktop 20.3155.2): the first line
@@ -374,7 +380,7 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 
 ## Tests
 
-On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-12-29, `windows\tests\run.ps1` ran,
+On Windows 11 Pro 26300, with Python 3.14.3 and Windows PowerShell 5.1, on 2026-12-31, `windows\tests\run.ps1` ran,
 several suites at once:
 
 | Suite | Run against | Checks |
@@ -382,11 +388,11 @@ several suites at once:
 | `windows/tests/test-switch.py` | `claude-switch.py` | 69 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 287 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 283 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 308 passed |
 | `windows/tests/test-wake.py` | `wake.py`, `claude-switch.py` and `usage.py` | 33 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` and `signin.py` | 106 passed |
 | `windows/tests/test-prompt.py` | `claude-switch.py` | 47 passed |
-| `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 97 passed |
+| `windows/tests/test-desktop.py` | `desktop.py` and `localstorage.py` | 116 passed |
 | `windows/tests/test-chrome.py` | `claude-switch.py` and `chrome-host.py` | 16 passed |
 | `windows/tests/test-install.ps1` | `install.ps1` | 41 passed |
 | `windows/tests/test-powershell.ps1` | `install.ps1`, `completion.ps1`, `notify.ps1`, `tests/run.ps1` | 79 passed |
@@ -402,7 +408,7 @@ does:
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
 | `tests/test-keys.sh` | `claude-switch.py` | 270 passed |
 | `tests/test-usage.py` | `usage.py` | 385 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 256 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 255 passed, 1 failed |
 | `tests/test-wake.sh` | `wake.py` and `usage.py` | 36 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` and `usage.py` | 89 passed, 2 failed |
@@ -413,7 +419,7 @@ does:
 | `tests/test-protocol.py` | `claude-switch.py` and `usage.py` | 289 passed, 1 failed |
 | `windows/tests/test-switch.py` | `claude-switch.py` | 64 passed |
 | `windows/tests/test-keys.py` | `claude-switch.py` | 286 passed |
-| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 209 passed |
+| `windows/tests/test-auto.py` | `claude-switch.py`, `hook.py` and `usage.py` | 234 passed |
 | `windows/tests/test-protocol.py` | `claude-switch.py` | 105 passed |
 | `windows/tests/test-models.py` | `claude-switch.py` and `usage.py` | 38 passed |
 
@@ -433,8 +439,8 @@ What fails there is what the port does another way:
 the gateway keys, of the models of an account, of automatic switching with its hook and its waiter, of Remote Control
 after a switch, of the list, of the Tab completion and of `install.ps1`. Each suite first runs with nothing broken, laid
 out the same way: one that can't run there would take every guard for caught. On 2026-12-29 all 416 were caught, 303 on
-the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04. On a loaded machine the
-one that sends Esc too often can pass.
+the test machine and 113 by the same suites of `windows/tests` in a container of Ubuntu 24.04, and on 2026-12-31 the 42
+added since, 19 and 23. On a loaded machine the one that sends Esc too often can pass.
 
 `test-desktop.py` writes and reads the Local Storage of Desktop with its own code, after the formats of
 LevelDB, so a mistake of `localstorage.py` can't hide behind the same mistake in the test. On a copy of a
@@ -551,7 +557,7 @@ What a tester on Windows can still check:
 7. In a session where Ctrl+X Ctrl+Q came too early and opened `Remote Control isn't connected.`, Esc should close it and
    Remote Control come back 15 seconds later. A session with a Monitor running should get both keys.
 8. With automatic switching on, let a Code session of Desktop meet the weekly limit: within 5 minutes Desktop should
-   restart on the next account.
+   restart on the next account, open the session by itself and go on with the work.
 9. With automatic switching on and a Code session of Desktop that has Remote Control on, let a better account have
    room: the machine should stay, say so once a day, and say what it waits for in `claude-switch auto`. It should move
    on once that session ends or the account in use runs out.

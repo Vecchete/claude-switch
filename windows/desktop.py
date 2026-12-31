@@ -142,10 +142,15 @@ KEPT = (("Local Storage/leveldb",), ("WebStorage",), INDEXEDDB)
 FILES_FREE_SECONDS = 15
 # Windows: how long Desktop has to quit as from its menu, once asked as an installer asks, before it's ended.
 GRACEFUL_SECONDS = 30
-# How recent a Code session of the account left must be to go over to the next account's list: Desktop continues a
-# turn its quit cut for a day after it. And how many go over at most, the latest first.
+# How recent a Code session of the account left must be to go over to the next account's list when it wasn't open:
+# Desktop continues a turn its quit cut for a day after it. And how many go over at most, the open ones first, then the
+# latest.
 SESSIONS_WINDOW_MS = 86400000
 SESSIONS_CARRIED = 50
+# The records Claude Code keeps of its open sessions, one a process, and the sessions Desktop had open as a switch closed
+# it, until one took them along.
+SESSIONS = HOME / ".claude" / "sessions"
+OPEN = SAVED / ".open"
 # A program of Claude Desktop: the app, or the Claude Code its Code tab runs.
 DESKTOP_PROGRAM = re.compile(r"\\WindowsApps\\Claude_|\\AnthropicClaude\\|\\Claude-Data\\[^\\]+\\claude-code\\|"
                              r"\\Packages\\Claude_[^\\]+\\LocalCache\\|\\Roaming\\Claude\\claude-code\\", re.IGNORECASE)
@@ -708,27 +713,70 @@ def last_activity(record):
                default=0)
 
 
+def open_sessions():
+    """The Code sessions Desktop had open as a switch closed it, by the ids Claude Code gives them."""
+    try:
+        noted = json.loads(OPEN.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {name for name in noted if isinstance(name, str)} if isinstance(noted, list) else set()
+
+
+def note_open_sessions():
+    """Windows: keeps which Code sessions Desktop has open before it's asked to quit, which ends them all, with those of
+    a switch before that took none along. A session is open while the process its record names is a Claude Code of
+    Desktop."""
+    pids = {process.get("ProcessId") for process in windows_processes("claude.exe") or []
+            if DESKTOP_PROGRAM.search(process.get("ExecutablePath") or "")}
+    found = open_sessions()
+    for path in SESSIONS.glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if record.get("pid") in pids:
+                found.add(record.get("sessionId"))
+    write_private(OPEN, json.dumps(sorted(name for name in found if isinstance(name, str))))
+
+
+def goes_on(record, now):
+    """RECORD of a Code session as the next account's list takes it. One whose last turn a usage limit of the account left
+    stopped gets the mark of a turn a quit cut: Desktop starts such a session by itself at its next start and tells it to
+    continue where it left off, for a day, on whatever claude.ai account (read in Desktop 20.3155.2). Not one whose limit
+    reset since, which the account left can take on, nor one Desktop holds until someone writes in it."""
+    mark = record.get("priorErrorMark")
+    limit = mark.get("planLimit") if isinstance(mark, dict) else None
+    resets = limit.get("resetsAt") if isinstance(limit, dict) else None
+    if not record.get("error") or limit is None or record.get("errorAt") != mark.get("at") \
+            or isinstance(resets, (int, float)) and resets <= now or record.get("stoppedUntilPersonSends"):
+        return record
+    return {**record, "interruptedByQuitAt": int(now)}
+
+
 def carry_sessions(current, target):
-    """The Code sessions of the account left that were active in the last day go over to the list of TARGET, so the
-    work in them goes on there: the conversation is Claude Code's transcript, which no account owns, and Desktop
-    continues a turn its quit cut once it's in the list of the account it starts on. A copy: the account left keeps
-    its own, and of two copies of a session the one active last stays, so the next switch back brings the work back.
-    Archived ones stay. Returns how many went over, none put back, and the ones that could not be written."""
+    """The Code sessions of the account left that Desktop had open, and those active in the last day, go over to the list
+    of TARGET, so the work in them goes on there: the conversation is Claude Code's transcript, which no account owns,
+    and Desktop continues a turn its quit cut once it's in the list of the account it starts on, as it does one a limit
+    of the account left stopped (goes_on). A copy: the account left keeps its own, and of two copies of a session the one
+    active last stays, so the next switch back brings the work back. Archived ones stay. Returns how many went over, how
+    many of them a limit had stopped, and the ones that could not be written."""
     source, target_folder = session_folder(current), session_folder(target)
     if source is None or target_folder is None or source == target_folder or not source.is_dir():
         return 0, 0, []
     now = time.time() * 1000
-    recent = []
+    opened = open_sessions()
+    going = []
     for path in source.glob("local_*.json"):
         try:
-            record = json.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            record = json.loads(text)
         except (OSError, ValueError):
             continue
-        if isinstance(record, dict) and record.get("isArchived") is not True and \
-                now - last_activity(record) <= SESSIONS_WINDOW_MS:
-            recent.append((last_activity(record), path))
-    carried, failed = 0, []
-    for activity, path in sorted(recent, reverse=True)[:SESSIONS_CARRIED]:
+        if not isinstance(record, dict) or record.get("isArchived") is True:
+            continue
+        was_open = record.get("cliSessionId") in opened
+        if was_open or now - last_activity(record) <= SESSIONS_WINDOW_MS:
+            going.append((was_open, last_activity(record), path, text, record))
+    carried, going_on, failed = 0, 0, []
+    for _, activity, path, text, record in sorted(going, key=lambda one: one[:2], reverse=True)[:SESSIONS_CARRIED]:
         there = target_folder / path.name
         try:
             kept = json.loads(there.read_text(encoding="utf-8")) if there.exists() else None
@@ -737,14 +785,16 @@ def carry_sessions(current, target):
             continue
         if isinstance(kept, dict) and last_activity(kept) >= activity:
             continue
+        copy_there = goes_on(record, now)
         try:
             target_folder.mkdir(parents=True, exist_ok=True)
-            write_file(there, path.read_text(encoding="utf-8"))
+            write_file(there, text if copy_there is record else json.dumps(copy_there))
         except OSError as error:
             failed.append(f"Not carried over, left as it was: the Code session {path.stem} ({error}).")
             continue
         carried += 1
-    return carried, 0, failed
+        going_on += copy_there is not record
+    return carried, going_on, failed
 
 
 def write_file(path, text):
@@ -783,10 +833,10 @@ def restore_folders(target):
 
 def carry_over(current, target):
     """Windows: the configuration of the account left goes over to TARGET, and what TARGET lost while away comes back.
-    The Code sessions of the account left active in the last day are copied to TARGET's list (carry_sessions). What an
-    account can't hand over, its sign-in, its Remote Control environments and its drafts, stays its own and is never
-    deleted: the copy saved when it was left brings back what went missing. A part that fails is left as it was, the
-    rest of the switch goes on, and the message says which part and why."""
+    The Code sessions of the account left that were open or active in the last day are copied to TARGET's list
+    (carry_sessions). What an account can't hand over, its sign-in, its Remote Control environments and its drafts,
+    stays its own and is never deleted: the copy saved when it was left brings back what went missing. A part that fails
+    is left as it was, the rest of the switch goes on, and the message says which part and why."""
     if not WINDOWS:
         return ""
     mapping = {}
@@ -809,17 +859,19 @@ def carry_over(current, target):
             failed.append(f"Not carried over, left as it was: {part} ({error}).")
             continue
         moved, restored, failed = moved + more, restored + back, failed + problems
-    sessions = 0
+    sessions = going_on = 0
     if current is not None and current != target:
         try:
-            sessions, _, problems = carry_sessions(current, target)
+            sessions, going_on, problems = carry_sessions(current, target)
             failed += problems
         except Exception as error:
             failed.append(f"Not carried over, left as it was: Desktop's Code sessions ({error}).")
     counts = [f"{moved} carried over" if moved else "", f"{restored} put back" if restored else ""]
+    alone = {0: "", 1: ", 1 a limit stopped goes on by itself"}.get(
+        going_on, f", {going_on} a limit stopped go on by themselves")
     return "\n".join(filter(None, [
         f"Claude Desktop's settings: {', '.join(filter(None, counts))}." if moved or restored else "",
-        f"Claude Desktop's Code sessions of the last day: {sessions} carried over." if sessions else "", *failed]))
+        f"Claude Desktop's Code sessions: {sessions} carried over{alone}." if sessions else "", *failed]))
 
 
 def ready(account):
@@ -942,7 +994,9 @@ def switch(account):
         save(rows, version, config, current)
         save_web(current)
     carried = carry_over(current, account)
-    if put_back(account, config, version):
+    signed_in = put_back(account, config, version)
+    OPEN.unlink(missing_ok=True)
+    if signed_in:
         return "\n".join(filter(None, [f"Claude Desktop is on {who}.", carried]))
     return "\n".join(filter(None, [f"Claude Desktop is signed out: sign in to it once as {who}, it follows the switch "
                                    "from then on.", carried]))
@@ -1002,6 +1056,8 @@ def quit_desktop(seconds):
         print("This runs inside Claude Desktop: close it by hand.", file=sys.stderr)
         return 1
     if WINDOWS:
+        with contextlib.suppress(OSError):
+            note_open_sessions()
         return quit_on_windows(pid, seconds)
     os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + seconds
