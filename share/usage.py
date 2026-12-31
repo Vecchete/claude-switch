@@ -38,9 +38,11 @@ budget that resets before one that doesn't, credit nobody can read last.
                                           accounts: the newest model of each tier the main thread of a running
                                           session asked for since MS, a time in milliseconds, under Anthropic's
                                           own name
-    usage.py refuse FILE REASON [MESSAGE] FILE refused a session for REASON: rate_limit, billing_error, budget,
+    usage.py refuse [--transcript PATH] FILE REASON [MESSAGE]
+                                          FILE refused a session for REASON: rate_limit, billing_error, budget,
                                           authentication_failed, oauth_org_not_allowed or account_on_hold. Prints
-                                          why, as a phrase
+                                          why, as a phrase. PATH is the transcript of the session, whose error says
+                                          when its limit resets where FILE can't be read
     usage.py why [--five-hour] FILE       why FILE can't be used now, as a phrase, exit 1 when it can
     usage.py first [--five-hour] FILE...  the account that has room again first, and when
     usage.py accounts [--five-hour] [--own MODEL] FILE...
@@ -1214,6 +1216,20 @@ def binding_limit(reading, now):
     return text, until
 
 
+def limit_met(path, now):
+    """The limit a session met, as (phrase, until, names), from what Claude Code notes beside the error its transcript
+    at PATH ends on. None without one of the last minute, or where it names no reset to come."""
+    failed = next((entry for entry in last_entries(path) if api_error(entry)), None) if path else None
+    if failed is None or (epoch_ms(failed.get("timestamp")) or 0) <= now - MINUTE:
+        return None
+    resets, kind = reset_of(failed)
+    if resets is None or resets <= now:
+        return None
+    name = {"seven_day": "weekly", "five_hour": "window"}.get(kind)
+    phrases = {"weekly": "reached its weekly limit", "window": "reached its 5-hour limit"}
+    return phrases.get(name, "hit a usage limit"), resets, [name] if name else []
+
+
 def command_refuse(arguments):
     file, reason = arguments.file, arguments.reason
     account = load(file)
@@ -1230,9 +1246,15 @@ def command_refuse(arguments):
         read_one(file, account, latest(file, account), arguments.timeout)
         reading = load(reading_path(file)) or {}
         binding = binding_limit(reading, now)
+        # Where the account can't be read, its access token ran out say, the error itself says when the limit resets. A
+        # quarter of an hour alone would send the machine back to an account at its limit, by its last reading, and
+        # Claude Desktop with it.
+        met = limit_met(arguments.transcript, now) if not binding and reading.get("error") else None
         if binding:
             text, until = binding
             limits = [name for _, _, name in used_up(reading, now)]
+        elif met:
+            text, until, limits = met
     elif reason == "billing_error":
         text, until = "ran out of credit", now + HOLDS["credit"]
     elif reason == "budget":
@@ -2947,6 +2969,7 @@ def main(argv):
         command.add_argument("files", nargs="*")
     refuse = commands.add_parser("refuse")
     refuse.add_argument("--timeout", type=float, default=10)
+    refuse.add_argument("--transcript")
     refuse.add_argument("file")
     refuse.add_argument("reason")
     refuse.add_argument("message", nargs="?", default="")

@@ -3509,7 +3509,7 @@ token_ends_with() {
 # session with a sentence on stderr for Claude, which sends its request again. claude-switch says the rest
 # in ~/.claude-accounts/.auto.log, since Claude reads the hook's stderr.
 cmd_hook() {
-    local input error text reason session active switched message budget_words named file asked
+    local input error text reason session active switched message budget_words named file transcript asked
     budget_words='budget|credit balance|insufficient_quota|spend limit'
     input=$(head -c 1048576 || true)
     auto_on || return 0
@@ -3528,7 +3528,8 @@ cmd_hook() {
     may_wake "$session" || return 0
     active=$(active_file) || return 0
     switched=$(cat "$SWITCHED" 2>/dev/null || echo 0)
-    asked=$(asked_at "$(jq -r '.transcript_path // empty' <<< "$input" 2>/dev/null)")
+    transcript=$(jq -r '.transcript_path // empty' <<< "$input" 2>/dev/null || true)
+    asked=$(asked_at "$transcript")
     if [ "${switched:-0}" -gt "${asked:-$((STARTED - 1500))}" ]; then
         # The machine moved after the request went out, by another session's hook or by hand: the limit is the one of the
         # account it left.
@@ -3552,7 +3553,8 @@ cmd_hook() {
         message="claude-switch let Claude Code use the key $LABEL."
     else
         # A sign-in that ended is signed out already, for longer than any refusal.
-        jq -e '.dead' "$active" >/dev/null || "$USAGE_HELPER" refuse "$active" "$reason" "$text" >/dev/null || return 0
+        jq -e '.dead' "$active" >/dev/null \
+            || "$USAGE_HELPER" refuse --transcript="$transcript" "$active" "$reason" "$text" >/dev/null || return 0
         learn_models
         # Nothing has room: the watch wakes the session once an account has.
         route || return 0

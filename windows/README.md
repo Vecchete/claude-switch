@@ -342,9 +342,6 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
   login can't be renewed, the watch says so in `.task.log`.
 - `LEFT` says when a reading more than an hour old was taken, once the account can't be read anymore:
   `17% until Sun 21:00, read 30/12 00:25`. `list --json` has it in `reading`, as on Linux.
-- When a session meets a limit on an account that can't be read, the account waits for the reset Claude Code
-  notes beside the error in the transcript of the session, as `resetsAt`. Without one it waits a quarter of an
-  hour, as on Linux.
 - With the 5-hour limit counted, a session nothing can reach with Remote Control on doesn't hold a move to a
   better account back: Remote Control goes from it, and the notification names it. The machine goes back to a Max
   once its 5 hours are back that way, where a wait would keep it on an Ultra for the rest of its week, as it did on
@@ -407,8 +404,8 @@ does:
 | `tests/test-switch.sh` | `claude-switch.py` | 106 passed, 4 failed |
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
 | `tests/test-keys.sh` | `claude-switch.py` | 270 passed |
-| `tests/test-usage.py` | `usage.py` | 385 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 255 passed, 1 failed |
+| `tests/test-usage.py` | `usage.py` | 393 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 256 passed, 1 failed |
 | `tests/test-wake.sh` | `wake.py` and `usage.py` | 36 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` and `usage.py` | 89 passed, 2 failed |

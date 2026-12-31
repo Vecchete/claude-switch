@@ -2437,6 +2437,43 @@ def main():
         refusal = json.loads((m.store / ".usage" / f"{pathlib.Path(maxed).stem}.refused.json").read_text())
         check("refuse: no reading, a quarter of an hour", out.strip().startswith("hit a usage limit")
               and abs(refusal["until"] - (now_ms() + 15 * 60000)) < 60000)
+
+        # Where the account can't be read, the error the transcript of the session ends on says when the limit resets. A
+        # quarter of an hour alone would send the machine back to an account at its limit, by its last reading.
+        def met(age=2000, path=m.home / "transcript.jsonl", **noted):
+            """The refusal of max by a session whose request failed AGE ms ago with NOTED beside the error."""
+            at = now_ms() - age
+            path.write_text("".join(json.dumps(line) + "\n" for line in (
+                {"type": "api-request", "timestamp": iso(at - 1000)},
+                {"type": "assistant", "isApiErrorMessage": True, "error": "rate_limit", "timestamp": iso(at), **noted})))
+            m.run("refuse", "--transcript", str(path), maxed, "rate_limit", "")
+            return json.loads((m.store / ".usage" / f"{pathlib.Path(maxed).stem}.refused.json").read_text())
+
+        def quarter(refusal):
+            return abs(refusal["until"] - (now_ms() + 15 * 60000)) < 60000 and "limits" not in refusal
+
+        resets = (now_ms() + 2 * DAY) // 1000
+        weekly = {"quotaLimits": {"resetsAt": resets, "rateLimitType": "seven_day"}}
+        refusal = met(apiErrorParams={"rate_limit_info": {"resetsAt": resets, "rateLimitType": "five_hour"}})
+        check("refuse: not read, the 5 hours the error names", refusal["until"] == resets * 1000
+              and refusal.get("limits") == ["window"] and refusal["phrase"] == "reached its 5-hour limit")
+        refusal = met(quotaLimits={"resetsAt": resets, "rateLimitType": "seven_day_fable"})
+        check("refuse: not read, the limit of a model alone, under no name", refusal["until"] == resets * 1000
+              and "limits" not in refusal and refusal["phrase"] == "hit a usage limit")
+        refusal = met(**weekly)
+        check("refuse: not read, the week the error names, until it resets", refusal["until"] == resets * 1000
+              and refusal.get("limits") == ["weekly"] and refusal["phrase"] == "reached its weekly limit")
+        Server.answers[("/api/oauth/usage", "M-token")] = (200, usage(week=(60, now + 3 * DAY)))
+        m.run("read", "--max-age", "0", maxed)
+        rc, _, _ = m.run("why", maxed)
+        check("refuse: not read, a later reading with room ends the wait", rc == 1)
+        check("refuse: read with room, a quarter of an hour whatever the error names", quarter(met(**weekly)))
+        Server.answers[("/api/oauth/usage", "M-token")] = (500, {})
+        os.remove(m.store / ".usage" / f"{pathlib.Path(maxed).stem}.json")
+        check("refuse: not read, a reset that passed, a quarter of an hour",
+              quarter(met(quotaLimits={"resetsAt": now_ms() // 1000 - 60, "rateLimitType": "seven_day"})))
+        check("refuse: not read, an error an hour old, a quarter of an hour", quarter(met(age=HOUR, **weekly)))
+        check("refuse: not read, an error that names no reset, a quarter of an hour", quarter(met()))
         rc, out, _ = m.run("refuse", gw, "rate_limit", "")
         check("refuse: a key's rate limit, a few minutes", out.startswith("hit a rate limit"))
         rc, out, _ = m.run("refuse", gw, "budget", "Budget has been exceeded!")

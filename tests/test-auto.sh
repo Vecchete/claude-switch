@@ -694,6 +694,25 @@ check "a session of Desktop: not woken" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] &&
 check "a session of Desktop: the notification says how to bring Desktop along" \
     'grep -q "Claude Desktop stays on its account: close it and run claude-switch a@example.com to bring it along." "$T/notify"'
 
+# An account that can't be read, its access token having run out say, is refused until the reset Claude Code notes beside
+# the error. A quarter of an hour alone would send the machine back to an account at its limit, by its last reading,
+# and Desktop with it.
+by_hand ultra
+old_switch
+rm -f "$STORE/.usage/$U.refused.json"
+jq --argjson at $(($(now) - 29 * 3600000)) '.weekly.used = 83 | .at = $at' "$STORE/.usage/$U.json" > "$T/r" \
+    && mv "$T/r" "$STORE/.usage/$U.json"
+answer /api/oauth/usage U-token 500 '{}'
+resets=$(($(now) / 1000 + 2 * 86400))
+printf '{"type":"api-request","timestamp":"%s"}\n{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","timestamp":"%s","quotaLimits":{"resetsAt":%s,"rateLimitType":"seven_day"}}\n' \
+    "$(stamp $(($(now) - 3000)))" "$(stamp $(($(now) - 2000)))" "$resets" > "$T/transcript.jsonl"
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s9", error: "rate_limit", last_assistant_message: "x", transcript_path: $path}')"
+check "a limit on an account that can't be read: refused until the reset the error names" \
+    'marked a@example.com && [ "$(jq -r .until "$STORE/.usage/$U.refused.json")" = "${resets}000" ] &&
+    grep -q "ultra reached its weekly limit" "$T/notify"'
+# A reading that failed is tried again a few minutes later.
+jq '.errorAt = 0' "$STORE/.usage/$U.json" > "$T/r" && mv "$T/r" "$STORE/.usage/$U.json"
+
 # A limit reset gives the Ultra its week back before it resets: the next check reads it again, the refusal the session
 # met there ends, and the machine goes back to it.
 answer /api/oauth/usage U-token 200 "$(week 30 $(($(now) + 2 * DAY)))"

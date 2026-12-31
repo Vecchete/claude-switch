@@ -245,7 +245,9 @@ Two failures don't come from the active account, so the hook refuses nothing of 
 A refused account waits until the limit that stopped the session resets. That's the reset time of the limit its
 usage shows at 100%, the latest when several are, a model's weekly limit included, or sooner when a
 [limit reset](#a-limit-reset) gives them back, or a [temporary increase](#a-temporary-increase-of-a-budget) gives a
-key room again. When nothing says when:
+key room again. Where its usage can't be read, when its access token ran out while only Claude Desktop runs for
+instance, it's the reset time Claude Code notes beside the error in the transcript of the session. When nothing says
+when:
 
 | What stopped the session | How long the account waits |
 |---|---|
