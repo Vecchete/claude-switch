@@ -349,14 +349,6 @@ PowerShell does what only PowerShell does: the install, the Tab completion and t
 - A session counts as open while the process its file in `~/.claude/sessions` names runs and was created at
   the moment its `procStart` says. Claude Code writes the creation time of the process there on Windows, in
   units of 100 ns since 1601, where Linux has the start time `/proc` gives.
-- A hook of a Code session of Claude Desktop runs inside Desktop, so an automatic switch there leaves Desktop
-  on its account, as a switch typed in such a session does. That session isn't woken: it goes on with the
-  login of Desktop, which only a restart of Desktop changes. The watch runs outside Desktop. It restarts it on
-  the account of the machine at its next run, within 5 minutes, once none of its Code sessions is in the
-  middle of a turn, with no session open too, and the notification of the switch says so. On Linux Desktop
-  waits for you to close it. The watch does the same for a Desktop that didn't close at a switch, or that
-  `desktop.py` couldn't switch. It tries once for each automatic switch, and a notification says whether
-  Desktop followed. `~/.claude-accounts/.desktop-left` is there until then.
 - The Code sessions Desktop had open when a switch closed it go over to the list of the next account, whatever
   their age, and so do the others active in the last day. The conversation is the transcript of Claude Code, which
   no account owns. A session the limit of the account left stopped goes on there by itself: its copy gets the mark
@@ -404,8 +396,8 @@ does:
 | `tests/test-switch.sh` | `claude-switch.py` | 106 passed, 4 failed |
 | `tests/test-refresh.sh` | `claude-switch.py` | 85 passed |
 | `tests/test-keys.sh` | `claude-switch.py` | 270 passed |
-| `tests/test-usage.py` | `usage.py` | 393 passed |
-| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 256 passed, 1 failed |
+| `tests/test-usage.py` | `usage.py` | 397 passed |
+| `tests/test-auto.sh` | `claude-switch.py` and `usage.py` | 268 passed |
 | `tests/test-wake.sh` | `wake.py` and `usage.py` | 36 passed |
 | `tests/test-model-sets.py` | `claude-switch.py` and `usage.py` | 386 passed |
 | `tests/test-prompt.sh` | `claude-switch.py` and `usage.py` | 89 passed, 2 failed |
@@ -424,8 +416,6 @@ What fails there is what the port does another way:
 
 - 4 checks of `tests/test-switch.sh`, `a switch that fails on the way` and three on claude.ai in Chrome that follow from
   it, have a stand-in `jq` fail, which the port never runs.
-- 1 check of `tests/test-auto.sh` looks for the notification that asks you to close Desktop yourself after a limit met in
-  one of its sessions, where the watch of the port brings Desktop along.
 - 2 checks of `tests/test-prompt.sh` read the line of keys below the list, where the port has `l` too, which signs the
   account chosen in again.
 - 1 check of `tests/test-protocol.py` looks for the `flock` process of a run that waits for the store, which the port

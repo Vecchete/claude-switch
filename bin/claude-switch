@@ -100,6 +100,9 @@ FIVE_HOUR_FLAG=$STORE/.auto-5-hour
 SWITCHED=$STORE/.switched
 # The sessions a switch to another claude.ai account took Remote Control from, until claude-switch remote is done.
 REMOTE=$STORE/.remote.json
+# There while Claude Desktop is on the account an automatic switch left, until the next watch brings it along: see
+# desktop_catches_up.
+DESKTOP_LEFT=$STORE/.desktop-left
 # What the automatic switches did and what claude-switch said meanwhile: a hook's stderr goes to Claude.
 AUTO_LOG=$STORE/.auto.log
 WATCH_TIMER=claude-switch-watch.timer
@@ -249,8 +252,10 @@ STUB=""
 DEAD=0
 # Set while claude-switch switches on its own: Desktop restarts without a question.
 AUTO=""
-# Set when Claude Desktop stayed on its account because it runs this, one of its Code sessions for instance.
+# Set when Claude Desktop stayed on its account: it runs this, one of its Code sessions for instance, or it couldn't be
+# closed or switched. And when an open one was restarted on the account of the switch.
 DESKTOP_KEPT=""
+DESKTOP_MOVED=""
 # The account the last route went to, and why, for the hook, and the sessions it stayed for.
 ROUTED_TO=""
 ROUTED_WHY=""
@@ -2076,6 +2081,13 @@ web_restore() {
     "$CHROME_HOST" --back "$account" 7>&- 9>&- || warn "Put claude.ai in Chrome back on its account by hand this time."
 }
 
+# Claude Desktop stays on its account at this switch. One claude-switch makes by itself leaves a note of it, and the
+# next watch brings Desktop along.
+desktop_left() {
+    DESKTOP_KEPT=yes
+    [ -z "$AUTO" ] || : > "$DESKTOP_LEFT"
+}
+
 # Claude Desktop follows the switch, when it is installed. It must be closed for that, so an open one is
 # restarted: on a switch claude-switch makes by itself or another program asks for with --json, and on one typed in
 # a terminal unless it says no.
@@ -2085,9 +2097,10 @@ desktop_switch() {
     [ -z "$DRY" ] && [ -x "$DESKTOP_HELPER" ] || return 0
     account=$(jq -r '.oauthAccount.accountUuid // empty' "$1")
     [ -n "$account" ] || return 0
+    rm -f "$DESKTOP_LEFT"
     "$DESKTOP_HELPER" switch "$account" 7>&- 9>&- || status=$?
     if [ "$status" -eq 6 ]; then
-        DESKTOP_KEPT=yes
+        desktop_left
         [ -z "$JSON" ] || warn "Claude Desktop stays on its account: it runs this, from one of its sessions."
     fi
     [ "$status" -eq 3 ] || return 0
@@ -2108,11 +2121,16 @@ desktop_switch() {
             ;;
     esac
     if ! "$DESKTOP_HELPER" quit 7>&- 9>&-; then
+        desktop_left
         warn "Claude Desktop didn't close, it stays on its account."
         return 0
     fi
     # It was open before, so it opens again whatever the switch says.
-    "$DESKTOP_HELPER" switch "$account" 7>&- 9>&- || true
+    if "$DESKTOP_HELPER" switch "$account" 7>&- 9>&-; then
+        DESKTOP_MOVED=yes
+    else
+        desktop_left
+    fi
     "$DESKTOP_HELPER" start 7>&- 9>&- || warn "Start Claude Desktop again by hand."
 }
 
@@ -3394,7 +3412,7 @@ route() {
     switch_to "$best" >> "$AUTO_LOG" 2>&1
     AUTO=""
     printf 'Switched to %s: %s.\n' "$ROUTED_TO" "$ROUTED_WHY"
-    notify "Switched to $ROUTED_TO" "$ROUTED_WHY.${DESKTOP_KEPT:+ Claude Desktop stays on its account: close it and run claude-switch $(printf '%q' "$ROUTED_TO") to bring it along.}"
+    notify "Switched to $ROUTED_TO" "$ROUTED_WHY.${DESKTOP_KEPT:+ Claude Desktop follows within 5 minutes, once none of its sessions is working.}"
 }
 
 # What a route that failed says: no account has room.
@@ -3436,7 +3454,33 @@ cmd_watch() {
     refresh_hooks
     learn_models
     route || true
-    [ -n "$ROUTED_TO" ] || go_on_again
+    if [ -z "$ROUTED_TO" ]; then
+        desktop_catches_up
+        go_on_again
+    fi
+}
+
+# Brings Claude Desktop along after an automatic switch that left it behind, one a limit in a Code session of Desktop
+# made above all: the hook runs inside Desktop, which closing it would end, and where only Desktop runs every limit is
+# met there. The watch runs outside. It waits while a Code session of Desktop is in the middle of a turn, and tries once
+# for each such switch, so a Desktop that can't follow isn't restarted every 5 minutes. A key or a long-lived token in
+# use leaves Desktop where it is.
+desktop_catches_up() {
+    local active
+    [ -z "$DRY" ] && [ -f "$DESKTOP_LEFT" ] && active=$(active_file) && ! is_key "$active" || return 0
+    ! "$USAGE_HELPER" busy >/dev/null 2>&1 || return 0
+    read_account "$active"
+    AUTO=yes
+    desktop_switch "$active" >> "$AUTO_LOG" 2>&1
+    AUTO=""
+    rm -f "$DESKTOP_LEFT"
+    if [ -n "$DESKTOP_KEPT" ]; then
+        printf 'Claude Desktop stays on its account, not %s.\n' "$LABEL"
+        notify "Claude Desktop is not on $LABEL" "Close it and run claude-switch $(printf '%q' "$LABEL") to bring it along."
+    elif [ -n "$DESKTOP_MOVED" ]; then
+        printf 'Claude Desktop follows to %s.\n' "$LABEL"
+        notify "Claude Desktop follows to $LABEL" "It stayed behind at the last switch."
+    fi
 }
 
 # The sessions a limit stopped go on once the account the machine stays on has room again, as after a switch: see
@@ -5094,10 +5138,11 @@ case ${1:-} in
         # The timer runs this every 5 minutes: nothing to do without automatic switching. With --open the caller says
         # a session is open that this user can't see: one another user runs for it. With none open, only the hooks of
         # claude-switch come up to date, so the sessions that start next have their waiter: where Claude Code keeps no
-        # record of its sessions, in some containers, the waiter is what shows one is open.
+        # record of its sessions, in some containers, the waiter is what shows one is open. A Claude Desktop left behind
+        # counts as one: a restart ended its sessions.
         [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --open ]; } || fail usage "Usage: claude-switch watch [--open]"
         auto_on && [ -x "$USAGE_HELPER" ] || exit 0
-        if [ $# -eq 1 ] && ! "$USAGE_HELPER" sessions; then
+        if [ $# -eq 1 ] && [ ! -f "$DESKTOP_LEFT" ] && ! "$USAGE_HELPER" sessions; then
             hook_in_settings && ! hook_current || exit 0
             lock_store
             refresh_hooks

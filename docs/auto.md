@@ -342,10 +342,12 @@ switch to a claude.ai account. Everything else goes to a long-lived token as to 
 at their next request, each on its model, and the ones a limit stopped carry on.
 
 When the session that met the limit runs in Claude Desktop, in its Code tab, the hook runs inside Desktop, and
-closing Desktop would end the hook with the session. So the machine moves on, Desktop stays on its account, and
-the notification says so. That session isn't woken: it goes on with the login of Desktop, which only a restart
-of Desktop changes. Close Desktop and run `claude-switch NAME` with the account the machine moved to, and Desktop
-comes along.
+closing Desktop would end the hook with the session. So the machine moves on, and Desktop stays on its account
+for the moment. That session isn't woken: it goes on with the login of Desktop, which only a restart of Desktop
+changes. The watch runs outside Desktop. It restarts it on the account of the machine at its next run, within 5
+minutes, once none of its Code sessions is in the middle of a turn, and the notification of the switch says so.
+The watch does the same for a Desktop that didn't close at an automatic switch, or that `desktop.py` couldn't
+switch. It tries once for each switch, and a notification says whether Desktop followed.
 
 ## What it reads, and from where
 
@@ -424,6 +426,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.usage/<account>.refused.json` | Until when the account waits after a session met its limit |
 | `.hold` | The account a switch typed with an earlier claude-switch holds, while the 5-hour limit doesn't count |
 | `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
+| `.desktop-left` | There while Claude Desktop is on the account an automatic switch left, until the watch brings it along |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
 | `.remote-aside.json` | The sessions that had Remote Control on when the machine went to a long-lived token, until the next switch to a claude.ai account |
 | `.wake/` | The waiter of each running Claude Code process: what it knows of its session, and the FIFO it waits on |

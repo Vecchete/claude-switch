@@ -2791,6 +2791,18 @@ def main():
         (sessions / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "procStart": stat[19]}))
         rc, _, _ = m.run("sessions")
         check("sessions: a running one", rc == 0)
+
+        # The Code sessions of Claude Desktop in the middle of a turn, which a restart of Desktop would cut.
+        def busy(**fields):
+            (sessions / f"{os.getpid()}.json").write_text(json.dumps(
+                {"pid": os.getpid(), "procStart": stat[19], "name": "desk", "status": "busy",
+                 "entrypoint": "claude-desktop", **fields}))
+            return m.run("busy")[:2]
+
+        check("busy: a session of Desktop in the middle of a turn", busy() == (0, "desk\n"))
+        check("busy: not one at its prompt", busy(status="idle") == (1, ""))
+        check("busy: not one of a terminal", busy(entrypoint="cli") == (1, ""))
+        check("busy: not one whose process is gone", busy(procStart="1") == (1, ""))
         (sessions / f"{os.getpid()}.json").write_text(json.dumps({"pid": os.getpid(), "procStart": "1"}))
         rc, _, _ = m.run("sessions")
         check("sessions: a pid taken by another process", rc == 1)

@@ -355,7 +355,8 @@ From then on, the machine stays on the best account that has room left:
 - An account you add, or sign in again once it was signed out, is ranked with the others at once, and the
   machine goes to it when it comes first. Added with `--switch`, the machine goes to it right away, and the
   next check moves on when another account comes first.
-- An automatic switch between two claude.ai accounts restarts Claude Desktop without asking.
+- An automatic switch between two claude.ai accounts restarts Claude Desktop without asking. After a limit a Code
+  session of Desktop met, it's restarted within 5 minutes, once none of its sessions is in the middle of a turn.
 
 `claude-switch auto off` takes the hook and the timer out again. [docs/auto.md](docs/auto.md) has the
 details.

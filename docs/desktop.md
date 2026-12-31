@@ -44,7 +44,8 @@ tokens, disconnects the connectors and resets the tool permissions.
    from a script without a terminal, leaves Desktop on its account, and running `claude-switch NAME` again
    once Desktop is closed brings it along. A switch that Desktop runs itself, from one of its Code sessions
    or its terminal, never closes it, since that would end the switch with it: Desktop stays on its account
-   without a question.
+   without a question. After an automatic one, as at a usage limit a Code session of Desktop met, the watch
+   [brings it along](auto.md#what-moves-with-an-automatic-switch) within 5 minutes.
 4. The open session is saved in `~/.claude-accounts/.desktop/<account>.json`, mode 600.
    `claude-switch delete` takes the session of the account it deletes, unless another account kept here
    is the same login.

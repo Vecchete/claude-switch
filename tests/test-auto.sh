@@ -691,8 +691,74 @@ FAKE_DESKTOP_SWITCH=6 FAKE_DESKTOP_INSIDE=0 hook '{"session_id": "s8", "error": 
 check "a session of Desktop: the machine moves on" 'marked a@example.com'
 check "a session of Desktop: Desktop left alone" '[ "$(calls)" = "switch acct-a|inside|" ]'
 check "a session of Desktop: not woken" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && grep -q "it is not woken" "$STORE/.auto.log"'
-check "a session of Desktop: the notification says how to bring Desktop along" \
-    'grep -q "Claude Desktop stays on its account: close it and run claude-switch a@example.com to bring it along." "$T/notify"'
+check "a session of Desktop: the notification says Desktop follows" \
+    'grep -q "Claude Desktop follows within 5 minutes, once none of its sessions is working." "$T/notify"'
+
+# The watch runs outside Desktop and brings it along, once none of its Code sessions is in the middle of a turn: where
+# only Desktop runs, every limit is met inside it, and it stayed on the account at its limit until someone closed it.
+# A Code session of Desktop open here, at STATUS.
+desktop_session() {
+    open_session
+    jq --arg status "$1" '.status = $status | .entrypoint = "claude-desktop"' "$HOME/.claude/sessions/$$.json" \
+        > "$T/session" && mv "$T/session" "$HOME/.claude/sessions/$$.json"
+}
+# The watch, with what it asks of desktop.py and what it notifies alone in their logs. [VARIABLE=VALUE...]
+watch_desktop() {
+    rm -f "$T/desktop.log" "$T/notify"
+    env "$@" "$SCRIPT" watch > "$T/out" 2>&1
+}
+desktop_session busy
+watch_desktop
+check "Desktop left behind: it waits for a session of Desktop in the middle of a turn" \
+    '[ -z "$(calls)" ] && [ -e "$STORE/.desktop-left" ]'
+desktop_session idle
+watch_desktop FAKE_DESKTOP_SWITCH=3,0
+check "Desktop left behind: the next watch restarts it on the account of the machine" \
+    '[ "$(calls)" = "switch acct-a|quit|switch acct-a|start|" ] && marked a@example.com'
+check "Desktop left behind: says it follows" 'grep -q "^Claude Desktop follows to a@example.com.$" "$T/out" &&
+    grep -q "Claude Desktop follows to a@example.com" "$T/notify"'
+watch_desktop
+check "Desktop left behind: once" '[ -z "$(calls)" ]'
+# A restart ends its sessions, and none has to be open for the next try.
+close_session
+: > "$STORE/.desktop-left"
+watch_desktop FAKE_DESKTOP_SWITCH=3,5
+check "Desktop left behind: with no session open too, and one that can't be switched is said" \
+    '[ "$(calls)" = "switch acct-a|quit|switch acct-a|start|" ] && grep -q "Claude Desktop is not on a@example.com" "$T/notify"'
+requested=$(requests)
+watch_desktop
+check "no session open, and Desktop where it belongs: the watch does nothing" \
+    '[ -z "$(calls)" ] && [ "$(requests)" = "$requested" ]'
+desktop_session idle
+# Closed and switched by hand meanwhile: there is nothing to say.
+: > "$STORE/.desktop-left"
+watch_desktop
+check "Desktop left behind: already where it belongs, nothing said" \
+    '[ "$(calls)" = "switch acct-a|" ] && [ ! -s "$T/notify" ] && [ ! -e "$STORE/.desktop-left" ]'
+# One that can't follow then either is said, and not restarted every 5 minutes.
+: > "$STORE/.desktop-left"
+watch_desktop FAKE_DESKTOP_SWITCH=3 FAKE_DESKTOP_QUIT=1
+check "Desktop left behind: it doesn't close, said" '[ "$(calls)" = "switch acct-a|quit|" ] &&
+    grep -q "Claude Desktop is not on a@example.com Close it and run claude-switch a@example.com to bring it along." "$T/notify"'
+watch_desktop
+check "Desktop left behind: tried once" '[ -z "$(calls)" ]'
+# A switch typed in a session of Desktop turns automatic switching off, and leaves Desktop to whoever typed it.
+by_hand ultra
+FAKE_DESKTOP_SWITCH=6 "$SCRIPT" a@example.com > /dev/null 2>&1
+check "a switch by hand in a session of Desktop: nothing left for the watch" \
+    'marked a@example.com && [ ! -e "$STORE/.desktop-left" ]'
+# A key has no claude.ai account for Desktop to follow to: it waits for one.
+jq -n '{kind: "key", name: "other", env: {ANTHROPIC_API_KEY: "O-secret"}}' > "$STORE/key_other.json"
+chmod 600 "$STORE/key_other.json"
+by_hand other
+printf 'key_other.json\n' > "$STORE/.order"
+: > "$STORE/.desktop-left"
+watch_desktop
+check "Desktop left behind: nothing to follow to on a key" \
+    '[ -z "$(calls)" ] && marked other && [ -e "$STORE/.desktop-left" ]'
+rm -f "$STORE/.order" "$STORE/.desktop-left"
+by_hand a@example.com
+rm -f "$STORE/key_other.json"
 
 # An account that can't be read, its access token having run out say, is refused until the reset Claude Code notes beside
 # the error. A quarter of an hour alone would send the machine back to an account at its limit, by its last reading,

@@ -25,6 +25,8 @@ budget that resets before one that doesn't, credit nobody can read last.
 
     usage.py sessions                     exit 0 when Claude Code has a session open here, 1 when not: one with its
                                           record in ~/.claude/sessions, or one whose waiter waits
+    usage.py busy                         the Code sessions of Claude Desktop in the middle of a turn, one a line;
+                                          exit 1 when none is
     usage.py read [--max-age S] [--timeout S] FILE...
                                           read again the accounts whose reading is older than S seconds (300), a
                                           full one too: a limit reset can give it room before its reset time
@@ -1481,6 +1483,19 @@ def live_session(path):
 
 def command_sessions(arguments):
     return 0 if any(live_session(path) for path in SESSIONS.glob("*.json")) or waiters() else 1
+
+
+def command_busy(arguments):
+    """The Code sessions of Claude Desktop in the middle of a turn, which a restart of Desktop would cut: Claude Code
+    marks one busy in its record, under the entrypoint claude-desktop."""
+    busy = []
+    for path in sorted(SESSIONS.glob("*.json")):
+        session = live_session(path)
+        if session and session.get("entrypoint") == "claude-desktop" and session.get("status") == "busy":
+            busy.append(name_of(session))
+    for name in busy:
+        print(name)
+    return 0 if busy else 1
 
 
 def parent_of(pid):
@@ -2948,6 +2963,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="usage.py", description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("sessions")
+    commands.add_parser("busy")
     read = commands.add_parser("read")
     read.add_argument("--max-age", type=float, default=300)
     read.add_argument("--timeout", type=float, default=10)
@@ -2993,9 +3009,9 @@ def main(argv):
                 "woken": command_remote_woken, "restore": command_remote_restore, "held": command_remote_held,
                 "would": command_remote_would, "bind": command_remote_bind,
                 "unbind": command_remote_unbind}[arguments.step](arguments)
-    return {"sessions": command_sessions, "read": command_read, "left": command_left, "best": command_best,
-            "order": command_order, "refuse": command_refuse, "why": command_why, "first": command_first,
-            "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)
+    return {"sessions": command_sessions, "busy": command_busy, "read": command_read, "left": command_left,
+            "best": command_best, "order": command_order, "refuse": command_refuse, "why": command_why,
+            "first": command_first, "accounts": command_accounts, "learn": command_learn}[arguments.command](arguments)
 
 
 if __name__ == "__main__":
