@@ -29,8 +29,8 @@ claude-switch login NAME
 ```
 
 Without automatic switching the machine stays on its account, unless `--switch` puts it on NAME. With
-automatic switching on, NAME is ranked with the others as soon as its login is renewed, and the machine goes
-to it when it comes first.
+automatic switching on, the accounts are ranked as soon as its login is renewed, and the machine goes
+to NAME when it comes first. It keeps its place in the order.
 
 ### A session stops with `Login expired`
 

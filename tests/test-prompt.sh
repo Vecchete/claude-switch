@@ -284,7 +284,9 @@ check "a token kept by an older claude-switch: its row says until when, a year f
     && rows last 20 | grep " old " | tail -n 1 | grep " token" | grep -q "until $until"'
 rm -f "$STORE/key_old.json"
 # t asks which claude.ai account the token is the backup of, the one of its subscription, Enter for none. b on the row
-# of a token changes it.
+# of a token changes it. The kinds rank from here, which the accounts added above no longer did: row_of counts rows in
+# the order of the files, as the list shows accounts of one kind.
+"$SCRIPT" order --by-kind > /dev/null 2>&1
 ADD_B=$STORE/b@example.com_org-of-b.json TK1=$STORE/key_tk1.json
 drive "$KEYS" a "$KIND" 't\n' 'Name of the token: ' 'tk2\n' 'Its number (Enter for none): ' '2\n' "$SWITCH" '\n' \
     "Long-lived token for tk2: " 'tk2-secret\n' "$KEYS" q

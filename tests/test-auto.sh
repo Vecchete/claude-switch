@@ -788,7 +788,8 @@ check "a limit reset: back to the account a session met the limit of, before its
     'marked ultra && grep -q "^Switched to ultra: " "$T/out" && ! "$SCRIPT" list 2>/dev/null | grep -E "^. ultra " | grep -q refused'
 
 # Adding with automatic switching on: the new account ranks with the others at once, and between two accounts of the
-# same kind the one the machine is on stays until it runs out.
+# same kind the one the machine is on stays until it runs out. The kinds are chosen, which rank the new one too.
+"$SCRIPT" order --by-kind > /dev/null 2>&1
 rm -f "$STORE/.usage/$U.refused.json"
 answer /api/oauth/usage U-token 200 "$(week 30 $(($(now) + 2 * DAY)))"
 stale "$U"
@@ -1601,6 +1602,196 @@ expires_in -60000
 FAKE_MODE=moved "$SCRIPT" watch > "$T/out" 2>&1
 check "the login in use gone from the file: not marked signed out" \
     '[ "$(asked)" = "[plugin][list]" ] && [ "$(jq -r .dead "$STORE/$R.json")" = null ] && ! grep -q refused "$T/out"'
+close_session
+
+# What is added comes last (Lucas, 2027-01-01: "Any new thing that is added should come after and not imediately
+# started. It should be by default in the end of the priority list"). Each part on a home of its own: NAME.
+new_home() {
+    export HOME=$T/$1
+    SHARE=$HOME/.local/share/claude-switch STORE=$HOME/.claude-accounts SETTINGS=$HOME/.claude/settings.json
+    mkdir -p "$HOME/.claude/sessions" "$STORE" "$HOME/.local/share"
+    chmod 700 "$STORE"
+    cp -r "$T/home/.local/share/claude-switch" "$HOME/.local/share/"
+    printf '{}\n' > "$SETTINGS"
+    chmod 600 "$SETTINGS"
+    open_session
+}
+# The machine on n@example.com, a Max plan with room.
+on_max() {
+    jq -n '{claudeAiOauth: {accessToken: "N-token", refreshToken: "N-refresh", expiresAt: 4102444800000,
+            refreshTokenExpiresAt: 4102444800000, rateLimitTier: "default_claude_max_5x"}}' > "$HOME/.claude/.credentials.json"
+    jq -n '{oauthAccount: {emailAddress: "n@example.com", accountUuid: "acct-n", organizationUuid: "org-n-0000",
+            organizationType: "claude_max", organizationRateLimitTier: "default_claude_max_5x"},
+            hasCompletedOnboarding: true}' > "$HOME/.claude.json"
+    chmod 600 "$HOME/.claude/.credentials.json" "$HOME/.claude.json"
+    answer /api/oauth/usage N-token 200 "$(week 20 $(($(now) + 3 * DAY)) 10)"
+}
+N=n@example.com_org-n-00
+order_of() { tr '\n' ' ' < "${1:-$STORE/.order}" 2>/dev/null; }
+# Adds the gateway key NAME, with a budget. NAME [OPTIONS of key add]
+add_key() {
+    local name=$1
+    shift
+    answer /key/info "$name-secret" 200 "$(budget 1.0 $(($(now) + DAY)))"
+    printf '%s-secret\n' "$name" | "$SCRIPT" key add "$name" --base-url "http://127.0.0.1:$PORT/$name" "$@" > "$T/out" 2>&1
+}
+add_api() { printf 'sk-ant-api03-new\n' | "$SCRIPT" add --method api-key --name api > "$T/out" 2>&1; }
+# A fallback another program adds, --last.
+add_fallback() {
+    printf 'fb-secret\n' | "$SCRIPT" add --method gateway-key --name fb --last \
+        --field "base_url=http://127.0.0.1:$PORT/fb" > "$T/out" 2>&1
+}
+
+new_home new-api
+on_max
+"$SCRIPT" auto on > /dev/null 2>&1
+add_api
+check "new last: an API key added beside a Max with room, the machine stays" 'marked n@example.com && [ -z "$(env_token)" ]'
+check "new last: the key is last, in an order of the group" '[ "$(order_of)" = "$N.json key_api.json " ] \
+    && [ "$(rows)" = "n@example.com api " ]'
+check "new last: said to come after the others" 'grep -qx "Kept api. Automatic switching puts it after the others:" "$T/out" \
+    && grep -qx "It stays on n@example.com, the best account with room." "$T/out"'
+add_key gw
+check "new last: a gateway key added with key add, the machine stays, the key last" \
+    'marked n@example.com && [ -z "$(env_token)" ] && [ "$(rows)" = "n@example.com api gw " ]'
+check "new last: key add says it comes after the others" \
+    'grep -qx "Kept the gateway key gw. Automatic switching puts it after the others:" "$T/out"'
+# An Ultra ranks first by kind: added after the keys, it stays after them.
+answer /api/oauth/usage W2-access 200 "$(week 10 $(($(now) + DAY)))"
+sign_in_w() { STUB_EMAIL=w@example.com STUB_TOKEN=W2 STUB_ORG=org-w-0000 "$SCRIPT" login > "$T/out" 2>&1; }
+sign_in_w
+check "new last: a second one added comes after the first, though its kind ranks first" \
+    'marked n@example.com && [ "$(rows)" = "n@example.com api gw w@example.com " ]'
+before=$(order_of)
+sign_in_w
+check "new last: the last one signed in again is said as before" '[ "$(order_of)" = "$before" ] \
+    && grep -qx "w@example.com was already here, its login is renewed. Automatic switching ranks it with the others:" "$T/out"'
+"$SCRIPT" order n@example.com api w@example.com gw > /dev/null 2>&1
+before=$(order_of)
+sign_in_w
+check "new last: an account signed in again doesn't move" '[ "$(order_of)" = "$before" ]'
+printf 'gw-secret2\n' | "$SCRIPT" key renew gw > /dev/null 2>&1
+check "new last: a key renewed doesn't move" '[ "$(order_of)" = "$before" ]'
+answer /api/oauth/usage N-token 200 "$(week 100 $(($(now) + 3 * DAY)) 10)"
+stale "$N"
+"$SCRIPT" watch > /dev/null 2>&1
+check "new last: the one added is used once none before it has room" 'marked api'
+answer /api/oauth/usage N-token 200 "$(week 20 $(($(now) + 3 * DAY)) 10)"
+week_passed "$N"
+"$SCRIPT" watch > /dev/null 2>&1
+# The kinds chosen rank what is added later too, order --by-kind without a kind as well.
+"$SCRIPT" order --by-kind > /dev/null 2>&1
+check "new last: order --by-kind without a kind is kept" '[ "$(cat "$STORE/.auto-order" 2>/dev/null)" = "ultra key max" ] \
+    && [ ! -e "$STORE/.order" ]'
+add_key gw2
+check "new last: with the kinds chosen, a new key ranks by kind" '[ ! -e "$STORE/.order" ] \
+    && [[ $(rows) == "w@example.com "*" n@example.com " ]] \
+    && grep -qx "Kept the gateway key gw2. Automatic switching ranks it with the others:" "$T/out"'
+"$SCRIPT" auto order max > /dev/null 2>&1
+"$SCRIPT" order --by-kind > /dev/null 2>&1
+check "new last: order --by-kind keeps the kinds chosen before" '[ "$(cat "$STORE/.auto-order")" = "max ultra key" ]'
+add_api_2() { printf 'sk-ant-api03-other\n' | "$SCRIPT" add --method api-key --name api2 > "$T/out" 2>&1; }
+add_api_2
+check "new last: auto order KIND chosen before an add ranks the new one by kind" '[ ! -e "$STORE/.order" ]'
+# An order made after the kinds were chosen goes before them, and takes the new one at its end.
+"$SCRIPT" order gw2 n@example.com > /dev/null 2>&1
+add_key gw3
+check "new last: last in an order set after the kinds" '[ "$(tail -n 1 "$STORE/.order")" = key_gw3.json ]'
+
+new_home new-ultra
+on_max
+"$SCRIPT" auto on > /dev/null 2>&1
+sign_in_w
+check "new last: an Ultra signed in beside a Max with room, the machine stays" \
+    'marked n@example.com && [ "$(rows)" = "n@example.com w@example.com " ] \
+    && grep -qx "Added w@example.com. Automatic switching puts it after the others:" "$T/out"'
+
+# A store an earlier claude-switch left, with two accounts and no order: by kind until the next add.
+new_home new-before
+on_max
+jq -n '{kind: "key", name: "api", env: {ANTHROPIC_API_KEY: "K-secret"}}' > "$STORE/key_api.json"
+chmod 600 "$STORE/key_api.json"
+"$SCRIPT" auto on > /dev/null 2>&1
+"$SCRIPT" watch > /dev/null 2>&1
+check "new last: a store with no order ranks by kind until the next add" '[ ! -e "$STORE/.order" ] && marked api'
+add_key gw
+check "new last: the next add keeps the order there was, then the new one" \
+    '[ "$(order_of)" = "key_api.json $N.json key_gw.json " ] && marked api'
+
+# The key settings.json holds, kept with key import.
+new_home new-import
+on_max
+"$SCRIPT" list > /dev/null 2>&1
+jq -n --arg base "http://127.0.0.1:$PORT/imp" '{env: {ANTHROPIC_AUTH_TOKEN: "imp-secret", ANTHROPIC_BASE_URL: $base}}' \
+    > "$SETTINGS"
+"$SCRIPT" key import imp > /dev/null 2>&1
+check "new last: key import comes last" '[ "$(order_of)" = "$N.json key_imp.json " ]'
+
+new_home new-fallback
+on_max
+"$SCRIPT" auto on > /dev/null 2>&1
+add_fallback
+check "new last: a --last account makes no order, and is said to come after the others" '[ ! -e "$STORE/.order" ] \
+    && grep -qx "Kept fb. Automatic switching puts it after the others:" "$T/out"'
+add_api
+check "new last: what is added later goes behind a --last account too, and the order names both" \
+    '[ "$(order_of)" = "$N.json key_fb.json key_api.json " ] && [ "$(rows)" = "n@example.com fb api " ] \
+    && grep -qx "Kept api. Automatic switching puts it after the others:" "$T/out"'
+"$SCRIPT" order fb n@example.com > /dev/null 2>&1
+add_key gw
+check "new last: the order there was, then the new one" \
+    '[ "$(order_of)" = "key_fb.json $N.json key_api.json key_gw.json " ]'
+"$SCRIPT" key remove fb > /dev/null 2>&1
+add_fallback
+check "new last: a removed account added again doesn't get its old place back" \
+    '! grep -q key_fb "$STORE/.order" && [ "$(rows)" = "n@example.com api gw fb " ]'
+
+# A key added --last, then an Ultra signed in: the key first, then the Ultra, both named, and the machine stays.
+new_home new-behind-fallback
+"$SCRIPT" auto on > /dev/null 2>&1
+add_fallback
+sign_in_w
+check "new last: an Ultra signed in after a --last key comes behind it, both named" \
+    '[ "$(order_of)" = "key_fb.json w@example.com_org-w-00.json " ] && marked fb \
+    && grep -qx "Added w@example.com. Automatic switching puts it after the others:" "$T/out"'
+
+# A key claude-switch keeps because settings.json holds it ranks before the --last ones while no order names them.
+new_home new-found
+add_fallback
+jq -n --arg base "http://127.0.0.1:$PORT/found" \
+    '{env: {ANTHROPIC_AUTH_TOKEN: "found-secret", ANTHROPIC_BASE_URL: $base}}' > "$SETTINGS"
+"$SCRIPT" list > /dev/null 2>&1
+check "new last: an account found in use ranks before a --last one no order names" \
+    '[ "$(rows)" = "127.0.0.1 fb " ] && [ ! -e "$STORE/.order" ]'
+
+# The first account of a group has nothing to come after, nor has one with only fallbacks behind it.
+new_home new-first
+"$SCRIPT" auto on > /dev/null 2>&1
+add_api
+check "new last: the first account makes no order, said as before" '[ ! -e "$STORE/.order" ] \
+    && grep -qx "Kept api. Automatic switching ranks it with the others:" "$T/out"'
+new_home new-backup
+on_max
+"$SCRIPT" auto on > /dev/null 2>&1
+add_api
+printf 'sk-ant-oat01-new\n' | "$SCRIPT" add --method long-lived-token --name token --backup-of n@example.com \
+    > "$T/out" 2>&1
+check "new last: a backup follows its account, said as before" '[ "$(rows)" = "n@example.com token api " ] \
+    && grep -qx "Kept token. Automatic switching ranks it with the others:" "$T/out"'
+
+# Moved to a group with no order, a key goes to the end of its list, whatever it ranks by.
+new_home new-move
+on_max
+for name in p1 p2; do
+    jq -n --arg name "$name" --arg base "http://127.0.0.1:$PORT/$name" '{kind: "key", name: $name, group: "proxy",
+        env: {ANTHROPIC_AUTH_TOKEN: ($name + "-secret"), ANTHROPIC_BASE_URL: $base}}' > "$STORE/key_$name.json"
+    chmod 600 "$STORE/key_$name.json"
+done
+add_key aa
+"$SCRIPT" group move aa proxy > /dev/null 2>&1
+check "new last: moved to another group, last in its list" \
+    '[ "$(order_of "$STORE/.groups/proxy/.order")" = "key_p1.json key_p2.json key_aa.json " ]'
+
 close_session
 
 printf '%d passed, %d failed\n' "$passes" "$fails"

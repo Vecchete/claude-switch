@@ -1208,7 +1208,8 @@ try:
     open_session()
 
     # Adding with automatic switching on: the new account ranks with the others at once, and between two accounts of
-    # the same kind the one the machine is on stays until it runs out.
+    # the same kind the one the machine is on stays until it runs out. The kinds are chosen, which rank the new one too.
+    run("order", "--by-kind")
     usage_file(U, refused=True).unlink(missing_ok=True)
     Server.answers[("/api/oauth/usage", "U-token")] = (200, week(30, now() + 2 * DAY))
     stale(U)

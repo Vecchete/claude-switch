@@ -19,25 +19,45 @@ its first checkbox, and the 5-hour limit with the second, see [README.md](../REA
 ## The best account with room
 
 The best account is the first one with room in the order of the accounts, which `list` and the list
-`claude-switch` opens show. You set that order yourself, or it follows the kinds of account.
+`claude-switch` opens show. The order is the one the accounts were added in, until you move one: an account you add
+goes to the end, so the machine moves to it only once none before it has room. The [kinds](#by-kind) of account
+rank only if you ask for them.
 
 ### An order of your own
 
 Move an account up or down in the list `claude-switch` opens, with Shift+Up and Shift+Down, or set the order
 with `claude-switch order NAME...`, which puts those accounts first, in the order given, and the others after
 them in the order they had. From then on the order is yours: automatic switching takes the first account with
-room in it, whatever its kind, and the account in use doesn't stay before the ones above it. An account added
-later comes last, and one deleted leaves the order. `claude-switch order` alone prints the order.
+room in it, whatever its kind, and the account in use doesn't stay before the ones above it. One deleted leaves the
+order. `claude-switch order` alone prints the order.
 
 A move in the list is kept at once. With automatic switching on, the machine goes to the first account with
 room in the new order when the list ends, not at each move, since each switch between two claude.ai accounts
 restarts Claude Desktop. `claude-switch order NAME...` goes there at once.
 
-`claude-switch auto order KIND...` ranks the accounts by kind again, in place of your order.
+`claude-switch order --by-kind` and `claude-switch auto order KIND...` rank the accounts by kind again, in place of
+your order.
+
+### Where a new account goes
+
+An account you add goes to the end of the order of its group: with `login`, `key add`, `key import`, `add`, the
+sign-in another program leads, or `group move`, which makes it new in the group it goes to. The accounts that were
+there keep the order rotation took them in at that moment, and from then on it is the group's own order. Only an
+add counts: an account signed in again, a key renewed or a name changed doesn't move. Neither does an account
+claude-switch keeps because it found it in use, after a `/login` in Claude Code for instance, which ranks after the
+accounts the order names.
+
+Several accounts kept by an earlier claude-switch with no order set go on ranking [by kind](#by-kind). The next
+account you add fixes the order they have then, and goes after them. The first account of a group has nothing to
+come after. A long-lived token kept as a [backup](#a-long-lived-token-as-a-backup) stays right after its account.
+An account another program added with `add --last` is no exception: what you add after it goes behind it, and the
+order names both. Move it where you want it.
 
 ### By kind
 
-Until you set an order of your own, the accounts are of three kinds, ranked by default in this order:
+With `claude-switch order --by-kind` or `claude-switch auto order KIND...`, the accounts rank by kind, those added
+later too. So do several accounts with no order set yet. The accounts are of three kinds, ranked by default in this
+order:
 
 | Kind | What it is |
 |---|---|
@@ -52,11 +72,12 @@ plan, never `key`: `ultra` when its reading shows no 5-hour window, `max` when i
 
 `claude-switch auto order KIND...` puts those kinds first, in the order given, on this machine. The kinds left
 out follow in the default order, so `claude-switch auto order max` ranks Max and the other plans first, then
-Ultra, then keys. `api` is taken as `key`. Without kinds, `claude-switch auto order` prints the order.
+Ultra, then keys. `api` is taken as `key`. Without kinds, `claude-switch auto order` prints the order, and
+`claude-switch order --by-kind` keeps the kinds as they are, so that the next account added ranks by its kind too.
 
 A key another program adds as a fallback, with [`add --last`](protocol.md#add), ranks after all of them, whatever
-the kinds: rotation goes to it only once your accounts have no room. An order of your own that names it puts it
-where you put it.
+the kinds, while no order names it: rotation goes to it only once the others have no room. An order that names it
+puts it where it says.
 
 Within a kind, the account the machine is on stays while it has room, so one account is used up before the next
 one starts. Between the others of that kind, the allowance that expires first goes first, so nothing that resets
@@ -190,10 +211,11 @@ machine back to automatic switching at once, as `claude-switch auto on` does.
 ### An account you add
 
 Adding an account, with `claude-switch login`, `claude-switch key add` or `a` in the prompt, doesn't switch to
-it. With automatic switching on, the new account is read and ranked with the others at once, and the machine
-goes to it when it comes first. Added with `--switch`, or with yes to `Switch to it once it's added?` in the
+it. It [goes to the end of the order](#where-a-new-account-goes), or ranks by its kind where you chose the kinds.
+With automatic switching on, the new account is read and the accounts are ranked at once, so the machine goes to
+it only when none before it has room. Added with `--switch`, or with yes to `Switch to it once it's added?` in the
 prompt, the machine goes to it right away, and nothing holds it there, not even an account an earlier
-claude-switch held by hand: the next check moves the machine on when another account comes first.
+claude-switch held by hand: the next check moves the machine on when an account before it has room.
 
 The same goes for an account you sign in again with `claude-switch login NAME`, once its sign-in ended or was
 refused: automatic switching couldn't take it while it was signed out, and the account in use may have met its

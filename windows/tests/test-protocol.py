@@ -420,7 +420,9 @@ try:
     run(home, "group", "move", "gw1", "own")
     check("moved where it is: nothing changed", run(home, "group", "move", "gw1", "own")[1]["changed"] is False)
 
-    # The order of a group, rotation and the 5-hour limit a group at a time.
+    # The order of a group, rotation and the 5-hour limit a group at a time. Adding made an order of its own, until
+    # the kinds are chosen.
+    run(home, "order", "--group", "own", "--by-kind")
     status, answer = run(home, "order", "--group", "own")
     check("order: the accounts of own, by kind, nothing changed", status == 0 and valid(answer, "order")
           and answer["group"]["order"] == "kind" and answer["changed"] is False and len(answer["accounts"]) == 4)

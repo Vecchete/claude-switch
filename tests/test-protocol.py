@@ -505,6 +505,11 @@ status, answer = run(home, "group", "move", "gw1", "own")
 check("moved where it is: nothing changed", status == 0 and answer["changed"] is False)
 status, answer = run(home, "group", "move", "gw1", "nowhere")
 check("a group it doesn't have: not-found", status == 1 and code_of(answer) == "not-found")
+# The kinds chosen in a group that has no setting yet.
+bare = fresh("bare-group")
+status, answer = run(bare, "order", "--group", "proxy", "--by-kind")
+check("order --by-kind in a group without settings: kept", status == 0
+      and (bare / ".claude-accounts" / ".groups" / "proxy" / ".auto-order").is_file())
 
 # Deleting.
 status, answer = run(home, "delete", adopted[0]["id"])
@@ -514,7 +519,13 @@ status, answer = run(home, "delete", "k1")
 check("delete another: its id, gone", status == 0 and valid(answer, "delete") and answer["account"] == k1["id"]
       and not (home / ".claude-accounts" / "key_k1.json").exists())
 
-# The order of a group.
+# The order of a group: adding made one of its own, until the kinds are chosen.
+status, answer = run(home, "order", "--group", "own")
+check("accounts added: the group has an order of its own", answer["group"]["order"] == "own")
+status, answer = run(home, "order", "--group", "own", "--by-kind")
+check("order --by-kind without a kind: by kind, changed", answer["group"]["order"] == "kind" and answer["changed"])
+status, answer = run(home, "order", "--group", "own", "--by-kind")
+check("...a choice already kept: nothing changed", answer["changed"] is False)
 status, answer = run(home, "order", "--group", "own")
 own_ids = sorted((a["id"], b["id"], gw1["id"]))
 check("order: the accounts of own, by kind, as the schema says", status == 0 and valid(answer, "order")
@@ -692,6 +703,31 @@ flow = answer["flow"]["id"]
 answer = wait_state(home, flow, ("expired",), seconds=15)
 check("a sign-in past its time: expired", answer and answer["flow"]["state"] == "expired")
 check("an expired sign-in: its worker ended", gone(lambda: not workers(flow)))
+# An account signed in for the first time goes to the end of the order, one signed in again stays where it is.
+signed = fresh("signed")
+
+
+def sign_in(*arguments, email):
+    flow = run(signed, "login", "start", *arguments, env={"FAKE_LOGIN_EMAIL": email})[1]["flow"]["id"]
+    run(signed, "login", "input", flow, stdin="good-code#s1\n")
+    return wait_state(signed, flow, ("done", "failed"))["flow"]["account"]
+
+
+newest = sign_in("--method", "claude-ai", email="0@example.com")
+status, answer = run(signed, "order")
+check("signed in for the first time: last, in an order of the group, whatever its file name",
+      answer["group"]["order"] == "own" and len(answer["accounts"]) == 3 and answer["accounts"][-1] == newest)
+
+
+# The accounts of signed, in their order: the stand-in's sign-in gives an account another id than fresh wrote.
+def emails():
+    return [account["detail"] for account in run(signed, "list")[1]["accounts"]]
+
+
+before = emails()
+sign_in("--renew", answer["accounts"][0], email=before[0])
+check("signed in again: it stays where it is", emails() == before)
+
 status, answer = run(home, "login", "state", "0123456789abcdef")
 check("a sign-in it doesn't have: not-found", status == 1 and code_of(answer) == "not-found")
 status, answer = run(home, "login", "start", "--method", "long-lived-token")
@@ -954,6 +990,34 @@ check("a key added --last with rotation on: kept, last, the machine still on its
       and answer["account"]["last"] is True and ranked == [("claude-ai", True, False), ("claude-ai", False, False),
                                                           ("gateway-key", False, True)]
       and "ANTHROPIC_AUTH_TOKEN" not in env_of(home))
+# Several fallbacks stand among themselves in the order they were added, whatever their file names, one kept before
+# that was written down first. They make no order, and one another add makes names them, the new one behind them.
+SECOND = "sk-fallback-second-0123456789"
+PERSONS = "sk-ant-api03-persons-0123456789abcdefghij"
+SECRETS.update((SECOND, PERSONS))
+status, answer = run(home, "add", "--method", "gateway-key", "--name", "aaa-copy", "--last",
+                     "--field", "base_url=https://proxy.example", stdin=SECOND + "\n")
+store = home / ".claude-accounts"
+check("add --last: when it was added, in milliseconds",
+      lambda: abs(stored(home, "aaa-copy")["added_at"] - time.time() * 1000) < 60000)
+(store / "key_zzz-old.json").write_text(json.dumps({"kind": "key", "name": "zzz-old", "id": "0" * 11 + "1",
+    "last": True, "env": {"ANTHROPIC_AUTH_TOKEN": "sk-old", "ANTHROPIC_BASE_URL": "https://old.example"}}))
+
+
+def marked_ones():
+    return [account["name"] for account in run(home, "list")[1]["accounts"] if account["last"]]
+
+
+check("fallbacks: in the order they were added, one from before first",
+      lambda: marked_ones() == ["zzz-old", "proxy-copy", "aaa-copy"])
+check("add --last fixes no order", lambda: not (store / ".order").exists())
+status, answer = run(home, "add", "--method", "api-key", "--name", "persons", stdin=PERSONS + "\n")
+ordered = (store / ".order").read_text().split() if (store / ".order").exists() else []
+check("an order another add makes names every account, the new one behind the fallbacks", lambda: len(ordered) == 6
+      and ordered[2:] == ["key_zzz-old.json", "key_proxy-copy.json", "key_aaa-copy.json", "key_persons.json"])
+check("...said by add: the group has an order, the new account last", lambda: status == 0
+      and answer["account"]["position"] == 6 and run(home, "order")[1]["group"]["order"] == "own"
+      and marked_ones() == ["zzz-old", "proxy-copy", "aaa-copy"])
 status, answer = run(home, "order", ((listed or {}).get("accounts") or [{}])[-1].get("id", "none"))
 status2, listed = run(home, "list")
 check("...named first in an order of the person's own, it goes there", lambda: status == 0

@@ -92,7 +92,9 @@ An empty URL keeps an Anthropic API key, as `key add NAME --api-key` does, and a
 `key add NAME --base-url URL` does. The name is checked before the URL is asked, and a URL must start with
 `https://` or `http://`. Yes to `Switch to it once it's added?` switches to the key once it's kept, as
 `key add NAME --switch` does. Without it the machine stays on its account, and
-[automatic switching](auto.md#an-account-you-add), when it's on, ranks the new key with the others.
+[automatic switching](auto.md#an-account-you-add), when it's on, goes to the new key only once no account before
+it has room: a key you add [goes to the end of the order](auto.md#where-a-new-account-goes), so adding one bills
+nothing by itself.
 
 `key renew NAME` gives a key a new token, asked the same way, in the variable its token was in. Its URL
 and model names stay. When the key is the active one, `settings.json` gets the new token too.

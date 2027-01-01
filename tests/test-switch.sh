@@ -55,7 +55,7 @@ check "no hint names claude-switch.sh" '! grep -q "claude-switch\.sh" "$SCRIPT"'
 STUB_EMAIL=b@example.com STUB_TOKEN=B "$SCRIPT" login > "$T/out" 2>&1
 check "login adds the account" '[ "$(ls "$HOME"/.claude-accounts/*.json | wc -l)" = 2 ]'
 check "login does not switch" '[ "$(live_cred .claudeAiOauth.accessToken)" = A-access ]'
-check "login leaves no folder behind" '[ -z "$(ls -A "$HOME/.claude-accounts" | grep -vxE ".*json|\.lock")" ]'
+check "login leaves no folder behind" '[ -z "$(ls -A "$HOME/.claude-accounts" | grep -vxE ".*json|\.lock|\.order")" ]'
 
 "$SCRIPT" rename b@example.com second > "$T/out" 2>&1
 check "rename" '"$SCRIPT" list | grep -q "second *b@example.com"'
@@ -140,7 +140,7 @@ check "a dead login changes nothing" '[ "$(live_cred .claudeAiOauth.accessToken)
 
 STUB_LOGIN_RC=1 STUB_EMAIL=c@example.com STUB_TOKEN=C "$SCRIPT" login > "$T/out" 2>&1
 check "failed sign-in adds nothing" '[ "$(ls "$HOME"/.claude-accounts/*.json | wc -l)" = 2 ]'
-check "failed sign-in leaves no folder" '[ -z "$(ls -A "$HOME/.claude-accounts" | grep -vxE ".*json|\.lock")" ]'
+check "failed sign-in leaves no folder" '[ -z "$(ls -A "$HOME/.claude-accounts" | grep -vxE ".*json|\.lock|\.order")" ]'
 
 STUB_EMAIL=b@example.com STUB_TOKEN=B2 "$SCRIPT" login > "$T/out" 2>&1
 check "renewing the live account reaches the live login" '[ "$(live_cred .claudeAiOauth.accessToken)" = B2-access ]'

@@ -553,10 +553,10 @@ MUTANTS = [
      "    hold = None\n    if FIVE_HOUR_FLAG.exists():\n"),
     # An account added, and two of the same kind.
     ("auto-added-not-ranked", "switch", "auto",
-     '        print(f"{done} Automatic switching ranks it with the others:")\n'
+     '        print(f"{done} Automatic switching {ranking_words(file, new)}:")\n'
      "        lock_store()\n"
      "        route_and_say(apply=True)\n",
-     '        print(f"{done} Automatic switching ranks it with the others:")\n'),
+     '        print(f"{done} Automatic switching {ranking_words(file, new)}:")\n'),
     ("auto-added-switch-held", "switch", "auto",
      "        switch_to(file)\n"
      "        if auto_on():\n"

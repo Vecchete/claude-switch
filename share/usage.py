@@ -18,7 +18,7 @@ with room in an order of your own, the file --saved names, one account file name
 come first, in its order, the others after them. Without one, or for the accounts it doesn't name, the order is by
 kind, by default: ultra, a subscription with no 5-hour window, then key, an API or gateway key, then max, a
 subscription with a 5-hour window (Max, Pro, Team). An account another program added last, as a fallback, comes after
-all of those, until an order of your own names it. A long-lived token is the subscription it was made on, ultra or
+all of those, until an order names it. A long-lived token is the subscription it was made on, ultra or
 max as its reading shows. Within a kind, the account the machine is on stays while it has room, so one runs out
 before the next one starts. Among the others, what expires first goes first: the week that resets soonest, a gateway
 budget that resets before one that doesn't, credit nobody can read last.
@@ -845,7 +845,8 @@ def saved_order(path):
 
 def prioritized(files, accounts, now, order, active, saved):
     """FILES in the order the best account is taken from: the ones SAVED names first, in its order, whatever their
-    kind and whichever the machine is on, then the others as rank puts them, those added last after them all."""
+    kind and whichever the machine is on, then the others as rank puts them, those added last after them all, in
+    the order they were added, the ones kept before that was written down first."""
     place = {}
     for index, name in enumerate(saved):
         place.setdefault(name, index)
@@ -855,8 +856,11 @@ def prioritized(files, accounts, now, order, active, saved):
         if name in place:
             return (0, place[name])
         account = accounts.get(file) or {}
-        return (2 if account.get("last") is True else 1,) + rank(file, account, load(reading_path(file)), now, order,
-                                                                  active)
+        ranked = rank(file, account, load(reading_path(file)), now, order, active)
+        if account.get("last") is not True:
+            return (1,) + ranked
+        added = account.get("added_at")
+        return (2, added if isinstance(added, int) else 0) + ranked
 
     # A backup comes right after the account it backs up, wherever it would rank itself: the same subscription.
     ranked = sorted(files, key=key)

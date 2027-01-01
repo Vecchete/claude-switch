@@ -316,9 +316,9 @@ Usage:
                                          unless --switch puts the machine on the new one. With ACCOUNT,
                                          a name or an email already here, it renews that one: claude.ai
                                          in Chrome goes to it first and the sign-in page asks for its
-                                         email. With automatic switching on, an account added or renewed
-                                         is ranked with the others at once. OPTIONS go to claude auth
-                                         login.
+                                         email. A new account goes to the end of the order. With
+                                         automatic switching on, the accounts are ranked at once after
+                                         an add or a renewal. OPTIONS go to claude auth login.
   claude-switch key import NAME          Keep the gateway key now in ~/.claude/settings.json as the
                                          account NAME: its token, URL and model names.
   claude-switch key add NAME [--switch] [--token] [--like KEY] [--api-key] [--base-url URL] [--env VAR=VALUE]...
@@ -347,7 +347,11 @@ Usage:
                                          in ~/.claude/settings.json: they come back on your own accounts.
   claude-switch order [NAME...]          Put the accounts NAME... first, in that order, the others after them
                                          in the order they had, or print the order. Automatic switching takes
-                                         the first account with room in it.
+                                         the first account with room in it. An account added later goes
+                                         to its end.
+  claude-switch order --by-kind [KIND...]
+                                         Rank the accounts by kind, those added later too, the KINDs
+                                         first, as auto order does.
   claude-switch backup NAME --of ACCOUNT Keep the long-lived token NAME as the backup of the claude.ai account
                                          ACCOUNT, the login of the same subscription: automatic switching
                                          ranks it right after ACCOUNT, goes to it when the sign-in of
@@ -370,7 +374,7 @@ Usage:
                                          KIND is ultra, a subscription with no 5-hour limit, max, Max
                                          and the other plans, or key, an API or gateway key. Those left
                                          out follow in the order ultra, key, max. It takes the place of
-                                         an order set with claude-switch order.
+                                         the order of the accounts, and ranks those added later too.
   claude-switch auto 5-hour [on|off]     Count the 5-hour limit of Max, Pro and the other plans too, or
                                          only the week, or say which. On, an account that used up its 5
                                          hours has no room until they reset.
@@ -416,19 +420,21 @@ your own. Meanwhile your own model and rows of /model are kept aside, and come b
 is on an account of yours again. A /model you pick while an account with a default is in use, a
 gateway key with one for instance, becomes the default model of that account.
 
-The best account with room is the first one with room in the order you set, with claude-switch order
-or in the list claude-switch opens. Until you set one, it's an Ultra subscription first, then a key,
-then another plan, unless claude-switch auto order says otherwise, and between accounts of the same
-kind, the one the machine is on stays until it runs out. Only the weekly limit counts, unless
+The best account with room is the first one with room in the order. The order is the one the accounts
+were added in, until you move one with claude-switch order or in the list claude-switch opens: an
+account you add goes to the end. The kinds rank only if you ask for them, with claude-switch order
+--by-kind or auto order: an Ultra subscription first, then a key, then another plan, or as you say,
+and between accounts of the same kind the one the machine is on stays until it runs out. Several
+accounts kept before that, with no order set, rank by kind the same way until you add the next one,
+which keeps the order they have then and goes after them. Only the weekly limit counts, unless
 claude-switch auto 5-hour on counts the 5-hour limit too. An account that stops a session waits until
 its limit resets. A switch typed by hand turns automatic switching off and says so: the machine stays
 on the account you chose until claude-switch auto on, which goes at once to the first account with
 room.
 
-Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the new
-account ranks with the others, after them in an order of your own: added without --switch, the
-machine goes to it at once when it comes first, and added with --switch, the next check moves the
-machine on when another account comes first.
+Adding an account doesn't switch to it, unless with --switch. With automatic switching on, the
+machine goes to a new account only once none before it has room. Added with --switch, the machine is
+on it until the next check, which moves it to an account before it with room.
 
 A switch to another claude.ai account takes Remote Control from the sessions. claude-switch brings it
 back in each, at its prompt or mid-turn: it presses Ctrl+X Ctrl+Q, which it binds to /remote-control in
@@ -1936,9 +1942,10 @@ def key_new(action, name, options):
     store_key(file, data)
     if action == "add" and backup is not None:
         check_backup_owner(file, backup, drop=True)
+    comes_last(file)
     dialog_off()
     after_adding(file, switch, f"Kept the {key_noun(file)} {name}"
-                 f"{f', the backup of {backup_label}' if action == 'add' and backup is not None else ''}.")
+                 f"{f', the backup of {backup_label}' if action == 'add' and backup is not None else ''}.", new=True)
 
 
 def key_renew(who):
@@ -2881,6 +2888,8 @@ def cmd_login(arguments):
     known = file.is_file()
     store_account(SIGNIN / ".credentials.json", SIGNIN / ".claude.json", file)
     forget_refusal(file)
+    if not known:
+        comes_last(file)
     account = read_account(file)
     if wanted is not None and file != wanted:
         warn(f"The browser signed in {account.email}, not {wanted_email}. {account.email} is kept, "
@@ -2926,7 +2935,7 @@ def cmd_login(arguments):
                 break
             print(problem)
         account = read_account(file)
-    after_adding(file, switch, f"Added {account.label}.")
+    after_adding(file, switch, f"Added {account.label}.", new=True)
 
 
 def backup_in_use(file):
@@ -2947,12 +2956,12 @@ def back_from_backup(file, token):
         write_text(HOLD, f"{file.name}\n")
 
 
-def after_adding(file, switch, done):
+def after_adding(file, switch, done, new=False):
     """DONE says the account FILE was kept. With SWITCH the machine goes to it now, and nothing holds it there: it's
     no choice by hand, so automatic switching moves the machine on at its next check when another account comes
     first. Without, the machine stays, and automatic switching, when it is on in the group the machine is on and the
-    account is of that group, ranks the new account with the others at once: the machine goes to it when it comes
-    first."""
+    account is of that group, ranks the accounts at once: NEW ones come last, see comes_last, so the machine goes to
+    one only when none before it has room."""
     use_group(group_of(file))
     if switch:
         print(done)
@@ -2963,7 +2972,7 @@ def after_adding(file, switch, done):
             print("Automatic switching is on: at its next check it goes to the best account with room, which may be "
                   "another one.")
     elif auto_on() and GROUP == ACTIVE_GROUP:
-        print(f"{done} Automatic switching ranks it with the others:")
+        print(f"{done} Automatic switching {ranking_words(file, new)}:")
         lock_store()
         route_and_say(apply=True)
     else:
@@ -3603,6 +3612,41 @@ def save_order(files):
     write_text(ACCOUNT_ORDER, "".join(f"{pathlib.Path(file).name}\n" for file in files))
 
 
+def comes_last(file):
+    """An account somebody adds goes to the end of the order of its group. The accounts there keep the order rotation
+    takes them in at this moment, and that order is the group's own from then on, so the machine moves to the new one
+    only once none before it has room. It goes behind the fallbacks added last too, which the order names then.
+    Nothing to order where the kinds were chosen, which rank the new one too, nor for a fallback added now. The group
+    and the accounts of the caller stay as they were."""
+    global GROUP_FILES
+    before, files = GROUP, GROUP_FILES
+    group = group_of(file)
+    use_group(group)
+    try:
+        # A name left behind by an account removed before would give the new one its old place.
+        forget_in_group(group, file.name)
+        if dig(load_or_none(file), "last") is True or (ORDER_FILE.is_file() and not own_order()):
+            return
+        GROUP_FILES = [other for other in GROUP_FILES if other != file]
+        if not GROUP_FILES:
+            return
+        save_order(ordered_accounts() + [file])
+    finally:
+        group_settings(before)
+        GROUP_FILES = files
+
+
+def ranking_words(file, new):
+    """What automatic switching does with the account FILE of the group, just added with NEW or signed in again: it puts
+    a new one after the others where it is behind all of them. Where the kinds alone rank, its place hangs on what it
+    has left, which is not read yet."""
+    if new and (not ORDER_FILE.is_file() or own_order()):
+        ordered = ordered_accounts()
+        if len(ordered) > 1 and ordered[-1] == file:
+            return "puts it after the others"
+    return "ranks it with the others"
+
+
 def order_names(files):
     """The accounts FILES as a person reads them: work, then personal, then team-gw."""
     return ", then ".join(read_account(file).label for file in files)
@@ -3647,7 +3691,8 @@ def cmd_order(arguments):
     if by_kind:
         if len(names) > 3:
             fail("usage", "Usage: claude-switch order --by-kind [KIND...], a KIND is ultra, max or key.")
-        if names:
+        # Without a kind too it is a choice, kept so that the next account added doesn't fix the order again.
+        if names or not ORDER_FILE.is_file():
             set_auto_order(names)
         ACCOUNT_ORDER.unlink(missing_ok=True)
         CHANGED = CHANGED or order_settings() != before
@@ -5302,7 +5347,7 @@ def field_of(pair):
 def cmd_add(arguments):
     """Keeps the credential the standard input gives, one line, as the account NAME, of the kind METHOD says, in GROUP.
     The fields of the method go as --field ID=VALUE. With --last it ranks after the other accounts of GROUP, a fallback
-    another program adds, until an order of your own names it. With --backup-of a long-lived token is the backup of that
+    another program adds, until an order names it. With --backup-of a long-lived token is the backup of that
     claude.ai account, see cmd_backup. --method METHOD --name NAME [--group GROUP] [--field ID=VALUE]... [--switch]
     [--last] [--backup-of ACCOUNT]"""
     global ANSWER, CHANGED, ERROR_ACCOUNT
@@ -5416,7 +5461,8 @@ def cmd_add(arguments):
                "ANTHROPIC_BASE_URL": base, **({"ANTHROPIC_CUSTOM_HEADERS": headers} if headers else {}), **extra}
     make_store()
     save(file, token_dated({"kind": "key", "name": name, "id": new_id(), **({} if group == "own" else {"group": group}),
-                            **({"last": True} if last else {}), **({"backup_of": backed} if backed else {}),
+                            **({"last": True, "added_at": now_ms()} if last else {}),
+                            **({"backup_of": backed} if backed else {}),
                             **({} if models is None else {"models": models}),
                             **({} if picker is None else {"model_picker": picker}), "env": env}))
     CHANGED = True
@@ -5425,6 +5471,7 @@ def cmd_add(arguments):
     use_group(group)
     if group != "own":
         make_group_dir()
+    comes_last(file)
     dialog_off()
     label = read_account(file).label
     if switch:
@@ -5436,7 +5483,7 @@ def cmd_add(arguments):
             print("Automatic switching is on: at its next check it goes to the best account with room, which may be "
                   "another one.")
     elif auto_on() and group == ACTIVE_GROUP:
-        print(f"Kept {label}. Automatic switching ranks it with the others:")
+        print(f"Kept {label}. Automatic switching {ranking_words(file, True)}:")
         route_and_say(apply=True)
     else:
         print(f"Kept {label}.")
@@ -5738,6 +5785,7 @@ def group_move(who, group):
         forget_in_group(current, file.name)
         use_group(group)
         make_group_dir()
+        comes_last(file)
         CHANGED = True
         print(f"Moved {label} to the group {group}.")
         if file == active:
@@ -6063,6 +6111,8 @@ def cmd_login_worker(flow):
     forget_refusal(account)
     if not known and name and name_problem(name, account) is None:
         set_name(account, name)
+    if not known:
+        comes_last(account)
     label = read_account(account).label
     words = f"{label} was already here, its login is renewed." if known else f"Kept {label}."
     if WEB_AWAY:

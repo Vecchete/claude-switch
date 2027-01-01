@@ -89,7 +89,7 @@ never repeat the `use`.
 | `delete ID --json` | no | forgotten here, never revoked at the vendor |
 | `rename ID NEW --json` | no | renamed |
 | `order [--group G] [ID...] [--dry-run] --json` | no | the order of the group, those accounts first |
-| `order --by-kind [KIND...] [--group G] --json` | no | back to the order by kind, those kinds first |
+| `order --by-kind [KIND...] [--group G] --json` | no | the order by kind, those kinds first, for accounts added later too |
 | `backup ID --of ID --json`, `backup ID --none --json` | no | the long-lived token, the backup of that claude.ai account now, or of none |
 | `auto [on [--now] [--dry-run] \| off] [--group G] --json` | no | rotation on or off in the group, on at once; `off` answers `changed` false where it was off already |
 | `auto 5-hour [on \| off] [--group G] --json` | no | the 5-hour limit counted or not |
@@ -124,7 +124,7 @@ so.
 | `versions` | every version of the protocol the switch speaks: a program uses the highest it knows |
 | `tool.harness` | the AI tool it drives, `claude` for Claude Code |
 | `tool.version` | the commit `install.sh` installed it from, with `-dirty` when that checkout had changes, `unknown` when nothing said |
-| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order of the person's own names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `session-models` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run). `own-values` says `own` is taken, see [The person's own](#the-persons-own-model-and-rows-own). `account-models` says every account has a default model `set` changes, see [`set`](#set) |
+| `capabilities` | what it does: a program hides what's missing. `copies` says each group keeps a key once, so the same key can be an account of several groups, see [Groups](#groups). `last` says `add --last` is taken: the account ranks after the others of its group until an order names it. `watch-open` says `watch --open` is taken, see [Rotation for sessions of other users](#rotation-for-sessions-of-other-users). `backup` says a long-lived token can back up a claude.ai account, see [`add`](#add). `set`, `owns-models` and `session-models` say what [Models](#models) describes. `auto-now` says `auto on` moves the machine at once, and takes `--now`. `dry-run` says `use`, `auto on`, `order` and `set` take `--dry-run`, see [What an act would do](#what-an-act-would-do-dry-run). `own-values` says `own` is taken, see [The person's own](#the-persons-own-model-and-rows-own). `account-models` says every account has a default model `set` changes, see [`set`](#set). |
 | `groups` | the groups it has |
 | `kinds[]` | the kinds of its accounts, each with words for people |
 | `methods[].flow` | `secret` goes through `add`, the secret on the standard input. `code` goes through `login`: a link to open, then the code it shows. `device` goes through `login` too: a code to type on the vendor's page |
@@ -158,12 +158,12 @@ so.
 | Field | Means |
 |---|---|
 | `group` | the active group, or the one `--group` asked for |
-| `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of your own or `kind`, how many `accounts` it has, and `waiting`: `""` while rotation is on and none of its accounts has room, the machine then staying where it is, else null, see [Models](#models) |
+| `groups[]` | every group, with `auto` when rotation is on, `five_hour` when the 5-hour limit counts, `order`, `own` for an order of the accounts, which an [add](#add) makes too, or `kind`, how many `accounts` it has, and `waiting`: `""` while rotation is on and none of its accounts has room, the machine then staying where it is, else null, see [Models](#models) |
 | `active` | the id of the account the AI tool uses now, or null |
 | `held` | the account a switch by hand an earlier claude-switch made holds while rotation is on, or null: a switch by hand turns rotation off in its group now, `use` too |
 | `accounts[]` | the accounts of the group asked, or of every group with `--all-groups`, each group in its order |
 | `.position` | 1 for the first in the order of its group |
-| `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order of the person's own names it |
+| `.last` | added with `add --last`, a fallback: it ranks after the other accounts of its group, whatever their kinds, until an order names it |
 | `.backup_of` | the id of the claude.ai account a long-lived token backs up, else null |
 | `.backup_dropped` | the link to a claude.ai account the switch took from a long-lived token another account made: `of` that account's id, `name` the name it has now, else the one it had then, and `at` since when. Null otherwise, and once the token backs up an account again, or none |
 | `.title`, `.detail` | what a person reads: the plan or the kind, then an email, a masked key, a host |
@@ -193,14 +193,27 @@ printf '%s\n' "$KEY" | claude-switch add --method gateway-key --name team --fiel
 
 It refuses a second account with the same credential in the same group, `exists`, naming the account of that group
 that keeps it. The other group may keep the same key: each group keeps it once, as an account of its own. It
-switches to the new account with `--switch` alone. With rotation on in the active group, and the account added
-there, the new account ranks with the others at once.
+switches to the new account with `--switch` alone.
+
+The new account goes to the end of the order of its group: the accounts there keep the order rotation takes them in
+at that moment, which is the group's own order from then on, so its `order` is `own`. It names every account then,
+the ones added `--last` too, and the new one is behind them. It stays `kind` for the first account of a group, for
+one added `--last`, and where the person chose the kinds, which rank the new account too, see
+[auto.md](auto.md#where-a-new-account-goes). With rotation on in the active group, and the account added there, the
+accounts are ranked at once, and the machine goes to the new one only when none before it has room. The same holds
+for an account `login start` signs in that wasn't kept yet, and for one `group move` brings to a group.
 
 With `--last` the account is a fallback: it ranks after the other accounts of its group, whatever their kinds, so
 rotation goes to it only once they have no room, and the add moves the machine to it only then. A program adds a
 key of its own to the person's accounts this way, a copy of its LLM proxy key in `own` for instance. It ranks there
-until an order of the person's own names it, `order ID...` or a move in claude-switch's list, which puts it where
-they put it. `list` says so in `.last`.
+until an order names it: the person's own, `order ID...` or a move in claude-switch's list, which puts it where they
+put it, or the one the next add without `--last` makes, which keeps it where it stands and puts the new account
+behind it. `list` says so in `.last`.
+
+Several such accounts stand among themselves in the order they were added, which the file of each keeps in
+`added_at`, in milliseconds. One kept before that was written comes first among them. `add --last` makes no order
+of its group and is put into none. While no order names them, an account claude-switch keeps because it found it in
+use ranks before them.
 
 With `--backup-of ID` a long-lived token is the backup of the claude.ai account ID, a login of the same
 subscription: it ranks right after that account, rotation takes it in the account's place while the account can't

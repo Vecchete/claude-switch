@@ -58,8 +58,8 @@ sign-in, and everything else stays shared.
   of its budget for a gateway key, with the temporary increase its gateway gives while it lasts. The credit of
   an Anthropic API key is not readable, and they say so.
 - Automatic switching, once you turn it on: the machine stays on the first account with room in the order
-  you set, and a session that meets a limit moves to the next account and carries on by itself. It can
-  count the 5-hour limit of Max and Pro too.
+  you added the accounts in, or the one you set, and a session that meets a limit moves to the next account and
+ carries on by itself. It can count the 5-hour limit of Max and Pro too.
 - A list of the accounts to drive with the arrow keys, where you switch, move an account up or down in that
   order, and turn automatic switching on or off. Also `list`, `rename`, `delete`, and Tab completion in bash.
 - No token is ever printed or put on a command line. The logins stay in `~/.claude-accounts`, readable
@@ -197,7 +197,8 @@ a temporary increase of it included while it lasts. See [docs/auto.md](docs/auto
 | `claude-switch NAME` | Switches to the account `NAME`, a name or an email. |
 | `claude-switch list` | Prints the accounts and what each has left. `*` marks the active one. |
 | `claude-switch login [ACCOUNT] [--switch] [OPTIONS]` | Signs in an account and saves it, without switching unless with `--switch`. With `ACCOUNT`, renews the sign-in of that account. `OPTIONS` go to `claude auth login`. |
-| `claude-switch order [NAME...]` | Puts the accounts `NAME...` first, in that order, the others after them, or prints the order. Automatic switching takes the first account with room in it. |
+| `claude-switch order [NAME...]` | Puts the accounts `NAME...` first, in that order, the others after them, or prints the order. Automatic switching takes the first account with room in it. An account added later goes to its end. |
+| `claude-switch order --by-kind [KIND...]` | Ranks the accounts by kind, those added later too, the kinds `KIND...` first. |
 | `claude-switch backup NAME --of ACCOUNT` | Keeps the long-lived token `NAME` as the backup of the claude.ai account `ACCOUNT`, the same subscription: it comes right after it and takes its place while it can't sign in. `--none` in place of `--of ACCOUNT` ends that. A link taken away, the token made by another account, stays said in `list` until the token backs up an account again, or none. See [docs/auto.md](docs/auto.md#a-long-lived-token-as-a-backup). |
 | `claude-switch rename NAME NEW_NAME` | Renames an account. |
 | `claude-switch delete NAME` | Deletes an account: a gateway key as `key remove` does, a claude.ai account with its login saved here and its saved sessions of Chrome and Desktop. Not the account Claude Code is on. |
@@ -208,7 +209,7 @@ a temporary increase of it included while it lasts. See [docs/auto.md](docs/auto
 | `claude-switch set NAME --field ID=VALUE...` | Changes what a gateway key holds besides its token: a model name, such as `default_model`, the model a session opened while it is in use starts with, `models`, the models it serves, or `model_picker`, its rows of the `/model` picker. On any other account, its `default_model` alone. A running session keeps its model through every switch, see [docs/auto.md](docs/auto.md#the-model-of-each-session). |
 | `claude-switch refresh [--force]` | Refreshes the logins of the accounts that are not active. The timer runs it for you. |
 | `claude-switch auto [on\|off]` | Turns automatic switching on or off, or says how it stands. |
-| `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. It takes the place of an order of your own. |
+| `claude-switch auto order [KIND...]` | Says which kind of account comes first, `ultra`, `max` or `key`, or prints the order. It takes the place of the order of the accounts, and ranks those added later too. |
 | `claude-switch auto 5-hour [on\|off]` | Counts the 5-hour limit of Max, Pro and the other plans too, or only the week, or says which. |
 | `claude-switch use NAME` | Switches to the account `NAME`, as `claude-switch NAME` does, by its id too. |
 | `claude-switch group [use GROUP \| move NAME GROUP]` | Says the groups, puts the machine on an account of `GROUP`, or moves an account to `GROUP`: `own` holds your accounts, `proxy` gateway keys another program keeps. See [docs/protocol.md](docs/protocol.md#groups). |
@@ -332,15 +333,20 @@ claude-switch auto on
 
 From then on, the machine stays on the best account that has room left:
 
-- The best is the first one with room in the order you set, by moving the accounts in
-  [the list](#the-list) or with `claude-switch order NAME...`. An account you add comes last.
-- Until you set one, an Ultra subscription comes first, then a key, then Max and the other plans, which
-  have a 5-hour limit. A long-lived token ranks as the plan it was made on. `claude-switch auto order max`
-  puts Max first on this machine, for instance, and takes the place of an order of your own. Within a kind,
-  the account in use stays until it runs out, so one is used up before the next starts. Otherwise the
-  allowance that resets first goes first. A key another program adds as a fallback, with `add --last`, comes
-  after all of them until your order names it. A long-lived token kept as the backup of an account, with
-  `claude-switch backup`, comes right after it, and takes its place while that account can't sign in.
+- The best is the first one with room in the order of the accounts. That is the order you added them in, until
+  you move one in [the list](#the-list) or with `claude-switch order NAME...`. An account you add goes to the end,
+  so adding an API key bills nothing while an account before it has room.
+- The kinds rank only if you ask for them, with `claude-switch order --by-kind` or `auto order`: an Ultra
+  subscription first, then a key, then Max and the other plans, which have a 5-hour limit. A long-lived token
+  ranks as the plan it was made on. `claude-switch auto order max` puts Max first on this machine, for instance.
+  Both take the place of your order and rank the accounts added later too. Within a kind, the account in use stays
+  until it runs out, so one is used up before the next starts. Otherwise the allowance that resets first goes
+  first.
+- Several accounts kept by an earlier claude-switch with no order set go on ranking by kind that way. The next
+  one you add fixes the order they have then and goes after them.
+- A key another program adds as a fallback, with `add --last`, comes after the accounts kept then. What you add
+  later goes behind it, and you move either one where you want it. A long-lived token kept as the backup of an
+  account, with `claude-switch backup`, comes right after it, and takes its place while that account can't sign in.
 - Only the week counts, unless `claude-switch auto 5-hour on`, or the second checkbox of the list, counts
   the 5-hour limit of Max, Pro and the other plans too: an account that used up its 5 hours has no room
   until they reset, so the machine moves to the next one, and comes back then.
@@ -353,9 +359,9 @@ From then on, the machine stays on the best account that has room left:
   included, and once the account in use has room again without one.
 - A switch you type turns automatic switching off, and says so: the machine stays on the account you chose
   until `claude-switch auto on`, which goes at once to the first account with room.
-- An account you add, or sign in again once it was signed out, is ranked with the others at once, and the
-  machine goes to it when it comes first. Added with `--switch`, the machine goes to it right away, and the
-  next check moves on when another account comes first.
+- After you add an account, or sign one in again once it was signed out, the accounts are ranked at once. The
+  machine goes to a new one only when none before it has room. Added with `--switch`, the machine goes to it right
+  away, and the next check moves on when an account before it has room.
 - An automatic switch between two claude.ai accounts restarts Claude Desktop without asking. After a limit a Code
   session of Desktop met, it's restarted within 5 minutes, once none of its sessions is in the middle of a turn.
 
