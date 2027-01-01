@@ -271,6 +271,11 @@ real services and apps:
   and outside it with the service of root: a session at work carried on by itself after a weekly and a 5-hour limit, an
   empty credit, an account on hold, a sign-in that ended, with three sessions at one limit, once the only account had
   room again, and on the way to a long-lived token or a gateway key and back. A draft at the prompt stayed.
+- The same Claude Code, at work with several requests a second: after a new key was written to `settings.json` the
+  requests went out on the old one for 0.87 to 1.09 seconds more, and on the new one from 1.02 to 1.31 seconds on,
+  64 of 64 times, with half a processor too. A new login in `.credentials.json` went out with the next request, 10
+  of 10 times. Woken 0.3 seconds after a switch off a spent key, a session asked that key again. Woken after 2
+  seconds it asked the next account, in a terminal and in Yep Anywhere 0.15.1.
 - The same Claude Code, woken by a hook at a usage limit: it asked the API for the quota with a request of its own, then
   started the turn. After the next limit of the same session, 5 minutes later, it asked nothing and started no turn, on
   another account too, and the words of the hook stayed in the conversation. With 10 minutes of work between the two

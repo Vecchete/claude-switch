@@ -2385,7 +2385,7 @@ def carries_on(entry, session):
     if api_error(last):
         changed = entry.get("model_since") or entry.get("since") or 0
         if entry.get("moved") is True and of_account(last):
-            return (asked_at(session) or when) < changed and not wait_cancelled(session)
+            return (asked_at(session) or when) < (entry.get("asks_from") or changed) and not wait_cancelled(session)
         return when >= changed - 2000
     return last.get("type") == "assistant" and not entry.get("waiter") and when >= (entry.get("wrapped") or math.inf)
 
@@ -2544,8 +2544,9 @@ def command_remote_save(arguments):
     BEFORE, the one the switch gave it, and the account it went to, --account, a file of the store, none for one of
     Anthropic's: to its own model under that account's name for it, see model_target. A session the switch didn't
     otherwise remember, as one to a long-lived token or a key doesn't, where no Remote Control comes back, gets
-    /after-switch only with work to carry on, see carries_on: --moved says the account changed, and --left names the one
-    left, whose 5-hour limit, once reached, had a turn wrap up shortly before the switch."""
+    /after-switch only with work to carry on, see carries_on: --moved says the account changed, --from from when on
+    the sessions ask it, a while after the switch where a key came or went, and --left names the one left, whose
+    5-hour limit, once reached, had a turn wrap up shortly before the switch."""
     now = now_ms()
     following = arguments.model is not None
     target = settings_model() if following else False
@@ -2571,7 +2572,7 @@ def command_remote_save(arguments):
                                                 model_since=now, alias=None, model_typed=None, model_tries=0,
                                                 account=arguments.account or None)
             if arguments.moved:
-                kept[session.get("pid")].update(moved=True, wrapped=wrapped)
+                kept[session.get("pid")].update(moved=True, wrapped=wrapped, asks_from=arguments.asks_from)
         # The sessions Claude Code keeps no record of, those of Yep Anywhere for instance, known by their waiter alone:
         # no Remote Control or model of theirs to bring back.
         for session in waiters():
@@ -2583,7 +2584,7 @@ def command_remote_save(arguments):
                              "since": now, "remote": False, "off": False, "typed": None, "tries": 0,
                              "tell": not following, "waiter": True}
             if arguments.moved:
-                kept[pid]["moved"] = True
+                kept[pid].update(moved=True, asks_from=arguments.asks_from)
         write_private(REMOTE, {"sessions": list(kept.values())})
         if not following:
             # Used once, by the switch itself: the model step comes after a switch to a token too.
@@ -2782,6 +2783,9 @@ def model_step(entry, session, now):
     cached for the model it leaves. Then settings.json gets back the model the switch gave it, which /model changes
     too. Returns moved, kept or lost once done with, None while it waits."""
     pane, alias, typed = entry.get("pane"), entry.get("alias"), entry.get("model_typed")
+    # /model asks the account whether it has the model, and the one left until then.
+    if now < (entry.get("asks_from") or 0):
+        return None
     if typed is not None:
         if model_set(session, alias, typed):
             return "moved" if put_back_model(alias, entry.get("target", False)) else None
@@ -3019,6 +3023,7 @@ def main(argv):
                                          "unbind"))
     remote.add_argument("--all", action="store_true")
     remote.add_argument("--moved", action="store_true")
+    remote.add_argument("--from", dest="asks_from", type=int)
     remote.add_argument("--model")
     remote.add_argument("--account")
     remote.add_argument("--left")

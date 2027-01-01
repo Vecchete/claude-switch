@@ -89,8 +89,11 @@ DEFAULT_ORDER = ("ultra", "key", "max")
 ACCOUNT_ORDER = STORE / ".order"
 # The 5-hour limit of a plan counts too while this file is there, see claude-switch auto 5-hour.
 FIVE_HOUR_FLAG = STORE / ".auto-5-hour"
-# When the last switch happened, in milliseconds.
+# From when the running sessions ask the account of the last switch, in milliseconds, see asks_from.
 SWITCHED = STORE / ".switched"
+# How long Claude Code needs to take in a key, which settings.json holds, in milliseconds: it waits for the file to
+# rest, 1.0 to 1.31 s after its last write with 2.1.358. Until then a running session asks the account it had.
+TAKE_IN_MS = int(os.environ.get("CLAUDE_SWITCH_TAKE_IN_MS") or 2000)
 # The sessions a switch to another claude.ai account took Remote Control from, until claude-switch remote is done.
 REMOTE = STORE / ".remote.json"
 # When each session was woken, one file per session.
@@ -263,6 +266,8 @@ MODEL_CHANGED = False
 MODEL_FOLLOWED = False
 # The account the machine was on before the switch of this run, see model_follow.
 LEFT_ACCOUNT = None
+# Set once this run put a key in settings.json or took one out, see asks_from.
+KEY_MOVED = False
 # Set by --dry-run. DRY is set in the run on a copy --dry-run makes, see cmd_dry_run, where nothing reaches claude.ai in
 # Chrome, Claude Desktop, the sessions, the scheduled task, a notification or claude. DRY_HOME is that copy, which goes
 # at the end.
@@ -1459,6 +1464,7 @@ def set_key_env(file=None, models_file=None, emptied_too=()):
     never brings back values older than yours. MODELS_FILE is the account a switch to a login goes to, for the models
     the login runs on, see apply_models. EMPTIED_TOO names more entries to empty, those set just took from the key in
     use."""
+    global KEY_MOVED
     # What the group the machine leaves owns goes, the key it's on telling which, and what the group it goes to owns:
     # own owns every gateway entry, proxy its credential, URL and headers, and the model names add or set gave one of
     # its keys.
@@ -1500,6 +1506,7 @@ def set_key_env(file=None, models_file=None, emptied_too=()):
             make_store()
             save(OWN_ENV, {"env": going})
     write_settings(settings)
+    KEY_MOVED = True
     if file is None:
         # Back once: a key that comes some other way later never brings back values older than yours then.
         OWN_ENV.unlink(missing_ok=True)
@@ -1563,7 +1570,7 @@ def model_follow(before, moved=False):
     its next request. BEFORE is the model of settings.json before the switch, the one of a session that sent nothing
     yet. The account is the gateway key the machine went to, none for an account of Anthropic's. With MOVED, once the
     account changed, from LEFT_ACCOUNT, each session a limit of the one left stopped carries on, on a long-lived token
-    and a key too, where no Remote Control comes back."""
+    and a key too, where no Remote Control comes back, once it asks the account the machine went to."""
     global MODEL_FOLLOWED
     MODEL_FOLLOWED = True
     if DRY:
@@ -1573,7 +1580,7 @@ def model_follow(before, moved=False):
     if account is not None and is_gateway(account):
         options.append(f"--account={account}")
     if moved:
-        options.append("--moved")
+        options += ["--moved", f"--from={asks_from()}"]
         if LEFT_ACCOUNT is not None:
             options.append(f"--left={LEFT_ACCOUNT}")
     if usage_helper("remote", "save", *options)[0] == 0:
@@ -1770,11 +1777,23 @@ def write_text(path, text):
     replace(temporary, path)
 
 
+def asks_from():
+    """From when the running sessions ask the account this run switched to, in milliseconds: at once on a login, which
+    they read at each request, and once they took in settings.json where a key came or went, see TAKE_IN_MS."""
+    return now_ms() + (TAKE_IN_MS if KEY_MOVED else 0)
+
+
 def note_switch():
-    """When the last switch happened, for automatic switching: a session that failed before it only has to send its
-    request again."""
+    """From when the sessions ask the account of this switch, for automatic switching: one that failed on a request from
+    before only has to send it again."""
     if any_auto():
-        write_text(SWITCHED, f"{now_ms()}\n")
+        write_text(SWITCHED, f"{asks_from()}\n")
+
+
+def wait_taken_in():
+    """Waits until the sessions ask the account of the last switch. A clock set back since leaves that moment far
+    ahead."""
+    time.sleep(max(0, min(switched_at() - now_ms(), TAKE_IN_MS)) / 1000)
 
 
 def key_usage():
@@ -4170,7 +4189,7 @@ def learn_models():
 
 
 def switched_at():
-    """When the last switch happened, in milliseconds, 0 when nothing says."""
+    """From when the sessions ask the account of the last switch, in milliseconds, 0 when nothing says."""
     try:
         return int(SWITCHED.read_text(encoding="utf-8").strip() or 0)
     except (OSError, ValueError):
@@ -4337,6 +4356,9 @@ def cmd_hook(arguments):
     # they went out, and one turn is enough for them all.
     if session and asked is not None and max(woken_at(session)[-1:], default=0) > asked:
         return 0
+    # Woken before, it would meet the limit of the account left again, which would pass for one of the account the
+    # machine is on.
+    wait_taken_in()
     note_wake(session)
     # In a terminal Claude Code opens a menu at a limit that resets more than 24 hours later, and the words wait behind
     # it. Claude Code can hold the turn the words start, too. A switch of this run remembered the session with the

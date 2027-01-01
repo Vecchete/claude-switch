@@ -40,6 +40,8 @@ python3 -I "$HERE/fake-usage.py" "$T/port" "$T/answers.json" "$T/requests" &
 for _ in $(seq 100); do [ -s "$T/port" ] && break; sleep 0.1; done
 PORT=$(cat "$T/port")
 export CLAUDE_SWITCH_ANTHROPIC_URL=http://127.0.0.1:$PORT
+# A key counts as taken in at once here, but in the checks of that wait.
+export CLAUDE_SWITCH_TAKE_IN_MS=0
 
 fails=0 passes=0
 check() {
@@ -506,9 +508,21 @@ hook '{"session_id": "s3", "error": "unknown", "last_assistant_message": "API Er
 check "unknown error: nothing" '[ "$RC" -eq 0 ] && [ ! -s "$T/err" ] && ! refused key_gw'
 answer /key/info G-secret 200 "$(budget 25.5 $(($(now) + 10 * DAY)))"
 old_switch
+# Claude Code takes in a key once settings.json rested, 1.0 to 1.31 s after its last write with 2.1.358. Until then a
+# session asks the key it had: one woken 0.3 s after the switch met the spent budget again, which passed for the
+# limit of the account the machine went to. Nothing had room any more, and the session stayed stopped (2027-01-01).
+unset CLAUDE_SWITCH_TAKE_IN_MS
 hook '{"session_id": "s3", "error": "unknown", "last_assistant_message": "API Error: 422 Budget has been exceeded! Key=me Current cost: 25.5"}'
+WROTE=$(python3 -c 'import os, sys; print(os.stat(sys.argv[1]).st_mtime_ns // 1000000)' "$SETTINGS")
 check "a spent budget: refused until it resets" '[ "$RC" -eq 2 ] && refused key_gw && [ "$(jq -r .until "$STORE/.usage/key_gw.refused.json")" -gt $(($(now) + 9 * DAY)) ]'
 check "a spent budget: the next key" '[ "$(env_token)" = K-secret ]'
+check "a spent budget: woken once the session took in the next key" '[ "$(tail -n 1 "$STORE/.woken/s3")" -ge $((WROTE + 1500)) ]'
+printf '{"type":"api-request","timestamp":"%s"}\n{"type":"assistant","isApiErrorMessage":true,"timestamp":"%s"}\n' \
+    "$(stamp $((WROTE + 900)))" "$(stamp $((WROTE + 950)))" > "$T/transcript.jsonl"
+hook "$(jq -nc --arg path "$T/transcript.jsonl" '{session_id: "s3b", error: "unknown", last_assistant_message: "Budget has been exceeded!", transcript_path: $path}')"
+check "a request right after the switch, on the key left: woken, the next key not refused for it" \
+    '[ "$RC" -eq 2 ] && ! refused key_api && [ "$(env_token)" = K-secret ] && grep -q "has moved this machine to api since the request went out" "$T/err"'
+export CLAUDE_SWITCH_TAKE_IN_MS=0
 rm -f "$T/desktop.log"
 old_switch
 FAKE_DESKTOP_SWITCH=3,0 hook '{"session_id": "s4", "error": "billing_error", "last_assistant_message": "Credit balance is too low"}'

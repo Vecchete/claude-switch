@@ -341,22 +341,32 @@ check "the key in use removed: the login's opus" '[ "$(jq -r .model "$SETTINGS")
 # Running sessions follow too, at their prompt (Lucas, 2026-12-11): each switch, to a login, a long-lived token or a
 # key, has the usage helper remember them with the model settings.json had before, and the key it went to, for
 # claude-switch remote to keep each one's model under that account's name, and starts it. No switch moves them to the
-# model new sessions start on (Lucas, 2026-12-17). A stand-in of the helper logs what it's asked.
+# model new sessions start on (Lucas, 2026-12-17). A stand-in of the helper logs what it's asked, and apart from when on
+# the sessions ask the account the machine went to.
 fresh model-follow
 mkdir -p "$HOME/.local/share/claude-switch"
-printf '#!/bin/sh\necho "$*" >> %q\n' "$T/helper" > "$HOME/.local/share/claude-switch/usage.py"
+printf '#!/bin/sh\necho "$*" | sed "s/ --from=[0-9]*//" >> %q\necho "$*" | sed -n "s/.* --from=\\([0-9]*\\).*/\\1/p" >> %q\n' \
+    "$T/helper" "$T/from" > "$HOME/.local/share/claude-switch/usage.py"
 chmod +x "$HOME/.local/share/claude-switch/usage.py"
 asked() { grep -c -xF -- "$1" "$T/helper" 2>/dev/null || true; }
+asked_from() { tail -n 1 "$T/from"; }
 set_env '.model = "vertex_ai/claude-opus-5-5[1m]"'
+BEFORE=$(date +%s%3N)
 "$SCRIPT" a@example.com >/dev/null 2>&1
 check "a key left for the login: the sessions remembered to follow, with the model before" \
     '[ "$(asked "remote save --model=vertex_ai/claude-opus-5-5[1m] --moved --left=$HOME/.claude-accounts/key_gw1.json")" = 1 ] && ! grep -q -- --by-hand "$T/helper"'
+# Claude Code takes in settings.json, where a key is, 1.0 to 1.31 s after its last write, and reads a login at each
+# request (2.1.358).
+check "a key left for the login: the sessions ask it 2 seconds later" '[ "$(asked_from)" -ge $((BEFORE + 2000)) ]'
 : > "$T/helper"
 "$SCRIPT" b@example.com >/dev/null 2>&1
 check "between two logins: remembered too, here with the model of a login" \
     '[ "$(asked "remote save --model=opus[1m] --moved --left=$HOME/.claude-accounts/a@example.com_org-of-a.json")" = 1 ] && [ "$(asked "remote save")" = 1 ]'
+check "between two logins: the sessions ask the next one at once" '[ "$(asked_from)" -le "$(date +%s%3N)" ]'
 : > "$T/helper"
+BEFORE=$(date +%s%3N)
 "$SCRIPT" gw1 >/dev/null 2>&1
+check "to a key: the sessions ask it 2 seconds later" '[ "$(asked_from)" -ge $((BEFORE + 2000)) ]'
 check "to a key that keeps the model: remembered to follow too, with the key" \
     '[ "$(asked "remote save --model=opus[1m] --account=$HOME/.claude-accounts/key_gw1.json --moved --left=$HOME/.claude-accounts/b@example.com_org-of-b.json")" = 1 ]'
 "$SCRIPT" set gw2 --field default_model=openai/gpt-6.2-sol >/dev/null 2>&1

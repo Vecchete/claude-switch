@@ -253,7 +253,7 @@ try:
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(root / "roaming"), LOCALAPPDATA=str(root / "local"),
                PATH=f"{bin_}{os.pathsep}{os.environ['PATH']}", FAKE_STATE=str(state), TZ="UTC", no_proxy="127.0.0.1",
                NO_PROXY="127.0.0.1", CLAUDE_SWITCH_ANTHROPIC_URL=f"http://127.0.0.1:{PORT}",
-               CLAUDE_SWITCH_REMOTE_SOCKET=str(state / "remote.sock"))
+               CLAUDE_SWITCH_REMOTE_SOCKET=str(state / "remote.sock"), CLAUDE_SWITCH_TAKE_IN_MS="0")
 
     def run(*arguments, stdin="", **extra):
         return subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], env=dict(env, **extra), cwd=home,
@@ -879,11 +879,24 @@ try:
     check("unknown error: nothing", result.returncode == 0 and result.stderr == "" and not refused("key_gw"))
     Server.answers[("/key/info", "G-secret")] = (200, budget(25.5, now() + 10 * DAY))
     old_switch()
+    # A session asks the key it had until Claude Code took in settings.json: see tests/test-auto.sh.
     result = hook({"session_id": "s3", "error": "unknown",
-                   "last_assistant_message": "API Error: 422 Budget has been exceeded! Key=me Current cost: 25.5"})
+                   "last_assistant_message": "API Error: 422 Budget has been exceeded! Key=me Current cost: 25.5"},
+                  CLAUDE_SWITCH_TAKE_IN_MS="")
+    wrote = settings.stat().st_mtime_ns // 1000000
     check("a spent budget: refused until it resets", result.returncode == 2 and refused("key_gw")
           and read(usage_file("key_gw", refused=True))["until"] > now() + 9 * DAY)
     check("a spent budget: the next key", env_token() == "K-secret")
+    check("a spent budget: woken once the session took in the next key",
+          int((store / ".woken" / "s3").read_text(encoding="utf-8").split()[-1]) >= wrote + 1500)
+    transcript.write_text("".join(json.dumps(line) + "\n" for line in (
+        {"type": "api-request", "timestamp": stamp(wrote + 900)},
+        {"type": "assistant", "isApiErrorMessage": True, "timestamp": stamp(wrote + 950)})), encoding="utf-8")
+    result = hook({"session_id": "s3b", "error": "unknown", "last_assistant_message": "Budget has been exceeded!",
+                   "transcript_path": str(transcript)}, CLAUDE_SWITCH_TAKE_IN_MS="")
+    check("a request right after the switch, on the key left: woken, the next key not refused for it",
+          result.returncode == 2 and not refused("key_api") and env_token() == "K-secret"
+          and "has moved this machine to api since the request went out" in result.stderr)
     (state / "desktop").unlink(missing_ok=True)
     old_switch()
     result = hook({"session_id": "s4", "error": "billing_error", "last_assistant_message": "Credit balance is too low"},

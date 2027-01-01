@@ -625,6 +625,15 @@ MUTANTS = [
      '    if [ "${switched:-0}" -gt "999${asked:-$((STARTED - 1500))}" ]; then\n'),
     ("auto-hook-trusts-an-old-error", "switch", "auto",
      '        [ -n "$when" ] && [ "$when" -gt $((STARTED - 60000)) ] || when="" asked=""\n', ""),
+    # A session asks the key it had until Claude Code took in settings.json: woken before, it met the spent key again,
+    # the account the machine went to was refused for it, and the session stayed stopped (2027-01-01).
+    ("auto-woken-on-the-key-left", "switch", "auto", '    wait_taken_in\n    note_wake "$session"\n', '    note_wake "$session"\n'),
+    ("auto-key-taken-in-at-once", "switch", "auto", "    KEY_MOVED=yes\n", ""),
+    ("auto-login-taken-in-late", "switch", "keys", '    [ -z "$KEY_MOVED" ] || at=$((at + TAKE_IN_MS))\n',
+     "    at=$((at + TAKE_IN_MS))\n"),
+    ("carry-on-from-the-switch", "switch", "keys", '${2:+--from="$(asks_from)"} ', ""),
+    ("carry-on-not-on-the-key-left", "usage", "usage", '(entry.get("asks_from") or changed)', "changed"),
+    ("model-typed-on-the-key-left", "usage", "usage", '    if now < (entry.get("asks_from") or 0):\n        return None\n', ""),
     # The date of Ubuntu 26.04 gives 690 for 69 ms, so a request right before the switch counted as one after it, and the
     # new account was refused for the limit of the old one (23/12/2026).
     ("auto-milliseconds-lose-their-zeros", "switch", "auto",
@@ -843,11 +852,13 @@ MUTANTS = [
      "            if True:\n"),
     # After a switch to a long-lived token or a key, where no Remote Control comes back, and once the account in use has
     # room again without a switch, the sessions with work to carry on are told (Lucas, 2026-12-23).
-    ("carry-on-not-on-a-token", "switch", "keys", "${2:+--moved} \\\n        ${2:+${LEFT_ACCOUNT:+--left=\"$LEFT_ACCOUNT\"}} ", ""),
+    ("carry-on-not-on-a-token", "switch", "keys",
+     "${2:+--moved} \\\n        ${2:+--from=\"$(asks_from)\"} ${2:+${LEFT_ACCOUNT:+--left=\"$LEFT_ACCOUNT\"}} ", ""),
     ("carry-on-without-the-account-left", "switch", "keys", '    LEFT_ACCOUNT=$previous\n', ""),
     ("carry-on-for-a-new-model-alone", "usage", "usage", 'entry.get("moved") is True and of_account(last)', "of_account(last)"),
     ("carry-on-older-errors-forgotten", "usage", "usage",
-     "            return (asked_at(session) or when) < changed and not wait_cancelled(session)\n", "            pass\n"),
+     '            return (asked_at(session) or when) < (entry.get("asks_from") or changed) and not wait_cancelled(session)\n',
+     "            pass\n"),
     ("carry-on-any-error", "usage", "usage", 'entry.get("moved") is True and of_account(last)', 'entry.get("moved") is True'),
     ("carry-on-thinking-budget", "usage", "usage", 'r"budget(?!_tokens)|', 'r"budget|'),
     ("carry-on-behind-a-notice", "usage", "usage", " and not notice(entry, resting):\n", ":\n"),

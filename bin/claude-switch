@@ -97,8 +97,11 @@ DEFAULT_ORDER="ultra key max"
 ACCOUNT_ORDER=$STORE/.order
 # The 5-hour limit of a plan counts too while this file is there, see claude-switch auto 5-hour.
 FIVE_HOUR_FLAG=$STORE/.auto-5-hour
-# When the last switch happened, in milliseconds.
+# From when the running sessions ask the account of the last switch, in milliseconds, see asks_from.
 SWITCHED=$STORE/.switched
+# How long Claude Code needs to take in a key, which settings.json holds, in milliseconds: it waits for the file to
+# rest, 1.0 to 1.31 s after its last write with 2.1.358. Until then a running session asks the account it had.
+TAKE_IN_MS=${CLAUDE_SWITCH_TAKE_IN_MS:-2000}
 # The sessions a switch to another claude.ai account took Remote Control from, until claude-switch remote is done.
 REMOTE=$STORE/.remote.json
 # There while Claude Desktop is on the account an automatic switch left, until the next watch brings it along: see
@@ -278,6 +281,8 @@ MODEL_CHANGED=""
 MODEL_FOLLOWED=""
 # The account the machine was on before the switch of this run, see model_follow.
 LEFT_ACCOUNT=""
+# Set once this run put a key in settings.json or took one out, see asks_from.
+KEY_MOVED=""
 # Set by --dry-run. DRY is set in the run on a copy --dry-run makes, see cmd_dry_run, where nothing reaches claude.ai
 # in Chrome, Claude Desktop or the sessions. DRY_HOME is that copy, which goes at the end.
 DRY_RUN=""
@@ -1402,6 +1407,7 @@ set_key_env() {
     write_settings "((.env // {} | with_entries(if .key | IN(\$emptied[]) then .value = \"\" else . end))
         + (\$account[0].env // {} | $OWNED_SET)) as \$env | if \$env == {} then del(.env) else .env = \$env end" \
         --slurpfile account "$account" --argjson emptied "$emptied" --argjson owned "$owned"
+    KEY_MOVED=yes
     new_model=$(jq -r --argjson owned "$owned" ".env // {} | $OWNED_SET | .ANTHROPIC_MODEL // empty" "$account")
     # Back once: a key that comes some other way later never brings back values older than yours then.
     [ -n "${1:-}" ] || rm -f "$OWN_ENV"
@@ -1473,7 +1479,7 @@ follow_model() {
 # request. BEFORE is the model of settings.json before the switch, the one of a session that sent nothing yet. The
 # account is the gateway key the machine went to, none for an account of Anthropic's. With moved, once the account
 # changed, from LEFT_ACCOUNT, each session a limit of the one left stopped carries on, on a long-lived token and a key
-# too, where no Remote Control comes back. BEFORE [moved]
+# too, where no Remote Control comes back, once it asks the account the machine went to. BEFORE [moved]
 model_follow() {
     local account
     MODEL_FOLLOWED=yes
@@ -1481,7 +1487,7 @@ model_follow() {
     account=$(active_file 2>/dev/null || true)
     [ -n "$account" ] && is_gateway "$account" || account=""
     "$USAGE_HELPER" remote save --model="$1" ${account:+--account="$account"} ${2:+--moved} \
-        ${2:+${LEFT_ACCOUNT:+--left="$LEFT_ACCOUNT"}} 9>&- 2>/dev/null || return 0
+        ${2:+--from="$(asks_from)"} ${2:+${LEFT_ACCOUNT:+--left="$LEFT_ACCOUNT"}} 9>&- 2>/dev/null || return 0
     remote_follow
 }
 
@@ -1658,10 +1664,27 @@ say_switched() {
     fi
 }
 
-# When the last switch happened, for automatic switching: a session that failed before it only has to send
-# its request again.
+# From when the running sessions ask the account this run switched to, in milliseconds: at once on a login, which they
+# read at each request, and once they took in settings.json where a key came or went, see TAKE_IN_MS.
+asks_from() {
+    local at
+    at=$(date_ms)
+    [ -z "$KEY_MOVED" ] || at=$((at + TAKE_IN_MS))
+    printf '%s\n' "$at"
+}
+
+# From when the sessions ask the account of this switch, for automatic switching: one that failed on a request from
+# before only has to send it again.
 note_switch() {
-    ! any_auto || date_ms > "$SWITCHED"
+    ! any_auto || asks_from > "$SWITCHED"
+}
+
+# Waits until the sessions ask the account of the last switch. A clock set back since leaves that moment far ahead.
+wait_taken_in() {
+    local left
+    left=$(($(cat "$SWITCHED" 2>/dev/null || echo 0) - $(date_ms)))
+    [ "$left" -le "$TAKE_IN_MS" ] || left=$TAKE_IN_MS
+    [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
 }
 
 # True while automatic switching is on in a group.
@@ -3724,6 +3747,9 @@ cmd_hook() {
     # went out, and one turn is enough for them all.
     [ -z "$session" ] || [ -z "$asked" ] \
         || [ "$(tail -n 1 "$STORE/.woken/$session" 2>/dev/null || echo 0)" -le "$asked" ] || return 0
+    # Woken before, it would meet the limit of the account left again, which would pass for one of the account the
+    # machine is on.
+    wait_taken_in
     note_wake "$session"
     # In a terminal Claude Code opens a menu at a limit that resets more than 24 hours later, and the words wait behind it.
     # Claude Code can hold the turn the words start, too. A switch of this run remembered the session with the others.

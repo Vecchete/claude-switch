@@ -1347,6 +1347,23 @@ def model_checks(m, sessions):
         restore()
         keys, _ = sent()
         check("remote restore: rotation onto a key without the session's version, nothing typed", "%41" not in keys)
+
+        # /model asks the account whether it has the model: typed before the session took in the next key it failed on
+        # the one left, "API error: 422 Budget has been exceeded ... model not changed" (2027-01-01).
+        for path in records.values():
+            path.unlink(missing_ok=True)
+        records.clear()
+        (fake / "log").unlink(missing_ok=True)
+        session("fixed", "vertex_ai/claude-opus-5-5", "%41")
+        (fake / "panes.json").write_text(json.dumps(panes))
+        took_in = now_ms() + 2500
+        run("save", "--model=", "--moved", f"--from={took_in}")
+        restore()
+        keys, _ = sent()
+        first = min((item["at"] * 1000 for item in map(json.loads, (fake / "log").read_text().splitlines())
+                     if item["args"][0] == "send-keys"), default=0) if (fake / "log").exists() else 0
+        check("remote restore: /model once the session took in the next key",
+              keys.get("%41", [])[:2] == [["-l", "/model claude-opus-5-5"], ["Enter"]] and first >= took_in)
     finally:
         for process in processes.values():
             process.kill()
@@ -2016,6 +2033,15 @@ def carry_on_checks(m, sessions):
         check("remote restore: a limit of the account the machine went to is for the hook", "met-the-next" not in got)
         check("remote restore: one of a request under way at the switch is of the account left",
               {"under-way", "under-way-older"} <= got)
+        # A session takes in another key a while after the switch, and asks the one it had until then.
+        took_in = now_ms() + 1500
+        session("on-the-key-left", asked(took_in - 600), failed(took_in - 550))
+        session("on-the-next-key", asked(took_in + 100), failed(took_in + 150))
+        run("save", "--model=opus", "--moved", f"--left={left}", f"--from={took_in}")
+        got = told()
+        check("remote restore: one from before the session took in the next key is of the account left",
+              "on-the-key-left" in got)
+        check("remote restore: one from after that is for the hook", "on-the-next-key" not in got)
 
         # What the error itself says of its limit.
         session("early", failed(old, resets=now + DAY))

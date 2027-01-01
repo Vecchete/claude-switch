@@ -218,12 +218,12 @@ the gateway for instance, goes, and new sessions start on the account's default.
 (`default`, `best`, `opusplan`, `opus`, `fable`, `sonnet`, `haiku`) and a `claude-` model of Anthropic's
 stay, and so does any `model` at a switch to a key. The switch says what it changed.
 
-Running sessions follow the token and the URL at their next request. The model names follow at the next
-turn, through the aliases `sonnet`, `opus` and `haiku`. A session on a model of the gateway that is not an
-alias, the `model` of `settings.json` it started on, an `ANTHROPIC_MODEL` or one `/model` picked in it, keeps
-it whatever `settings.json` says: seen with Claude Code 2.1.345 against a stand-in API, a session started on
-`opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the gateway's names were emptied, one
-started on `vertex_ai/claude-opus-5-5[1m]` stayed on it. So after a switch to a claude.ai account or a
+Running sessions follow the token and the URL a little more than a second after the switch, once Claude Code took in
+`settings.json`. The model names follow at the next turn, through the aliases `sonnet`, `opus` and `haiku`. A session
+on a model of the gateway that is not an alias, the `model` of `settings.json` it started on, an `ANTHROPIC_MODEL` or
+one `/model` picked in it, keeps it whatever `settings.json` says: seen with Claude Code 2.1.345 against a stand-in
+API, a session started on `opus` went from `vertex_ai/claude-opus-5-5` to `claude-opus-5-5` once the gateway's names
+were emptied, one started on `vertex_ai/claude-opus-5-5[1m]` stayed on it. So after a switch to a claude.ai account or a
 long-lived token, `claude-switch remote` types `/model` and the account's name for the same model at its version
 at the prompt of each running session it reaches, the alias of its tier where Claude Code runs that version there,
 else Anthropic's own name of it, in tmux and through the claude-switch-remote service outside it, and puts back

@@ -474,13 +474,16 @@ try:
 
     # Running sessions follow too, at their prompt: each switch, to a login, a long-lived token or a key, has the usage
     # helper remember them with the model settings.json had before, and the key it went to, for claude-switch remote to
-    # keep each one's model under that account's name. A stand-in of the helper logs what it's asked.
+    # keep each one's model under that account's name. A stand-in of the helper logs what it's asked, and apart from
+    # when on the sessions ask the account the machine went to.
     fresh("model-follow")
-    asked = P.home / "helper.log"
+    asked, moments = P.home / "helper.log", P.home / "from.log"
     (P.home / ".local" / "share" / "claude-switch").mkdir(parents=True, exist_ok=True)
     executable(P.home / ".local" / "share" / "claude-switch" / "usage.py",
                f"#!{sys.executable}\nimport sys\nwith open({str(asked)!r}, 'a') as log:\n"
-               "    log.write(' '.join(sys.argv[1:]) + '\\n')\n")
+               "    log.write(' '.join(word for word in sys.argv[1:] if not word.startswith('--from=')) + '\\n')\n"
+               f"with open({str(moments)!r}, 'a') as log:\n"
+               "    log.writelines(word[7:] + '\\n' for word in sys.argv[1:] if word.startswith('--from='))\n")
 
     def asks(line):
         return asked.read_text().splitlines().count(line) if asked.exists() else 0
@@ -490,18 +493,26 @@ try:
         return [line for line in asked.read_text().splitlines()
                 if line.startswith("remote ") and line != "remote desktop"] if asked.exists() else []
 
+    def asked_from():
+        return int((["0"] + moments.read_text().split())[-1]) if moments.exists() else 0
+
     file_a, file_b = P.store / "a@example.com_org-of-a.json", P.store / "b@example.com_org-of-b.json"
     set_env(lambda data: data.update(model="vertex_ai/claude-opus-5-5[1m]"))
+    before = time.time() * 1000
     run("a@example.com")
     check("a key left for the login: the sessions remembered to follow, with the model before",
           asks(f"remote save --model=vertex_ai/claude-opus-5-5[1m] --moved --left={key('gw1')}") == 1
           and "--by-hand" not in asked.read_text())
+    check("a key left for the login: the sessions ask it 2 seconds later", asked_from() >= int(before) + 2000)
     asked.unlink(missing_ok=True)
     run("b@example.com")
     check("between two logins: remembered too, here with the model of a login",
           asks(f"remote save --model=opus[1m] --moved --left={file_a}") == 1 and asks("remote save") == 1)
+    check("between two logins: the sessions ask the next one at once", 0 < asked_from() <= time.time() * 1000)
     asked.unlink(missing_ok=True)
+    before = time.time() * 1000
     run("gw1")
+    check("to a key: the sessions ask it 2 seconds later", asked_from() >= int(before) + 2000)
     check("to a key that keeps the model: remembered to follow too, with the key",
           asks(f"remote save --model=opus[1m] --account={key('gw1')} --moved --left={file_b}") == 1)
     run("set", "gw2", "--field", "default_model=openai/gpt-6.2-sol")

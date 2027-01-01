@@ -290,9 +290,11 @@ Claude reads this sentence:
 claude-switch moved this machine to work-gw: personal reached its weekly limit, until Fri 22:00. The request that failed can go out again now: carry on with the task where it stopped.
 ```
 
-The session sends its request again, on the new account: a running session takes in a new login, or a new key,
-at its next request. Everything else claude-switch says while it switches goes to `~/.claude-accounts/.auto.log`,
-since Claude reads what the hook says.
+The session sends its request again, on the new account. A running session reads a new login at its next request. A key
+is in `settings.json`, which Claude Code takes in a little more than a second after the switch wrote it. So after a
+switch to or from a key, the hook waits 2 seconds before it wakes the session. A request that went out within them still
+asked the account the machine left, and its limit counts for that one. Everything else claude-switch says while it
+switches goes to `~/.claude-accounts/.auto.log`, since Claude reads what the hook says.
 
 At a usage limit, Claude Code can hold the turn a hook starts: it first asks the API what the account has left. After
 the next limit of the same session it doesn't ask again for about 10 minutes, and starts no turn, whatever account the
@@ -450,7 +452,7 @@ Beside the accounts, in `~/.claude-accounts`, mode 600 in a folder of mode 700:
 | `.usage/<account>.json` | The last reading of an account |
 | `.usage/<account>.refused.json` | Until when the account waits after a session met its limit |
 | `.hold` | The account a switch typed with an earlier claude-switch holds, while the 5-hour limit doesn't count |
-| `.switched`, `.woken/` | When the last switch happened, and when each session was woken |
+| `.switched`, `.woken/` | From when the sessions ask the account of the last switch, and when each session was woken |
 | `.desktop-left` | There while Claude Desktop is on the account an automatic switch left, until the watch brings it along |
 | `.remote.json` | The running sessions of the last switch, until `claude-switch remote` is done with them |
 | `.remote-aside.json` | The sessions that had Remote Control on when the machine went to a long-lived token, until the next switch to a claude.ai account |

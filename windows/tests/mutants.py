@@ -626,6 +626,12 @@ MUTANTS = [
     ("auto-hook-trusts-an-old-error", "switch", "auto",
      "    if when is None or when <= STARTED - 60000:\n",
      "    if when is None:\n"),
+    # A session asks the key it had until Claude Code took in settings.json: woken before, it met the spent key again,
+    # the account the machine went to was refused for it, and the session stayed stopped (2027-01-01).
+    ("auto-woken-on-the-key-left", "switch", "auto", "    wait_taken_in()\n    note_wake(session)\n", "    note_wake(session)\n"),
+    ("auto-key-taken-in-at-once", "switch", "auto", "    KEY_MOVED = True\n", ""),
+    ("auto-login-taken-in-late", "switch", "keys", "(TAKE_IN_MS if KEY_MOVED else 0)", "TAKE_IN_MS"),
+    ("carry-on-from-the-switch", "switch", "keys", 'options += ["--moved", f"--from={asks_from()}"]', 'options.append("--moved")'),
     ("auto-hook-says-everything", "switch", "auto", "    sys.stdout = sys.stderr = LOGGING\n", ""),
     ("auto-hook-helpers-speak-to-claude", "switch", "auto",
      "            return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=LOGGING, stderr=subprocess.STDOUT,\n",
