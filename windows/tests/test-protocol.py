@@ -342,6 +342,14 @@ try:
     check("add an Anthropic API key: unreadable, with room", status == 0 and answer["account"]["kind"] == "api-key"
           and answer["account"]["state"] == "unreadable" and answer["account"]["room"])
     k1 = answer["account"]
+    # The Claude Console's keys of a person and of a service account start otherwise than those of a workspace.
+    for kind, name in (("usr", "of a person"), ("svc", "of a service account"), ("new01", "of a kind to come")):
+        secret = f"sk-ant-{kind}-0123456789abcdefghij"
+        SECRETS.add(secret)
+        status, answer = run(home, "add", "--method", "api-key", "--name", "k2", stdin=f"{secret}\n")
+        check(f"add an Anthropic API key {name}: kept as one", status == 0 and answer["account"]["kind"] == "api-key"
+              and stored(home, "k2")["env"] == {"ANTHROPIC_API_KEY": secret})
+        run(home, "delete", "k2")
     for arguments, stdin, code, name in (
             (("--method", "claude-ai", "--name", "x"), "", "usage", "a claude.ai account signs in"),
             (("--method", "nope", "--name", "x"), "x\n", "not-found", "a method it doesn't have"),
@@ -352,6 +360,11 @@ try:
             (("--method", "gateway-key", "--name", "x", "--field", "base_url=https://x.example"), "", "invalid",
              "no secret on stdin"),
             (("--method", "api-key", "--name", "x", "--group", "proxy"), f"{K1}x\n", "invalid", "an API key in proxy"),
+            (("--method", "api-key", "--name", "x"), "sk-x-0123456789abcdef\n", "invalid", "an API key of another vendor"),
+            (("--method", "api-key", "--name", "x"), "sk-ant-oat01-0123456789abcdefghij\n", "invalid",
+             "a long-lived token as an API key"),
+            (("--method", "api-key", "--name", "x"), "sk-ant-admin01-0123456789abcdefghij\n", "invalid",
+             "an Admin API key, which can't call Claude"),
             (("--method", "gateway-key", "--name", "x", "--group", "elsewhere", "--field", "base_url=https://x.example"),
              "sk-x-0123456789abcdef\n", "not-found", "a group it doesn't have")):
         status, answer = run(home, "add", *arguments, stdin=stdin)

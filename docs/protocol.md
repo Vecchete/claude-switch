@@ -456,7 +456,7 @@ The kinds of its accounts, and the ways to add each:
 |---|---|---|---|---|
 | `claude-ai` | a Claude subscription, signed in on claude.ai | `code` | `own` | none |
 | `long-lived-token` | the token `claude setup-token` prints | `secret` | `own` | the secret, which starts with `sk-ant-oat` |
-| `api-key` | an Anthropic API key | `secret` | `own` | the secret, which starts with `sk-ant-api` |
+| `api-key` | an Anthropic API key: of a person, `sk-ant-usr`, of a service account, `sk-ant-svc`, or of a workspace, `sk-ant-api`, the legacy kind | `secret` | `own` | the secret, which starts with `sk-ant-`. A long-lived token and an Admin API key, `sk-ant-admin`, are refused |
 | `gateway-key` | a key of an LLM gateway such as LiteLLM | `secret` | `own`, `proxy` | the secret and `base_url`, then, optional, `auth`, `bearer` or `x-api-key`, `custom_headers`, each model name, named after its variable without `ANTHROPIC_`, in lower case: `model`, `small_fast_model`, `default_model`, `default_sonnet_model`, `default_sonnet_model_name`, ..., `claude_code_auto_mode_model`, and `models` and `model_picker`, see [Models](#models) |
 
 `claude-switch key add` stays for people: it asks for the token on a terminal. Both keep a key the same way.

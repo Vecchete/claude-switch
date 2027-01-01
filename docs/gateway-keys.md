@@ -66,6 +66,15 @@ pass show llm/ci-gw | claude-switch key add ci-gw --like work-gw
 A gateway that takes its key in `ANTHROPIC_CUSTOM_HEADERS` is saved with `key import`, since `key add`
 asks for a token.
 
+The Claude Console creates an API key for a person, `sk-ant-usr-...`, for a service account, `sk-ant-svc-...`, or for
+a workspace, `sk-ant-api03-...`, the legacy kind. All three are Anthropic API keys here. A key of the first two kinds
+can be scoped to the whole organization instead of one workspace, and then the API answers nothing until each request
+names a workspace. Give such a key the ID of one, which the Workspaces page of the Console shows:
+
+```bash
+claude-switch key add console --api-key --env 'ANTHROPIC_CUSTOM_HEADERS=anthropic-workspace-id: wrkspc_...'
+```
+
 The prompt saves a key too. `claude-switch`, then `a`, asks for the kind of account:
 
 ```text

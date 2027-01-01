@@ -162,8 +162,11 @@ FLOWS = STORE / ".flows"
 SIGNIN_TIMEOUT = int(os.environ.get("CLAUDE_SWITCH_SIGNIN_TIMEOUT") or 900)
 # The commit install.ps1 or install.sh installed from, which protocol gives as the version.
 VERSION_FILE = SHARE / "version"
-# What an Anthropic API key starts with.
-API_KEY_PREFIX = "sk-ant-api"
+# What an Anthropic API key starts with: sk-ant-usr is the key of a person, sk-ant-svc of a service account and
+# sk-ant-api of a workspace, the legacy kind. What they share is all that's asked, so the next kind is taken too.
+API_KEY_PREFIX = "sk-ant-"
+# What an Admin API key starts with, which manages an organization and can't call Claude.
+ADMIN_KEY_PREFIX = "sk-ant-admin"
 # The ellipsis of the placeholders protocol gives, kept out of this file's text, which stays ASCII.
 ELLIPSIS = chr(0x2026)
 
@@ -5180,7 +5183,7 @@ def cmd_protocol(arguments):
              "fields": [secret("Token", TOKEN_PREFIX, f"sk-ant-oat01-{ELLIPSIS}")]},
             {"id": "api-key", "kind": "api-key", "label": "Anthropic API key", "hint": "Billed by use",
              "flow": "secret", "groups": ["own"],
-             "fields": [secret("API key", API_KEY_PREFIX, f"sk-ant-api03-{ELLIPSIS}")]},
+             "fields": [secret("API key", API_KEY_PREFIX, f"sk-ant-{ELLIPSIS}")]},
             {"id": "gateway-key", "kind": "gateway-key", "label": "Gateway key",
              "hint": "An LLM gateway such as LiteLLM", "flow": "secret", "groups": ["own", "proxy"],
              "fields": [secret("Key"), {"id": "base_url", "label": "Gateway URL", "type": "url"},
@@ -5388,6 +5391,11 @@ def cmd_add(arguments):
         fail("invalid", f"A long-lived token starts with {TOKEN_PREFIX}.")
     if method == "api-key" and not secret.startswith(API_KEY_PREFIX):
         fail("invalid", f"An Anthropic API key starts with {API_KEY_PREFIX}.")
+    if method == "api-key" and secret.startswith(TOKEN_PREFIX):
+        fail("invalid", "That is a long-lived token, not an API key: add it as a long-lived token.")
+    if method == "api-key" and secret.startswith(ADMIN_KEY_PREFIX):
+        fail("invalid", "That is an Admin API key, which can't call Claude: create a key on the API keys page of the "
+                        "Claude Console.")
     if method == "gateway-key" and secret.startswith(TOKEN_PREFIX):
         fail("invalid", "That is a long-lived token: --method long-lived-token")
     # The same credential twice in a group could never be told apart: the one that keeps it is named, to be used. The

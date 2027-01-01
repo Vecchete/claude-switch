@@ -263,7 +263,7 @@ check("protocol: proxy takes gateway keys only",
       [method["id"] for method in answer["methods"] if "proxy" in method["groups"]] == ["gateway-key"])
 check("protocol: the prefixes of a token and of an API key",
       [field.get("prefix") for method in answer["methods"] for field in method["fields"] if field["id"] == "secret"]
-      == ["sk-ant-oat", "sk-ant-api", None])
+      == ["sk-ant-oat", "sk-ant-", None])
 status, answer = run(home, "protocol", env={"PATH": str(NO_CLAUDE)})
 check("protocol without claude: answered", status == 0 and answer and answer["ok"])
 status, answer = run(home, "list", env={"PATH": str(NO_CLAUDE)})
@@ -359,6 +359,16 @@ check("add an Anthropic API key: its kind, its prefix shown", status == 0 and an
       and answer["account"]["detail"] == "sk-ant-api03-…ghij" and answer["account"]["logo"] == "anthropic"
       and answer["account"]["state"] == "unreadable" and answer["account"]["room"])
 k1 = answer["account"]
+# The Claude Console's keys of a person and of a service account start otherwise than those of a workspace (seen on
+# 2027-01-01), and the next kind will too.
+for kind, name in (("usr", "of a person"), ("svc", "of a service account"), ("new01", "of a kind to come")):
+    secret = f"sk-ant-{kind}-0123456789abcdefghij"
+    SECRETS.add(secret)
+    status, answer = run(home, "add", "--method", "api-key", "--name", "k2", stdin=f"{secret}\n")
+    check(f"add an Anthropic API key {name}: kept as one, its prefix shown", status == 0
+          and answer["account"]["kind"] == "api-key" and answer["account"]["detail"] == f"sk-ant-{kind}-…ghij"
+          and stored(home, "k2")["env"] == {"ANTHROPIC_API_KEY": secret})
+    run(home, "delete", "k2")
 for arguments, stdin, code, name in (
         (("--method", "claude-ai", "--name", "x"), "", "usage", "a claude.ai account signs in: usage"),
         (("--method", "nope", "--name", "x"), "x\n", "not-found", "a method it doesn't have: not-found"),
@@ -381,6 +391,11 @@ for arguments, stdin, code, name in (
          "sk-x-0123456789abcdef\n", "not-found", "a group it doesn't have"),
         (("--method", "api-key", "--name", "x", "--group", "proxy"), "sk-ant-api03-0123456789abcdefghij\n", "invalid",
          "an API key in proxy"),
+        (("--method", "api-key", "--name", "x"), "sk-x-0123456789abcdef\n", "invalid", "an API key of another vendor"),
+        (("--method", "api-key", "--name", "x"), "sk-ant-oat01-0123456789abcdefghij\n", "invalid",
+         "a long-lived token as an API key"),
+        (("--method", "api-key", "--name", "x"), "sk-ant-admin01-0123456789abcdefghij\n", "invalid",
+         "an Admin API key, which can't call Claude"),
         (("--method", "gateway-key", "--name", "x", "--field", "base_url=https://x.example", "--field", "nope=1"),
          "sk-x-0123456789abcdef\n", "invalid", "a field it doesn't take")):
     status, answer = run(home, "add", *arguments, stdin=stdin)

@@ -197,8 +197,11 @@ KEY_CREDENTIAL='(.ANTHROPIC_AUTH_TOKEN // .ANTHROPIC_API_KEY // .CLAUDE_CODE_OAU
     // "")'
 # What a long-lived token starts with, which claude setup-token prints.
 TOKEN_PREFIX=sk-ant-oat
-# What an Anthropic API key starts with.
-API_KEY_PREFIX=sk-ant-api
+# What an Anthropic API key starts with: sk-ant-usr is the key of a person, sk-ant-svc of a service account and
+# sk-ant-api of a workspace, the legacy kind. What they share is all that's asked, so the next kind is taken too.
+API_KEY_PREFIX=sk-ant-
+# What an Admin API key starts with, which manages an organization and can't call Claude.
+ADMIN_KEY_PREFIX=sk-ant-admin
 
 # The accounts are in two groups, and the machine is on an account of one of them, the active one, where automatic
 # switching goes: own, your accounts and keys, and proxy, gateway keys another program keeps, whose model names that
@@ -4303,7 +4306,7 @@ cmd_protocol() {
                     hint: "The token claude setup-token prints, good for a year", flow: "secret", groups: ["own"],
                     fields: [secret("Token"; "sk-ant-oat"; "sk-ant-oat01-…")]},
                 {id: "api-key", kind: "api-key", label: "Anthropic API key", hint: "Billed by use", flow: "secret",
-                    groups: ["own"], fields: [secret("API key"; "sk-ant-api"; "sk-ant-api03-…")]},
+                    groups: ["own"], fields: [secret("API key"; "sk-ant-"; "sk-ant-…")]},
                 {id: "gateway-key", kind: "gateway-key", label: "Gateway key", hint: "An LLM gateway such as LiteLLM",
                     flow: "secret", groups: ["own", "proxy"],
                     fields: ([secret("Key"; ""; ""), {id: "base_url", label: "Gateway URL", type: "url"},
@@ -4494,7 +4497,14 @@ cmd_add() {
     [ -n "$secret" ] || fail invalid "No secret on the standard input, nothing changed."
     case $method in
         long-lived-token) [[ $secret == "$TOKEN_PREFIX"* ]] || fail invalid "A long-lived token starts with $TOKEN_PREFIX." ;;
-        api-key) [[ $secret == "$API_KEY_PREFIX"* ]] || fail invalid "An Anthropic API key starts with $API_KEY_PREFIX." ;;
+        api-key)
+            [[ $secret == "$API_KEY_PREFIX"* ]] || fail invalid "An Anthropic API key starts with $API_KEY_PREFIX."
+            [[ $secret != "$TOKEN_PREFIX"* ]] \
+                || fail invalid "That is a long-lived token, not an API key: add it as a long-lived token."
+            [[ $secret != "$ADMIN_KEY_PREFIX"* ]] \
+                || fail invalid "That is an Admin API key, which can't call Claude: create a key on the API keys page" \
+                    "of the Claude Console."
+            ;;
         gateway-key)
             [[ $secret != "$TOKEN_PREFIX"* ]] || fail invalid "That is a long-lived token: --method long-lived-token"
             ;;
